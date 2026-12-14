@@ -9,9 +9,10 @@ mod typing;
 pub use async_io::Timer;
 pub use duplex_chat::PendingJoinRequest;
 pub use duplex_governance::{
-    InviteCode, InviteRecord, MemberInfo, Permissions, PublicKey, Role, WorkspaceState,
+    DeviceInfo, InviteCode, InviteRecord, LinkCode, MemberInfo, Permissions, PublicKey, Role,
+    UserId, WorkspaceState,
 };
-pub use governance::JoinStatus;
+pub use governance::{JoinStatus, PendingLinkRequest};
 pub use live::{EditPayload, IncomingEdit, LiveEdit, PeerActivity, apply_edit, compute_edit};
 pub use quinn::{AsyncTimer, AsyncUdpSocket, Runtime};
 pub use socket::wrap_socket;
@@ -110,7 +111,8 @@ impl Node {
             .or_else(|| std::env::var("USERNAME").ok().filter(|s| !s.trim().is_empty()))
             .or_else(|| std::env::var("USER").ok().filter(|s| !s.trim().is_empty()))
             .unwrap_or_else(|| "Owner".to_owned());
-        let ledger = db.ensure_governance(identity.signer(), &owner_name)?;
+        let device_name = governance::default_local_device_name();
+        let ledger = db.ensure_governance(identity.signer(), &owner_name, &device_name)?;
         let pending = db.pending_join_requests()?;
         let relay_url = match relay_override {
             Some(url) if !url.trim().is_empty() => {
@@ -121,7 +123,7 @@ impl Node {
             _ => db.relay_url()?,
         };
         let ws_id = ledger.state().workspace_id;
-        let can_accept = ledger.state().can_accept(&identity.public_key());
+        let can_accept = ledger.state().can_accept_device(&identity.public_key());
 
         let socket = UdpSocket::bind(addr)?;
         let ipv6 = socket.local_addr()?.is_ipv6();
@@ -197,6 +199,12 @@ impl Node {
                 if alpn.as_deref() == Some(tls::JOIN_ALPN) {
                     if let Err(e) = node.handle_join_connection(connection, pubkey).await {
                         eprintln!("Join stream ended: {e:#}");
+                    }
+                    return;
+                }
+                if alpn.as_deref() == Some(tls::LINK_ALPN) {
+                    if let Err(e) = node.handle_link_connection(connection, pubkey).await {
+                        eprintln!("Link stream ended: {e:#}");
                     }
                     return;
                 }

@@ -68,10 +68,10 @@ impl View {
         }
         let mut known = self.sync.known_peers.clone();
         if let Some(ws) = self.changes.workspace_state() {
-            let local_pk = self.changes.local_public_key();
+            let local_uid = self.changes.local_user_id();
             for m in ws.active_members() {
-                if local_pk != Some(m.public_key) {
-                    let pid = m.public_key.peer_id();
+                if local_uid != Some(m.user_id) {
+                    let pid = m.user_id.peer_id();
                     if !known.contains(&pid) {
                         known.push(pid);
                     }

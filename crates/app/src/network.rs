@@ -49,6 +49,7 @@ pub fn start(
     let mut trusted = std::collections::HashSet::new();
     let mut targets = Vec::new();
     let mut bind: SocketAddr = "0.0.0.0:47838".parse()?;
+    let mut explicit_bind = false;
     let mut relay: Option<String> = None;
     for line in config.lines() {
         let mut fields = line
@@ -59,6 +60,7 @@ pub fn start(
         let Some(first) = fields.next() else { continue };
         if first == "listen" {
             bind = fields.next().context("Missing listen address")?.parse()?;
+            explicit_bind = true;
         } else if first == "relay" {
             relay = Some(fields.next().context("Missing relay address")?.to_owned());
         } else {
@@ -71,18 +73,42 @@ pub fn start(
         }
         ensure!(fields.next().is_none(), "Unexpected field in peers.txt");
     }
-    let node = Node::bind_with_options(
+    let trusted_vec: Vec<_> = trusted.into_iter().collect();
+    let runtime = Arc::new(GpuiRuntime(executor.clone()));
+    let db_path = dir.join(super::DATABASE);
+    let node = match Node::bind_with_options(
         bind,
-        identity,
-        trusted.into_iter().collect(),
-        relay,
+        identity.clone(),
+        trusted_vec.clone(),
+        relay.clone(),
         None,
-        dir.join(super::DATABASE),
-        Arc::new(GpuiRuntime(executor.clone())),
-        move |update| {
-            let _ = notify.try_send(update);
+        db_path.clone(),
+        runtime.clone(),
+        {
+            let notify = notify.clone();
+            move |update| {
+                let _ = notify.try_send(update);
+            }
         },
-    )?;
+    ) {
+        Ok(node) => node,
+        Err(e) if !explicit_bind => {
+            eprintln!("Default UDP port {bind} unavailable ({e:#}); falling back to ephemeral port");
+            Node::bind_with_options(
+                "0.0.0.0:0".parse()?,
+                identity,
+                trusted_vec,
+                relay,
+                None,
+                db_path,
+                runtime,
+                move |update| {
+                    let _ = notify.try_send(update);
+                },
+            )?
+        }
+        Err(e) => return Err(e),
+    };
     executor.spawn(node.clone().listen()).detach();
     for (addr, pin) in targets {
         let node = node.clone();

@@ -27,6 +27,7 @@ pub struct Identity {
 pub type Pin = blake3::Hash;
 pub(crate) const ALPN: &[u8] = b"duplex/chat/4";
 pub(crate) const JOIN_ALPN: &[u8] = b"duplex/join/1";
+pub(crate) const LINK_ALPN: &[u8] = b"duplex/link/1";
 
 impl Identity {
     pub fn load(path: &Path) -> Result<Self> {
@@ -84,7 +85,7 @@ impl Identity {
             .with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(
                 self.cert.clone(),
             )));
-        tls.alpn_protocols = vec![ALPN.to_vec(), JOIN_ALPN.to_vec()];
+        tls.alpn_protocols = vec![ALPN.to_vec(), JOIN_ALPN.to_vec(), LINK_ALPN.to_vec()];
         tls.send_tls13_tickets = 0;
         tls.ignore_client_order = true;
         let mut cfg = quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
@@ -118,6 +119,10 @@ impl Identity {
 
     pub(crate) fn client_join(&self, pin: Pin) -> Result<quinn::ClientConfig> {
         self.client_with_alpn(pin, JOIN_ALPN)
+    }
+
+    pub(crate) fn client_link(&self, pin: Pin) -> Result<quinn::ClientConfig> {
+        self.client_with_alpn(pin, LINK_ALPN)
     }
 
     fn client_with_alpn(&self, pin: Pin, alpn: &[u8]) -> Result<quinn::ClientConfig> {

@@ -1,6 +1,6 @@
 use anyhow::Result;
 use duplex_chat::Chat;
-use duplex_governance::{InviteCode, Permissions};
+use duplex_governance::{InviteCode, LinkCode, Permissions, UserId};
 use duplex_relay::RelayServer;
 use duplex_sync::{AsyncTimer, AsyncUdpSocket, Identity, JoinStatus, Node, Runtime, Update};
 use std::{
@@ -160,10 +160,10 @@ fn relay_invite_accept_delegate_and_chat_sync() -> Result<()> {
     );
 
     // 9. Alice grants Bob permission to accept users -> gossips to Bob.
-    a_node.set_member_permissions(b_pk, Permissions { accept_users: true })?;
+    a_node.set_member_permissions(UserId(b_pk), Permissions { accept_users: true })?;
     assert!(
         wait_until(Duration::from_secs(8), || {
-            b_node.workspace_state().can_accept(&b_pk)
+            b_node.workspace_state().can_accept_device(&b_pk)
         }),
         "Permission grant did not gossip to Bob"
     );
@@ -201,12 +201,111 @@ fn relay_invite_accept_delegate_and_chat_sync() -> Result<()> {
     assert!(
         wait_until(Duration::from_secs(8), || {
             a_node.workspace_state().active_members().len() == 3
-                && a_node.workspace_state().member(&c_pk).is_some()
+                && a_node.workspace_state().member(&UserId(c_pk)).is_some()
         }),
         "Alice did not converge to 3 members: {:?}",
         a_node.workspace_state().active_members()
     );
 
+    // 11. Multi-device: Alice links her Laptop to her Owner account over the relay!
+    let link_code = a_node.create_device_link()?;
+    let link_str = link_code.to_link()?;
+    let laptop_id = Identity::load(&dir.join("a-laptop.pk8"))?;
+    let laptop_pk = laptop_id.public_key();
+    let laptop_db = dir.join("a-laptop.db");
+    let laptop_node = Node::bind_with_options(
+        "127.0.0.1:0".parse()?,
+        laptop_id,
+        vec![],
+        None,
+        Some("Ignored".into()),
+        laptop_db.clone(),
+        rt.clone(),
+        |_: Update| {},
+    )?;
+    rt.spawn(Box::pin(laptop_node.clone().listen()));
+
+    laptop_node.request_device_link(LinkCode::parse(&link_str)?, "Work Laptop".into())?;
+    assert!(
+        wait_until(Duration::from_secs(8), || {
+            a_node
+                .pending_link_requests()
+                .iter()
+                .any(|r| r.device == laptop_pk)
+        }),
+        "Alice Desktop never received Laptop link request"
+    );
+    a_node.approve_device_link(laptop_pk)?;
+    assert!(
+        wait_until(Duration::from_secs(8), || {
+            matches!(laptop_node.join_status(), JoinStatus::Accepted { .. })
+        }),
+        "Laptop was not notified of link approval: {:?}",
+        laptop_node.join_status()
+    );
+
+    // Laptop inherits Alice's Owner role and UserId, and total member count stays 3 (not 4)!
+    assert!(laptop_node.workspace_state().is_owner_device(&laptop_pk));
+    assert_eq!(laptop_node.local_user_id(), a_node.local_user_id());
+    assert_eq!(laptop_node.workspace_state().active_members().len(), 3);
+
+    // Laptop syncs chat messages from Alice Desktop over the relay!
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            let db = Chat::open(&laptop_db).unwrap();
+            let ch = db.channels().unwrap()[0].id;
+            db.history(ch, None, 10)
+                .unwrap()
+                .iter()
+                .any(|m| m.body == "Welcome to Duplex over relay!")
+        }),
+        "Chat history did not sync to linked Laptop"
+    );
+
+    // Bob also receives Alice's Laptop device via governance gossip and sees 2 devices on Alice.
+    let alice_uid = a_node.local_user_id().unwrap();
+    assert!(
+        wait_until(Duration::from_secs(8), || {
+            b_node
+                .workspace_state()
+                .member(&alice_uid)
+                .is_some_and(|m| m.active_devices().len() == 2)
+        }),
+        "Linked Laptop did not gossip to Bob"
+    );
+
+    // Laptop sends a message -> syncs back to Alice Desktop!
+    {
+        let mut ldb = Chat::open(&laptop_db)?;
+        let lch = ldb.channels()?[0].id;
+        ldb.send(lch, "Sent from Alice Laptop", None, &[])?;
+        laptop_node.changes().wake();
+    }
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            let db = Chat::open(&a_db_path).unwrap();
+            let ch = db.channels().unwrap()[0].id;
+            db.history(ch, None, 10)
+                .unwrap()
+                .iter()
+                .any(|m| m.body == "Sent from Alice Laptop")
+        }),
+        "Message from Laptop did not sync back to Desktop"
+    );
+
+    // Alice revokes her old Desktop from her Laptop -> Laptop stays Owner!
+    laptop_node.revoke_device(alice_uid, a_node.local_public_key())?;
+    assert!(
+        wait_until(Duration::from_secs(8), || {
+            !b_node
+                .workspace_state()
+                .is_active_pin(&a_node.local_public_key().pin())
+                && b_node.workspace_state().is_owner_device(&laptop_pk)
+        }),
+        "Device revocation did not gossip to Bob"
+    );
+
+    laptop_node.close();
     a_node.close();
     b_node.close();
     c_node.close();

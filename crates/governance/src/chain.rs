@@ -1,4 +1,4 @@
-use crate::{Error, PublicKey, Result, Signer};
+use crate::{Error, PublicKey, Result, Signer, UserId};
 use duplex_core::Uuid;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -6,10 +6,11 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const GOV_DOMAIN: &[u8] = b"duplex-gov-v1";
+const GOV_DOMAIN_V1: &[u8] = b"duplex-gov-v1";
+const GOV_DOMAIN_V2: &[u8] = b"duplex-gov-v2";
 const MAX_NAME_LEN: usize = 64;
 
-/// Role of a member in the workspace.
+/// Role of a member in the workspace (applies to all linked devices of that user).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Role {
     Owner,
@@ -39,32 +40,41 @@ pub enum Approval {
 /// Governance state transitions recorded on the signed workspace DAG.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Action {
-    /// Block 0: establishes workspace id, name, and immutable Owner.
+    /// Block 0: establishes workspace id, name, and immutable Owner (with their first device).
     Genesis {
         workspace_id: Uuid,
         workspace_name: String,
         owner_name: String,
+        #[serde(default = "default_device_name")]
+        owner_device_name: String,
     },
-    /// Adds a user to the workspace (authorized by Owner or `permissions.accept_users`).
+    /// Adds a new user (with their initial device) to the workspace.
     AcceptMember {
         member: PublicKey,
         display_name: String,
+        #[serde(default = "default_device_name")]
+        device_name: String,
         invite_id: [u8; 16],
         approval: Approval,
     },
     /// Owner updates a member's permissions.
     SetPermissions {
-        member: PublicKey,
+        #[serde(alias = "member")]
+        user: UserId,
         permissions: Permissions,
     },
-    /// Owner removes a member (cannot remove Owner).
-    RemoveMember { member: PublicKey },
-    /// Updates a member's display name (signed by self or Owner).
+    /// Owner removes a member and revokes all of their linked devices (cannot remove Owner).
+    RemoveMember {
+        #[serde(alias = "member")]
+        user: UserId,
+    },
+    /// Updates a member's display name (signed by any active device of `user` or Owner).
     SetDisplayName {
-        member: PublicKey,
+        #[serde(alias = "member")]
+        user: UserId,
         display_name: String,
     },
-    /// Registers an invite code hash so any authorized peer can validate join requests.
+    /// Registers an invite code hash so any authorized device can validate join requests.
     PublishInvite {
         invite_id: [u8; 16],
         code_hash: [u8; 32],
@@ -73,6 +83,20 @@ pub enum Action {
     },
     /// Revokes an existing invite so no further requests using it are accepted.
     RevokeInvite { invite_id: [u8; 16] },
+    /// Links an additional device to an existing user's account.
+    /// Signed by any active device currently linked to `user`.
+    LinkDevice {
+        user: UserId,
+        device: PublicKey,
+        device_name: String,
+    },
+    /// Revokes a linked device from a user's account.
+    /// Signed by any active device of `user` (cannot leave user with 0 devices) or by Owner.
+    RevokeDevice { user: UserId, device: PublicKey },
+}
+
+fn default_device_name() -> String {
+    "Primary device".to_owned()
 }
 
 /// One signed, hash-chained governance event (node in the workspace Merkle DAG).
@@ -82,6 +106,7 @@ pub struct Event {
     pub parents: Vec<[u8; 32]>,
     pub height: u64,
     pub timestamp: i64,
+    /// The specific Ed25519 device key that signed this event.
     pub actor: PublicKey,
     pub action: Action,
     pub signature: Vec<u8>,
@@ -96,8 +121,19 @@ impl Event {
         actor: &PublicKey,
         action: &Action,
     ) -> [u8; 32] {
+        Self::compute_hash_versioned(parents, height, timestamp, actor, action, false)
+    }
+
+    fn compute_hash_versioned(
+        parents: &[[u8; 32]],
+        height: u64,
+        timestamp: i64,
+        actor: &PublicKey,
+        action: &Action,
+        v1: bool,
+    ) -> [u8; 32] {
         let mut h = blake3::Hasher::new();
-        h.update(GOV_DOMAIN);
+        h.update(if v1 { GOV_DOMAIN_V1 } else { GOV_DOMAIN_V2 });
         h.update(&(parents.len() as u32).to_be_bytes());
         for p in parents {
             h.update(p);
@@ -105,23 +141,38 @@ impl Event {
         h.update(&height.to_be_bytes());
         h.update(&timestamp.to_be_bytes());
         h.update(&actor.0);
-        hash_action(&mut h, action);
+        hash_action(&mut h, action, v1);
         *h.finalize().as_bytes()
     }
 
     pub fn verify_crypto(&self) -> Result<()> {
-        let expected = Self::compute_hash(
+        let v2_hash = Self::compute_hash_versioned(
             &self.parents,
             self.height,
             self.timestamp,
             &self.actor,
             &self.action,
+            false,
         );
-        if self.hash != expected {
-            return Err(Error::InvalidHash);
-        }
-        let mut msg = Vec::with_capacity(GOV_DOMAIN.len() + 32);
-        msg.extend_from_slice(GOV_DOMAIN);
+        let domain = if self.hash == v2_hash {
+            GOV_DOMAIN_V2
+        } else {
+            let v1_hash = Self::compute_hash_versioned(
+                &self.parents,
+                self.height,
+                self.timestamp,
+                &self.actor,
+                &self.action,
+                true,
+            );
+            if self.hash == v1_hash && !matches!(self.action, Action::LinkDevice { .. } | Action::RevokeDevice { .. }) {
+                GOV_DOMAIN_V1
+            } else {
+                return Err(Error::InvalidHash);
+            }
+        };
+        let mut msg = Vec::with_capacity(domain.len() + 32);
+        msg.extend_from_slice(domain);
         msg.extend_from_slice(&self.hash);
         self.actor.verify(&msg, &self.signature)
     }
@@ -137,8 +188,8 @@ impl Event {
         parents.dedup();
         let actor = signer.public_key();
         let hash = Self::compute_hash(&parents, height, timestamp, &actor, &action);
-        let mut msg = Vec::with_capacity(GOV_DOMAIN.len() + 32);
-        msg.extend_from_slice(GOV_DOMAIN);
+        let mut msg = Vec::with_capacity(GOV_DOMAIN_V2.len() + 32);
+        msg.extend_from_slice(GOV_DOMAIN_V2);
         msg.extend_from_slice(&hash);
         let signature = signer.sign(&msg);
         Self {
@@ -182,27 +233,35 @@ fn hash_opt_u32(h: &mut blake3::Hasher, v: Option<u32>) {
     }
 }
 
-fn hash_action(h: &mut blake3::Hasher, action: &Action) {
+fn hash_action(h: &mut blake3::Hasher, action: &Action, v1: bool) {
     match action {
         Action::Genesis {
             workspace_id,
             workspace_name,
             owner_name,
+            owner_device_name,
         } => {
             h.update(&[0]);
             h.update(workspace_id.as_bytes());
             hash_str(h, workspace_name);
             hash_str(h, owner_name);
+            if !v1 {
+                hash_str(h, owner_device_name);
+            }
         }
         Action::AcceptMember {
             member,
             display_name,
+            device_name,
             invite_id,
             approval,
         } => {
             h.update(&[1]);
             h.update(&member.0);
             hash_str(h, display_name);
+            if !v1 {
+                hash_str(h, device_name);
+            }
             h.update(invite_id);
             match approval {
                 Approval::Direct => {
@@ -210,24 +269,18 @@ fn hash_action(h: &mut blake3::Hasher, action: &Action) {
                 }
             }
         }
-        Action::SetPermissions {
-            member,
-            permissions,
-        } => {
+        Action::SetPermissions { user, permissions } => {
             h.update(&[2]);
-            h.update(&member.0);
+            h.update(&user.0.0);
             h.update(&[u8::from(permissions.accept_users)]);
         }
-        Action::RemoveMember { member } => {
+        Action::RemoveMember { user } => {
             h.update(&[3]);
-            h.update(&member.0);
+            h.update(&user.0.0);
         }
-        Action::SetDisplayName {
-            member,
-            display_name,
-        } => {
+        Action::SetDisplayName { user, display_name } => {
             h.update(&[4]);
-            h.update(&member.0);
+            h.update(&user.0.0);
             hash_str(h, display_name);
         }
         Action::PublishInvite {
@@ -246,24 +299,60 @@ fn hash_action(h: &mut blake3::Hasher, action: &Action) {
             h.update(&[6]);
             h.update(invite_id);
         }
+        Action::LinkDevice {
+            user,
+            device,
+            device_name,
+        } => {
+            h.update(&[7]);
+            h.update(&user.0.0);
+            h.update(&device.0);
+            hash_str(h, device_name);
+        }
+        Action::RevokeDevice { user, device } => {
+            h.update(&[8]);
+            h.update(&user.0.0);
+            h.update(&device.0);
+        }
     }
 }
 
-/// Materialized view of a member derived from replaying the governance chain.
+/// One physical device linked to a workspace member's account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceInfo {
+    pub public_key: PublicKey,
+    pub name: String,
+    pub linked_at: i64,
+    pub linked_by: PublicKey,
+    pub active: bool,
+}
+
+/// Materialized view of a workspace member derived from replaying the governance chain.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemberInfo {
-    pub public_key: PublicKey,
+    pub user_id: UserId,
     pub display_name: String,
     pub role: Role,
     pub permissions: Permissions,
     pub joined_at: i64,
-    pub added_by: PublicKey,
+    pub added_by: UserId,
     pub active: bool,
+    pub devices: BTreeMap<PublicKey, DeviceInfo>,
 }
 
 impl MemberInfo {
     pub fn can_accept_users(&self) -> bool {
         self.active && (self.role == Role::Owner || self.permissions.accept_users)
+    }
+
+    pub fn active_devices(&self) -> Vec<&DeviceInfo> {
+        let mut list: Vec<&DeviceInfo> = self.devices.values().filter(|d| d.active).collect();
+        list.sort_by(|a, b| a.linked_at.cmp(&b.linked_at).then_with(|| a.public_key.cmp(&b.public_key)));
+        list
+    }
+
+    pub fn has_active_device(&self, key: &PublicKey) -> bool {
+        self.active && self.devices.get(key).is_some_and(|d| d.active)
     }
 }
 
@@ -272,7 +361,7 @@ impl MemberInfo {
 pub struct InviteRecord {
     pub invite_id: [u8; 16],
     pub code_hash: [u8; 32],
-    pub created_by: PublicKey,
+    pub created_by: UserId,
     pub created_at: i64,
     pub expires_at: Option<i64>,
     pub max_uses: Option<u32>,
@@ -299,19 +388,21 @@ impl InviteRecord {
     }
 }
 
-/// Deterministic workspace membership and permission state computed from the chain.
+/// Deterministic workspace membership, device, and permission state computed from the chain.
 #[derive(Clone, Debug)]
 pub struct WorkspaceState {
     pub workspace_id: Uuid,
     pub workspace_name: String,
-    pub owner: PublicKey,
-    pub members: BTreeMap<PublicKey, MemberInfo>,
+    pub owner: UserId,
+    pub members: BTreeMap<UserId, MemberInfo>,
     pub invites: BTreeMap<[u8; 16], InviteRecord>,
+    by_device: HashMap<PublicKey, UserId>,
     by_pin: HashMap<blake3::Hash, PublicKey>,
     by_peer: HashMap<duplex_core::PeerId, PublicKey>,
 }
 
 impl WorkspaceState {
+    /// Immutable cryptographic anchor of the workspace (Genesis Owner's initial key pin).
     pub fn owner_pin(&self) -> blake3::Hash {
         self.owner.pin()
     }
@@ -325,42 +416,58 @@ impl WorkspaceState {
                 .cmp(&a_owner)
                 .then_with(|| b.permissions.accept_users.cmp(&a.permissions.accept_users))
                 .then_with(|| a.joined_at.cmp(&b.joined_at))
-                .then_with(|| a.public_key.cmp(&b.public_key))
+                .then_with(|| a.user_id.cmp(&b.user_id))
         });
         list
     }
 
-    pub fn member(&self, key: &PublicKey) -> Option<&MemberInfo> {
-        self.members.get(key).filter(|m| m.active)
+    pub fn member(&self, user: &UserId) -> Option<&MemberInfo> {
+        self.members.get(user).filter(|m| m.active)
+    }
+
+    pub fn user_for_device(&self, device: &PublicKey) -> Option<UserId> {
+        let uid = *self.by_device.get(device)?;
+        self.members
+            .get(&uid)
+            .filter(|m| m.has_active_device(device))
+            .map(|_| uid)
+    }
+
+    pub fn member_by_device(&self, device: &PublicKey) -> Option<&MemberInfo> {
+        let uid = self.user_for_device(device)?;
+        self.member(&uid)
     }
 
     pub fn member_by_pin(&self, pin: &blake3::Hash) -> Option<&MemberInfo> {
-        let key = self.by_pin.get(pin)?;
-        self.member(key)
+        let device = self.by_pin.get(pin)?;
+        self.member_by_device(device)
     }
 
     pub fn member_by_peer(&self, peer: duplex_core::PeerId) -> Option<&MemberInfo> {
-        let key = self.by_peer.get(&peer)?;
-        self.member(key)
+        let device = self.by_peer.get(&peer)?;
+        self.member_by_device(device)
     }
 
     pub fn is_active_pin(&self, pin: &blake3::Hash) -> bool {
         self.member_by_pin(pin).is_some()
     }
 
-    pub fn can_accept(&self, key: &PublicKey) -> bool {
-        self.member(key).is_some_and(MemberInfo::can_accept_users)
+    pub fn can_accept_device(&self, device: &PublicKey) -> bool {
+        self.member_by_device(device)
+            .is_some_and(MemberInfo::can_accept_users)
     }
 
-    pub fn is_owner(&self, key: &PublicKey) -> bool {
-        self.owner == *key
+    pub fn is_owner_device(&self, device: &PublicKey) -> bool {
+        self.user_for_device(device) == Some(self.owner)
     }
 
-    pub fn active_pins(&self) -> Vec<blake3::Hash> {
+    /// All active device pins across all active workspace members.
+    pub fn active_device_pins(&self) -> Vec<blake3::Hash> {
         self.members
             .values()
             .filter(|m| m.active)
-            .map(|m| m.public_key.pin())
+            .flat_map(|m| m.devices.values().filter(|d| d.active))
+            .map(|d| d.public_key.pin())
             .collect()
     }
 
@@ -401,9 +508,11 @@ impl Ledger {
         workspace_id: Uuid,
         workspace_name: impl Into<String>,
         owner_name: impl Into<String>,
+        owner_device_name: impl Into<String>,
     ) -> Result<Self> {
         let workspace_name = sanitize_name(&workspace_name.into())?;
         let owner_name = sanitize_name(&owner_name.into())?;
+        let owner_device_name = sanitize_name(&owner_device_name.into())?;
         let genesis = Event::sign(
             signer,
             Vec::new(),
@@ -413,6 +522,7 @@ impl Ledger {
                 workspace_id,
                 workspace_name,
                 owner_name,
+                owner_device_name,
             },
         );
         Self::from_events(vec![genesis])
@@ -434,7 +544,7 @@ impl Ledger {
         })
     }
 
-    /// Verifies a chain and asserts it is anchored to the expected Owner's pin.
+    /// Verifies a chain and asserts it is anchored to the expected Owner's Genesis pin.
     pub fn from_events_anchored(
         events: Vec<Event>,
         expected_owner_pin: blake3::Hash,
@@ -507,7 +617,9 @@ impl Ledger {
     }
 }
 
-fn verify_and_replay(events: Vec<Event>) -> Result<(Vec<Event>, BTreeSet<[u8; 32]>, WorkspaceState)> {
+fn verify_and_replay(
+    events: Vec<Event>,
+) -> Result<(Vec<Event>, BTreeSet<[u8; 32]>, WorkspaceState)> {
     if events.is_empty() {
         return Err(Error::MissingGenesis);
     }
@@ -551,12 +663,10 @@ fn verify_and_replay(events: Vec<Event>) -> Result<(Vec<Event>, BTreeSet<[u8; 32
     let _genesis_hash = genesis_hash.ok_or(Error::MissingGenesis)?;
 
     // 3. Deterministic topological ordering by (height, hash).
-    // Since every child has height == max(parent.height) + 1 > parent.height,
-    // sorting by (height, hash) is guaranteed to be a valid topological order and cycle-free.
     let mut ordered: Vec<Event> = map.into_values().collect();
     ordered.sort_by(|a, b| a.height.cmp(&b.height).then_with(|| a.hash.cmp(&b.hash)));
 
-    // 4. Compute DAG tips (events not referenced as any other event's parent).
+    // 4. Compute DAG tips.
     let tips: BTreeSet<[u8; 32]> = ordered
         .iter()
         .map(|e| e.hash)
@@ -569,34 +679,52 @@ fn verify_and_replay(events: Vec<Event>) -> Result<(Vec<Event>, BTreeSet<[u8; 32
         workspace_id,
         workspace_name,
         owner_name,
+        owner_device_name,
     } = &first.action
     else {
         return Err(Error::MissingGenesis);
     };
     let workspace_name = sanitize_name(workspace_name)?;
     let owner_name = sanitize_name(owner_name)?;
+    let owner_device_name = sanitize_name(owner_device_name)?;
+    let owner_uid = UserId(first.actor);
 
     let mut state = WorkspaceState {
         workspace_id: *workspace_id,
         workspace_name,
-        owner: first.actor,
+        owner: owner_uid,
         members: BTreeMap::new(),
         invites: BTreeMap::new(),
+        by_device: HashMap::new(),
         by_pin: HashMap::new(),
         by_peer: HashMap::new(),
     };
-    insert_member(
-        &mut state,
-        MemberInfo {
+
+    let mut devices = BTreeMap::new();
+    devices.insert(
+        first.actor,
+        DeviceInfo {
             public_key: first.actor,
+            name: owner_device_name,
+            linked_at: first.timestamp,
+            linked_by: first.actor,
+            active: true,
+        },
+    );
+    state.members.insert(
+        owner_uid,
+        MemberInfo {
+            user_id: owner_uid,
             display_name: owner_name,
             role: Role::Owner,
             permissions: Permissions::OWNER,
             joined_at: first.timestamp,
-            added_by: first.actor,
+            added_by: owner_uid,
             active: true,
+            devices,
         },
     );
+    index_device(&mut state, owner_uid, first.actor);
 
     for ev in &ordered[1..] {
         apply_action(&mut state, ev)?;
@@ -605,94 +733,115 @@ fn verify_and_replay(events: Vec<Event>) -> Result<(Vec<Event>, BTreeSet<[u8; 32
     Ok((ordered, tips, state))
 }
 
-fn insert_member(state: &mut WorkspaceState, info: MemberInfo) {
-    let key = info.public_key;
-    state.by_pin.insert(key.pin(), key);
-    state.by_peer.insert(key.peer_id(), key);
-    state.members.insert(key, info);
+fn index_device(state: &mut WorkspaceState, user: UserId, device: PublicKey) {
+    state.by_device.insert(device, user);
+    state.by_pin.insert(device.pin(), device);
+    state.by_peer.insert(device.peer_id(), device);
 }
 
 fn apply_action(state: &mut WorkspaceState, ev: &Event) -> Result<()> {
+    let actor_uid = state.user_for_device(&ev.actor).ok_or(Error::Unauthorized)?;
+
     match &ev.action {
         Action::Genesis { .. } => return Err(Error::MultipleGenesis),
         Action::AcceptMember {
             member,
             display_name,
+            device_name,
             invite_id,
             approval: Approval::Direct,
         } => {
-            if !state.can_accept(&ev.actor) {
+            if !state.can_accept_device(&ev.actor) {
                 return Err(Error::Unauthorized);
             }
-            if *member == state.owner {
+            let uid = UserId(*member);
+            if uid == state.owner {
                 return Err(Error::Unauthorized);
+            }
+            // Reject if this device key is already actively linked to a different user.
+            if let Some(existing_owner) = state.user_for_device(member)
+                && existing_owner != uid
+            {
+                return Err(Error::DeviceInUse);
             }
             let display_name = sanitize_name(display_name)?;
+            let device_name = sanitize_name(device_name)?;
             if let Some(inv) = state.invites.get_mut(invite_id) {
                 inv.uses = inv.uses.saturating_add(1);
             }
-            let existing_perms = state
+            let (existing_perms, mut devices) = state
                 .members
-                .get(member)
-                .filter(|m| m.active)
-                .map(|m| m.permissions)
+                .get(&uid)
+                .map(|m| {
+                    (
+                        if m.active {
+                            m.permissions
+                        } else {
+                            Permissions::default()
+                        },
+                        m.devices.clone(),
+                    )
+                })
                 .unwrap_or_default();
-            insert_member(
-                state,
-                MemberInfo {
+            devices.insert(
+                *member,
+                DeviceInfo {
                     public_key: *member,
+                    name: device_name,
+                    linked_at: ev.timestamp,
+                    linked_by: ev.actor,
+                    active: true,
+                },
+            );
+            state.members.insert(
+                uid,
+                MemberInfo {
+                    user_id: uid,
                     display_name,
                     role: Role::Member,
                     permissions: existing_perms,
                     joined_at: ev.timestamp,
-                    added_by: ev.actor,
+                    added_by: actor_uid,
                     active: true,
+                    devices,
                 },
             );
+            index_device(state, uid, *member);
         }
-        Action::SetPermissions {
-            member,
-            permissions,
-        } => {
-            if !state.is_owner(&ev.actor) {
-                return Err(Error::Unauthorized);
-            }
-            if *member == state.owner {
+        Action::SetPermissions { user, permissions } => {
+            if actor_uid != state.owner || *user == state.owner {
                 return Err(Error::Unauthorized);
             }
             let entry = state
                 .members
-                .get_mut(member)
+                .get_mut(user)
                 .filter(|m| m.active)
                 .ok_or(Error::UnknownMember)?;
             entry.permissions = *permissions;
         }
-        Action::RemoveMember { member } => {
-            if !state.is_owner(&ev.actor) {
-                return Err(Error::Unauthorized);
-            }
-            if *member == state.owner {
+        Action::RemoveMember { user } => {
+            if actor_uid != state.owner || *user == state.owner {
                 return Err(Error::Unauthorized);
             }
             let entry = state
                 .members
-                .get_mut(member)
+                .get_mut(user)
                 .filter(|m| m.active)
                 .ok_or(Error::UnknownMember)?;
             entry.active = false;
             entry.permissions = Permissions::default();
+            for dev in entry.devices.values_mut() {
+                dev.active = false;
+            }
         }
-        Action::SetDisplayName {
-            member,
-            display_name,
-        } => {
-            if ev.actor != *member && !state.is_owner(&ev.actor) {
+        Action::SetDisplayName { user, display_name } => {
+            if actor_uid != *user && actor_uid != state.owner {
                 return Err(Error::Unauthorized);
             }
             let display_name = sanitize_name(display_name)?;
             let entry = state
                 .members
-                .get_mut(member)
+                .get_mut(user)
                 .filter(|m| m.active)
                 .ok_or(Error::UnknownMember)?;
             entry.display_name = display_name;
@@ -703,7 +852,7 @@ fn apply_action(state: &mut WorkspaceState, ev: &Event) -> Result<()> {
             expires_at,
             max_uses,
         } => {
-            if !state.can_accept(&ev.actor) {
+            if !state.can_accept_device(&ev.actor) {
                 return Err(Error::Unauthorized);
             }
             state.invites.insert(
@@ -711,7 +860,7 @@ fn apply_action(state: &mut WorkspaceState, ev: &Event) -> Result<()> {
                 InviteRecord {
                     invite_id: *invite_id,
                     code_hash: *code_hash,
-                    created_by: ev.actor,
+                    created_by: actor_uid,
                     created_at: ev.timestamp,
                     expires_at: *expires_at,
                     max_uses: *max_uses,
@@ -721,12 +870,65 @@ fn apply_action(state: &mut WorkspaceState, ev: &Event) -> Result<()> {
             );
         }
         Action::RevokeInvite { invite_id } => {
-            if !state.can_accept(&ev.actor) {
+            if !state.can_accept_device(&ev.actor) {
                 return Err(Error::Unauthorized);
             }
             if let Some(inv) = state.invites.get_mut(invite_id) {
                 inv.revoked = true;
             }
+        }
+        Action::LinkDevice {
+            user,
+            device,
+            device_name,
+        } => {
+            // Only an active device belonging to `user` may link another device to `user`.
+            if actor_uid != *user {
+                return Err(Error::Unauthorized);
+            }
+            // Device key cannot be actively claimed by a different user.
+            if let Some(existing) = state.user_for_device(device)
+                && existing != *user
+            {
+                return Err(Error::DeviceInUse);
+            }
+            let device_name = sanitize_name(device_name)?;
+            let entry = state
+                .members
+                .get_mut(user)
+                .filter(|m| m.active)
+                .ok_or(Error::UnknownMember)?;
+            entry.devices.insert(
+                *device,
+                DeviceInfo {
+                    public_key: *device,
+                    name: device_name,
+                    linked_at: ev.timestamp,
+                    linked_by: ev.actor,
+                    active: true,
+                },
+            );
+            index_device(state, *user, *device);
+        }
+        Action::RevokeDevice { user, device } => {
+            if actor_uid != *user && actor_uid != state.owner {
+                return Err(Error::Unauthorized);
+            }
+            let entry = state
+                .members
+                .get_mut(user)
+                .filter(|m| m.active)
+                .ok_or(Error::UnknownMember)?;
+            let active_count = entry.devices.values().filter(|d| d.active).count();
+            let dev = entry
+                .devices
+                .get_mut(device)
+                .filter(|d| d.active)
+                .ok_or(Error::UnknownDevice)?;
+            if active_count <= 1 {
+                return Err(Error::CannotRevokeLastDevice);
+            }
+            dev.active = false;
         }
     }
     Ok(())

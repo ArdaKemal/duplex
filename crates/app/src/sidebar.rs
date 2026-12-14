@@ -83,7 +83,8 @@ impl View {
                     })
                     .child({
                         let active = self.screen == Screen::Users;
-                        let pending = self.changes.pending_requests().len();
+                        let pending = self.changes.pending_requests().len()
+                            + self.changes.pending_link_requests().len();
                         nav_item("nav-users", active)
                             .on_click(cx.listener(|v, _, w, cx| v.run(Command::ShowUsers, w, cx)))
                             .child(nav_icon(ICON_MEMBERS, active))
@@ -203,7 +204,7 @@ impl View {
             .and_then(|pk| {
                 self.changes
                     .workspace_state()?
-                    .member(&pk)
+                    .member_by_device(&pk)
                     .map(|m| m.display_name.clone())
             })
             .unwrap_or_else(|| "You".to_owned());

@@ -142,6 +142,38 @@ impl Signer {
     }
 }
 
+/// Stable workspace account identity (independent of individual device keys).
+/// Derived initially from the user's first device key, and remains constant even
+/// as additional devices are linked or old devices are revoked.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct UserId(pub PublicKey);
+
+impl UserId {
+    pub fn short_id(&self) -> String {
+        self.0.short_id()
+    }
+
+    pub fn pin(&self) -> blake3::Hash {
+        self.0.pin()
+    }
+
+    pub fn peer_id(&self) -> PeerId {
+        self.0.peer_id()
+    }
+}
+
+impl fmt::Debug for UserId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "UserId({})", self.short_id())
+    }
+}
+
+impl fmt::Display for UserId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0.to_hex())
+    }
+}
+
 /// Computes a `PeerId` from a 32-byte BLAKE3 pin (matching `duplex-sync`).
 pub fn peer_id_from_pin(pin: &blake3::Hash) -> PeerId {
     let mut bytes = [0u8; 16];

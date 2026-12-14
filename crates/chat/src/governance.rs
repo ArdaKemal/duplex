@@ -70,6 +70,7 @@ impl Chat {
         &mut self,
         signer: &Signer,
         default_owner_name: &str,
+        default_device_name: &str,
     ) -> Result<Ledger> {
         let events = self.load_governance_events()?;
         if events.is_empty() {
@@ -79,9 +80,19 @@ impl Chat {
             } else {
                 default_owner_name.trim()
             };
-            let ledger =
-                Ledger::create_genesis(signer, self.workspace.0, ws_name, owner_name)
-                    .map_err(|_| Error::Invalid)?;
+            let device_name = if default_device_name.trim().is_empty() {
+                "Primary device"
+            } else {
+                default_device_name.trim()
+            };
+            let ledger = Ledger::create_genesis(
+                signer,
+                self.workspace.0,
+                ws_name,
+                owner_name,
+                device_name,
+            )
+            .map_err(|_| Error::Invalid)?;
             self.save_governance_events(ledger.events())?;
             Ok(ledger)
         } else {
@@ -193,5 +204,64 @@ impl Chat {
             [pubkey.0.as_slice()],
         )?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use duplex_core::Uuid;
+    use duplex_governance::Event;
+
+    #[test]
+    fn deserializes_v1_genesis_and_set_display_name_json() {
+        let (owner, _) = Signer::generate().unwrap();
+        let ws_id = Uuid::new_v4();
+        let pk = owner.public_key().0;
+
+        let mut h = blake3::Hasher::new();
+        h.update(b"duplex-gov-v1");
+        h.update(&0u32.to_be_bytes());
+        h.update(&0u64.to_be_bytes());
+        h.update(&1000i64.to_be_bytes());
+        h.update(&pk);
+        h.update(&[0]);
+        h.update(ws_id.as_bytes());
+        h.update(&4u32.to_be_bytes());
+        h.update(b"Team");
+        h.update(&5u32.to_be_bytes());
+        h.update(b"Alice");
+        let g_hash = *h.finalize().as_bytes();
+        let mut g_msg = b"duplex-gov-v1".to_vec();
+        g_msg.extend_from_slice(&g_hash);
+        let g_sig = owner.sign(&g_msg);
+
+        let mut h2 = blake3::Hasher::new();
+        h2.update(b"duplex-gov-v1");
+        h2.update(&1u32.to_be_bytes());
+        h2.update(&g_hash);
+        h2.update(&1u64.to_be_bytes());
+        h2.update(&1010i64.to_be_bytes());
+        h2.update(&pk);
+        h2.update(&[4]);
+        h2.update(&pk);
+        h2.update(&5u32.to_be_bytes());
+        h2.update(b"Bobbi");
+        let r_hash = *h2.finalize().as_bytes();
+        let mut r_msg = b"duplex-gov-v1".to_vec();
+        r_msg.extend_from_slice(&r_hash);
+        let r_sig = owner.sign(&r_msg);
+
+        let g = format!(
+            r#"{{"hash":{g_hash:?},"parents":[],"height":0,"timestamp":1000,"actor":{pk:?},"action":{{"Genesis":{{"workspace_id":"{ws_id}","workspace_name":"Team","owner_name":"Alice"}}}},"signature":{g_sig:?}}}"#
+        );
+        let r = format!(
+            r#"{{"hash":{r_hash:?},"parents":[{g_hash:?}],"height":1,"timestamp":1010,"actor":{pk:?},"action":{{"SetDisplayName":{{"member":{pk:?},"display_name":"Bobbi"}}}},"signature":{r_sig:?}}}"#
+        );
+        let e0: Event = serde_json::from_str(&g).expect("parse v1 genesis");
+        let e1: Event = serde_json::from_str(&r).expect("parse v1 rename");
+        let ledger = Ledger::from_events(vec![e0, e1]).expect("verify v1 chain");
+        assert_eq!(ledger.state().workspace_name, "Team");
+        assert_eq!(ledger.state().active_members()[0].display_name, "Bobbi");
     }
 }
