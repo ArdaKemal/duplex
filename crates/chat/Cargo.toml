@@ -8,3 +8,5 @@ duplex-core.workspace = true
 rusqlite = { version = "0.37", features = ["bundled", "uuid"] }
 thiserror = "2"
 blake3 = "1"
+serde = { version = "1", features = ["derive"] }
+uuid = {version = "1", features = ["serde"] }

@@ -1,4 +1,6 @@
 mod design;
+mod network;
+const DATABASE: &str = "workspace.sqlite3";
 mod render;
 use duplex_chat::{Chat, Message};
 use duplex_core::*;
@@ -22,6 +24,7 @@ enum Command {
     Submit,
     Delete(MessageId),
     Older,
+    Refresh,
     Compose(Mode),
 }
 
@@ -34,6 +37,8 @@ struct View {
     mode: Mode,
     error: Option<String>,
     peer: PeerId,
+    changes: duplex_sync::Changes,
+    pending_refresh: bool,
 
     scroll: ScrollHandle,
     more: bool,
@@ -44,6 +49,8 @@ impl View {
         db: Chat,
         channels: Vec<Channel>,
         messages: Vec<Message>,
+        changes: duplex_sync::Changes,
+        updates: async_channel::Receiver<()>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -59,7 +66,22 @@ impl View {
             }
         })
         .detach();
+        cx.spawn_in(window, async move |weak, cx| {
+            while updates.recv().await.is_ok() {
+                if weak
+                    .update_in(cx, |view, window, cx| {
+                        view.run(Command::Refresh, window, cx)
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         Self {
+            changes,
+            pending_refresh: false,
             scroll,
             peer: db.peer(),
 
@@ -102,9 +124,12 @@ impl View {
 
     fn run(&mut self, cmd: Command, window: &mut Window, cx: &mut Context<Self>) {
         if self.db.is_none() {
+            self.pending_refresh |= matches!(cmd, Command::Refresh);
             return;
         }
-        self.error = None;
+        if !matches!(cmd, Command::Refresh) {
+            self.error = None;
+        }
         if let Command::Compose(mode) = cmd {
             return self.compose(mode, window, cx);
         }
@@ -118,6 +143,12 @@ impl View {
         let mode = self.mode;
         let text = self.input.read(cx).value();
         let before = self.messages.last().map(|m| m.seq);
+        let changes = self.changes.clone();
+        let limit = if matches!(cmd, Command::Refresh) {
+            self.messages.len().max(50) as u32
+        } else {
+            50
+        };
         let task = cx.background_executor().spawn(async move {
             let result = (|| -> duplex_chat::Result<_> {
                 match cmd {
@@ -136,15 +167,18 @@ impl View {
                             db.send(active, &text, reply, &[])?;
                         }
                     },
-                    Command::Older => {}
+                    Command::Older | Command::Refresh => {}
                     Command::Compose(_) => unreachable!(),
+                }
+                if matches!(cmd, Command::Delete(_) | Command::Submit) {
+                    changes.wake();
                 }
                 let cursor = if matches!(cmd, Command::Older) {
                     before
                 } else {
                     None
                 };
-                Ok((active, db.channels()?, db.history(active, cursor, 50)?))
+                Ok((active, db.channels()?, db.history(active, cursor, limit)?))
             })();
             (db, result)
         });
@@ -157,22 +191,30 @@ impl View {
                     Ok((active, channels, messages)) => {
                         this.active = active;
                         this.channels = channels;
-                        this.more = messages.len() == 50;
+                        this.more = messages.len() == limit as usize;
                         if matches!(cmd, Command::Older) {
                             this.messages.extend(messages)
                         } else {
                             this.messages = messages;
-                            if !matches!(cmd, Command::Delete(_)) {
+                            let at_bottom =
+                                this.scroll.max_offset().y + this.scroll.offset().y <= px(1.);
+                            if matches!(cmd, Command::Submit | Command::Select(_))
+                                || (matches!(cmd, Command::Refresh) && at_bottom)
+                            {
                                 this.scroll.scroll_to_bottom();
                             }
-                            if !matches!(cmd, Command::Delete(_))
-                                || matches!(this.mode, Mode::Edit(_))
+                            if !matches!(cmd, Command::Refresh)
+                                && (!matches!(cmd, Command::Delete(_))
+                                    || matches!(this.mode, Mode::Edit(_)))
                             {
                                 this.compose(Mode::Send, window, cx);
                             }
                         }
                     }
                     Err(e) => this.error = Some(e.to_string()),
+                }
+                if std::mem::take(&mut this.pending_refresh) {
+                    this.run(Command::Refresh, window, cx);
                 }
                 cx.notify();
             })
@@ -191,18 +233,21 @@ fn main() {
             }
         })
         .detach();
-        let load = cx.background_executor().spawn(async {
+        let executor = cx.background_executor().clone();
+        let load = cx.background_executor().spawn(async move {
             let dir =
                 std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA"))
                     .join("Duplex");
             std::fs::create_dir_all(&dir).expect("Create Duplex data directory");
-            let db = Chat::open(dir.join("chat.sqlite3")).expect("Open chat");
+            let db = Chat::open(dir.join(DATABASE)).expect("Open chat");
             let channels = db.channels().expect("Load channels");
             let messages = db.history(channels[0].id, None, 50).expect("Load history");
-            (db, channels, messages)
+            let (tx, updates) = async_channel::bounded(1);
+            let network = network::start(&dir, executor, tx);
+            (db, channels, messages, network, updates)
         });
         cx.spawn(async move |cx| {
-            let (db, channels, messages) = load.await;
+            let (db, channels, messages, network, updates) = load.await;
             cx.open_window(
                 WindowOptions {
                     titlebar: Some(TitlebarOptions {
@@ -212,7 +257,23 @@ fn main() {
                     ..Default::default()
                 },
                 move |window, cx| {
-                    let view = cx.new(|cx| View::new(db, channels, messages, window, cx));
+                    let view = cx.new(|cx| {
+                        let err = network
+                            .as_ref()
+                            .err()
+                            .map(|e| format!("Peer connection failed - {e:#}"));
+                        let mut view = View::new(
+                            db,
+                            channels,
+                            messages,
+                            network.unwrap_or_default(),
+                            updates,
+                            window,
+                            cx,
+                        );
+                        view.error = err;
+                        view
+                    });
                     cx.new(|cx| Root::new(view, window, cx))
                 },
             )

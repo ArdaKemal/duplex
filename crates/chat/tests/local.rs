@@ -62,3 +62,45 @@ fn scopes_and_rollback() -> Result<()> {
     assert!(db.history(extra, None, 10)?.is_empty());
     Ok(())
 }
+
+fn catch_up(source: &Chat, target: &mut Chat) -> Result<()> {
+    while let Some(change) = source.next_change(target.cursor(source.peer())?)? {
+        target.apply(source.peer(), change)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn independent_peer_streams_resolve_replies_and_metadata() -> Result<()> {
+    let mut a = Chat::open(":memory:")?;
+    let mut b = Chat::open(":memory:")?;
+    let mut c = Chat::open(":memory:")?;
+    a.create_project("Engine")?;
+    let ch = a.create_channel(a.channels()?[1].project, "Bench")?;
+    let parent = a.send(ch, "report", None, &[file("results")])?;
+    catch_up(&a, &mut b)?;
+    let reply = b.send(b.channels()?[2].id, "received", Some(parent), &[])?;
+    catch_up(&b, &mut c)?;
+    let channel = c.channels()?[2].id;
+    assert_eq!(c.history(channel, None, 10)?[0].id, reply);
+    catch_up(&a, &mut c)?;
+    let rows = c.history(channel, None, 10)?;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].attachments, [file("results")]);
+    assert_eq!(rows[1].reply, Some(parent));
+    assert!(!c.apply(a.peer(), a.next_change(0)?.unwrap())?);
+    assert!(c.delete(parent).is_err());
+    Ok(())
+}
+
+#[test]
+fn gaps_do_not_advance_cursor() -> Result<()> {
+    let mut a = Chat::open(":memory:")?;
+    let mut b = Chat::open(":memory:")?;
+    a.send(a.channels()?[0].id, "message", None, &[])?;
+    assert!(b.apply(a.peer(), a.next_change(1)?.unwrap()).is_err());
+    assert_eq!(b.cursor(a.peer())?, 0);
+    catch_up(&a, &mut b)?;
+    assert_eq!(b.cursor(a.peer())?, 2);
+    Ok(())
+}

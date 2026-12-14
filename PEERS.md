@@ -1,0 +1,30 @@
+# Connecting Duplex peers
+
+Every authenticated connection starts two-way synchronization automatically. Pair only devices that belong to the same team workspace. A paired device receives existing and future local messages across all channels, including project channels. Equal project and channel names within the same scope merge.
+
+## Pair two installations
+
+1. Run Duplex on both machines. Each creates a private Ed25519 key in `%LOCALAPPDATA%\Duplex\identity.pk8` and a public fingerprint in `fingerprint.txt` alongside it. Keep the private key on that machine. Exchange and verify the public fingerprints through a trusted channel.
+2. Create `peers.txt` beside each fingerprint. Use one line per peer. On A, put B's 64-character fingerprint followed by B's reachable IP and UDP port. On B, put A's fingerprint alone. Replace the placeholders below.
+
+On A
+
+```text
+<B-fingerprint> 192.168.1.42:47838
+```
+
+On B
+
+```text
+<A-fingerprint>
+```
+
+3. Restart both installations. A dials B and retries after a disconnect. Both transfer changes immediately. Only one side needs a dial address. The default listener uses UDP port 47838 on all IPv4 interfaces. To change it, add a line such as `listen 192.168.1.42:47838`.
+4. For additional devices, pair each author directly with each recipient. Remove the relevant fingerprint and restart to revoke future access.
+
+## Scope
+
+- Each side checks the other device's Ed25519 public key against its configured BLAKE3 fingerprint. A remote workspace change under the same key stops synchronization.
+- A single bidirectional QUIC stream carries ordered chat metadata. A SQLite transaction commits the inbound revision with the message. Reconnection resumes from that revision.
+- Each device publishes its own authored history. This includes replies, edits, deletion markers, and attachment names, sizes and hashes. File contents stay local.
+- No relay, automatic discovery or NAT traversal is provided. Diagnostics go to stderr. Start with `cargo run -p duplex-app` to see them.

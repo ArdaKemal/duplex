@@ -1,0 +1,187 @@
+use super::{Chat, Error, Result, required};
+use duplex_core::PeerId;
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+#[derive(Serialize, Deserialize)]
+pub struct Change {
+    pub revision: i64,
+    project: Option<String>,
+    channel: String,
+    default: bool,
+    message: Option<Record>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Record {
+    id: Uuid,
+    body: String,
+    reply: Option<Uuid>,
+    created: i64,
+    edited: Option<i64>,
+    deleted: Option<i64>,
+    files: Vec<(String, u64, [u8; 32])>,
+}
+
+impl Chat {
+    pub fn cursor(&self, peer: PeerId) -> Result<i64> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT revision FROM received WHERE peer=?",
+                [peer.0],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0))
+    }
+
+    pub fn next_change(&self, after: i64) -> Result<Option<Change>> {
+        let mut stmt=self.db.prepare_cached("SELECT x.revision,p.name,c.name,c.is_default,m.id,m.body,m.reply,m.created,m.edited,m.deleted
+        FROM changes x JOIN channels c ON x.channel=c.id LEFT JOIN projects p ON p.id=c.project
+        LEFT JOIN messages m ON m.id=x.message WHERE x.revision>? ORDER BY x.revision LIMIT 1")?;
+        Ok(stmt
+            .query_row([after], |r| {
+                let message = if let Some(id) = r.get::<_, Option<Uuid>>(4)? {
+                    let mut stmt = self.db.prepare_cached(
+                        "SELECT name,size,hash FROM attachments WHERE message=? ORDER BY rowid",
+                    )?;
+                    let files = stmt
+                        .query_map([id], |f| Ok((f.get(0)?, f.get(1)?, f.get(2)?)))?
+                        .collect::<rusqlite::Result<_>>()?;
+                    Some(Record {
+                        id,
+                        body: r.get(5)?,
+                        reply: r.get(6)?,
+                        created: r.get(7)?,
+                        edited: r.get(8)?,
+                        deleted: r.get(9)?,
+                        files,
+                    })
+                } else {
+                    None
+                };
+                Ok(Change {
+                    revision: r.get(0)?,
+                    project: r.get(1)?,
+                    channel: r.get(2)?,
+                    default: r.get(3)?,
+                    message,
+                })
+            })
+            .optional()?)
+    }
+
+    /// The authenticated transport supplies the author. Never trust an author field on the wire.
+    pub fn apply(&mut self, peer: PeerId, change: Change) -> Result<bool> {
+        if peer == self.peer {
+            return Err(Error::Invalid);
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let last: i64 = tx
+            .query_row(
+                "SELECT revision FROM received WHERE peer=?",
+                [peer.0],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        if change.revision <= last {
+            return Ok(false);
+        }
+        if change.revision != last + 1 {
+            return Err(Error::Invalid);
+        }
+        let name = required(&change.channel)?;
+        let project = if let Some(project) = change.project.as_deref() {
+            tx.execute(
+                "INSERT INTO projects VALUES(?,?) ON CONFLICT(name) DO NOTHING",
+                params![Uuid::new_v4(), required(project)?],
+            )?;
+            Some(
+                tx.query_row("SELECT id FROM projects WHERE name=?", [project], |r| {
+                    r.get::<_, Uuid>(0)
+                })?,
+            )
+        } else {
+            None
+        };
+        if change.default && name != change.project.as_deref().unwrap_or("General") {
+            return Err(Error::Invalid);
+        }
+        let inserted = tx.execute(
+            "INSERT INTO channels VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
+            params![Uuid::new_v4(), name, project, change.default],
+        )?;
+        let channel:Uuid=tx.query_row("SELECT id FROM channels WHERE ifnull(project,x'')=ifnull(?,x'') AND name=? AND is_default=?",params![project,name,change.default],|r|r.get(0))?;
+        let mut changed = inserted != 0;
+        if let Some(m) = change.message {
+            if m.reply == Some(m.id)
+                || (m.deleted.is_some() && (!m.body.is_empty() || !m.files.is_empty()))
+            {
+                return Err(Error::Invalid);
+            }
+            if m.deleted.is_none() && m.files.is_empty() {
+                required(&m.body)?;
+            }
+            let reply = if let Some(parent) = m.reply {
+                tx.query_row(
+                    "SELECT id FROM messages WHERE channel=? AND id=?",
+                    params![channel, parent],
+                    |r| r.get::<_, Uuid>(0),
+                )
+                .optional()?
+            } else {
+                None
+            };
+            let writes=tx.execute("INSERT INTO messages(id,channel,author,body,reply,created,edited,deleted)
+            VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body,edited=excluded.edited,deleted=excluded.deleted
+            WHERE messages.author=excluded.author AND messages.channel=excluded.channel AND messages.created=excluded.created
+            AND messages.reply IS excluded.reply AND (messages.deleted IS NULL OR messages.deleted IS excluded.deleted)",
+            params![m.id,channel,peer.0,m.body,reply,m.created,m.edited,m.deleted])?;
+            if writes != 1 {
+                return Err(Error::Invalid);
+            }
+            if let Some(parent) = m.reply.filter(|_| reply.is_none()) {
+                tx.execute(
+                    "INSERT OR IGNORE INTO waiting_replies VALUES(?,?,?)",
+                    params![m.id, parent, channel],
+                )?;
+            }
+            tx.execute("DELETE FROM attachments WHERE message=?", [m.id])?;
+            for (name, size, hash) in m.files {
+                tx.execute(
+                    "INSERT INTO attachments VALUES(?,?,?,?)",
+                    params![m.id, required(&name)?, size, hash],
+                )?;
+            }
+            changed = true;
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO received VALUES(?,?)",
+            params![peer.0, change.revision],
+        )?;
+        tx.commit()?;
+        Ok(changed)
+    }
+}
+impl Chat {
+    pub fn bind_workspace(&mut self, peer: PeerId, workspace: Uuid) -> Result<()> {
+        self.db.execute(
+            "INSERT OR IGNORE INTO peer_workspaces VALUES(?,?)",
+            params![peer.0, workspace],
+        )?;
+        let existing: Uuid = self.db.query_row(
+            "SELECT workspace FROM peer_workspaces WHERE peer=?",
+            [peer.0],
+            |r| r.get(0),
+        )?;
+        if existing != workspace {
+            return Err(Error::Invalid);
+        }
+        Ok(())
+    }
+}

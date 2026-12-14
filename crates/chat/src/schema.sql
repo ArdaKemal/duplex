@@ -36,3 +36,43 @@ CREATE TABLE IF NOT EXISTS attachments (
     hash BLOB NOT NULL
 );
 CREATE INDEX IF NOT EXISTS by_message ON attachments(message);
+
+-- Journal references retain no stale body or deleted attachment data.
+CREATE TABLE IF NOT EXISTS changes (
+    revision INTEGER PRIMARY KEY AUTOINCREMENT,
+    channel BLOB NOT NULL REFERENCES channels(id),
+    message BLOB REFERENCES messages(id)
+);
+CREATE TABLE IF NOT EXISTS received (
+    peer BLOB PRIMARY KEY NOT NULL,
+    revision INTEGER NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS channel_created AFTER INSERT ON channels BEGIN
+    INSERT INTO changes(channel) VALUES(new.id);
+END;
+CREATE TRIGGER IF NOT EXISTS message_created AFTER INSERT ON messages
+WHEN new.author=(SELECT peer FROM local) BEGIN
+    INSERT INTO changes(channel,message) VALUES(new.channel,new.id);
+END;
+CREATE TRIGGER IF NOT EXISTS message_changed AFTER UPDATE ON messages
+WHEN new.author=(SELECT peer FROM local) BEGIN
+    INSERT INTO changes(channel,message) VALUES(new.channel,new.id);
+END;
+CREATE TABLE IF NOT EXISTS peer_workspaces (
+    peer BLOB PRIMARY KEY NOT NULL,
+    workspace BLOB NOT NULL
+);
+
+-- The parent can arrive later over an independent connection.
+CREATE TABLE IF NOT EXISTS waiting_replies (
+    child BLOB PRIMARY KEY NOT NULL REFERENCES messages(id),
+    parent BLOB NOT NULL,
+    channel BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS waiting_parent ON waiting_replies(parent,channel);
+CREATE TRIGGER IF NOT EXISTS resolve_replies AFTER INSERT ON messages BEGIN
+    UPDATE messages SET reply=new.id WHERE id IN (
+        SELECT child FROM waiting_replies WHERE parent=new.id AND channel=new.channel
+    );
+    DELETE FROM waiting_replies WHERE parent=new.id AND channel=new.channel;
+END;

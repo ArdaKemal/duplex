@@ -1,3 +1,4 @@
+pub mod replication;
 use duplex_core::*;
 use rusqlite::{Connection, params};
 use std::path::Path;
@@ -8,6 +9,8 @@ pub enum Error {
     Database(#[from] rusqlite::Error),
     #[error("A name or message is required")]
     Empty,
+    #[error("Invalid synchronization data or workspace")]
+    Invalid,
     #[error("Message unavailable")]
     Unavailable,
 }
