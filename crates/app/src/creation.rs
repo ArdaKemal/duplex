@@ -1,0 +1,112 @@
+use super::*;
+use crate::design::*;
+use gpui_component::{WindowExt, dialog::DialogId};
+
+#[derive(Clone, Copy)]
+pub enum Kind {
+    Project,
+    Channel,
+}
+
+pub struct Creation {
+    pub id: DialogId,
+    pub kind: Kind,
+    pub input: Entity<InputState>,
+    pub error: Option<String>,
+    pub saving: bool,
+    _enter: Subscription,
+}
+
+impl View {
+    pub fn open_creation(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        if self.creation.is_some() {
+            return;
+        }
+        let (title, placeholder) = match kind {
+            Kind::Project => ("New project", "Project name"),
+            Kind::Channel => ("New channel", "Channel name"),
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let enter = cx.subscribe_in(&input, window, |this, _, event, w, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.run(Command::Create, w, cx);
+            }
+        });
+        let owner = cx.weak_entity();
+        let field = input.clone();
+        let id = window.open_dialog(cx, move |dialog, _, cx| {
+            let form = owner.upgrade().and_then(|v| {
+                v.read(cx)
+                    .creation
+                    .as_ref()
+                    .map(|f| (f.saving, f.error.clone()))
+            });
+            let (saving, error) = form.unwrap_or_default();
+            let submit = owner.clone();
+            let close = owner.clone();
+            let cancel = owner.clone();
+            let confirm = owner.clone();
+            dialog
+                .w(px(392.))
+                .title(title)
+                .close_button(false)
+                .keyboard(!saving)
+                .overlay_closable(!saving)
+                .on_ok(move |_, w, cx| {
+                    let _ = confirm.update(cx, |v, cx| v.run(Command::Create, w, cx));
+                    false
+                })
+                .on_close(move |_, _, cx| {
+                    let _ = close.update(cx, |v, _| v.creation = None);
+                })
+                .child(Input::new(&field).disabled(saving))
+                .when_some(error, |d, e| {
+                    d.child(div().text_sm().text_color(rgb(DANGER)).child(e))
+                })
+                .footer(
+                    line()
+                        .justify_end()
+                        .child(
+                            line()
+                                .id("cancel-create")
+                                .h_8()
+                                .px_3()
+                                .text_sm()
+                                .cursor_pointer()
+                                .on_click(move |_, w, cx| {
+                                    if !saving {
+                                        let _ = cancel.update(cx, |v, _| v.creation = None);
+                                        w.close_dialog(cx)
+                                    }
+                                })
+                                .child("Cancel"),
+                        )
+                        .child(
+                            line()
+                                .id("confirm-create")
+                                .h_8()
+                                .px_3()
+                                .text_sm()
+                                .rounded_md()
+                                .bg(rgb(PRIMARY))
+                                .text_color(rgb(TEXT))
+                                .cursor_pointer()
+                                .on_click(move |_, w, cx| {
+                                    let _ =
+                                        submit.update(cx, |v, cx| v.run(Command::Create, w, cx));
+                                })
+                                .child(if saving { "Creating…" } else { "Create" }),
+                        ),
+                )
+        });
+        window.focus(&input.focus_handle(cx), cx);
+        self.creation = Some(Creation {
+            id,
+            kind,
+            input,
+            error: None,
+            saving: false,
+            _enter: enter,
+        });
+    }
+}

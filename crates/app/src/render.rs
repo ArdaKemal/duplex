@@ -97,12 +97,12 @@ impl View {
                 div()
                     .p_3()
                     .child(
-                        Self::button("channel", Command::Compose(Mode::Channel), cx)
+                        Self::button("channel", Command::Open(Kind::Channel), cx)
                             .child(icon("\u{e710}"))
                             .child("New channel"),
                     )
                     .child(
-                        Self::button("project", Command::Compose(Mode::Project), cx)
+                        Self::button("project", Command::Open(Kind::Project), cx)
                             .child(icon("\u{e8f4}"))
                             .child("New project"),
                     ),
@@ -157,7 +157,11 @@ impl View {
             let mine = m.author == self.peer;
             let first = previous.replace(m.author) != Some(m.author);
             let time = DateTime::from_timestamp(m.created, 0)
-                .map(|t| t.with_timezone(&Local).format("%b %e, %H:%M").to_string())
+                .map(|t| {
+                    t.with_timezone(&Local)
+                        .format(if first { "%b %e, %H:%M" } else { "%H:%M" })
+                        .to_string()
+                })
                 .unwrap_or_default();
             if first {
                 let name = if mine {
@@ -200,26 +204,26 @@ impl View {
                 .invisible()
                 .group_hover("row", |s| s.visible())
                 .when(!first, |d| d.child(div().text_xs().child(time)))
-                .child(
-                    Self::button("reply", Command::Compose(Mode::Reply(m.id)), cx)
-                        .h_6()
-                        .px_1()
-                        .child("Reply"),
-                )
+                .gap_1()
+                .child(icon_control(
+                    Self::button("reply", Command::Compose(Mode::Reply(m.id)), cx),
+                    "Reply",
+                    REPLY,
+                    MUTED,
+                ))
                 .when(mine, |d| {
-                    d.child(
-                        Self::button("edit", Command::Compose(Mode::Edit(m.id)), cx)
-                            .h_6()
-                            .px_1()
-                            .child("Edit"),
-                    )
-                    .child(
-                        Self::button("delete", Command::Delete(m.id), cx)
-                            .h_6()
-                            .px_1()
-                            .text_color(rgb(DANGER))
-                            .child("Delete"),
-                    )
+                    d.child(icon_control(
+                        Self::button("edit", Command::Compose(Mode::Edit(m.id)), cx),
+                        "Edit",
+                        EDIT,
+                        MUTED,
+                    ))
+                    .child(icon_control(
+                        Self::button("delete", Command::Delete(m.id), cx),
+                        "Delete",
+                        DELETE,
+                        DANGER,
+                    ))
                 });
             let mut body = div().flex_1().min_w_0();
             if let Some(parent) = m.reply {
@@ -283,8 +287,6 @@ impl Render for View {
             Mode::Send => "Send",
             Mode::Reply(_) => "Reply",
             Mode::Edit(_) => "Save",
-            Mode::Project => "Create project",
-            Mode::Channel => "Create channel",
         };
         let scope = channel.project.and_then(|project| {
             self.channels
@@ -344,8 +346,12 @@ impl Render for View {
                     .bg(rgb(PRIMARY))
                     .text_color(rgb(TEXT))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(label)
-                    .child(icon("\u{e724}")),
+                    .map(|button| match self.mode {
+                        Mode::Send | Mode::Reply(_) => {
+                            icon_control(button, label, SEND, TEXT).size_8()
+                        }
+                        _ => button.child(label),
+                    }),
             );
         div()
             .size_full()

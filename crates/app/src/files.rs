@@ -117,7 +117,7 @@ impl View {
         let label = if let Some((status, _)) = active {
             format!("{status} · Pause")
         } else if local {
-            "Save as".into()
+            String::new()
         } else if let Some(n) = m.partial.get(&hash) {
             format!(
                 "{} {}%",
@@ -125,7 +125,7 @@ impl View {
                 n.saturating_mul(100) / size.max(1)
             )
         } else if available {
-            "Download".into()
+            String::new()
         } else {
             "Offline".into()
         };
@@ -139,7 +139,13 @@ impl View {
         line()
             .id(("file", index))
             .text_sm()
-            .py_1()
+            .max_w(px(380.))
+            .my_1()
+            .px_3()
+            .py_2()
+            .border_1()
+            .border_color(rgb(LINE))
+            .rounded_md()
             .text_color(rgb(MUTED))
             .child(icon("\u{e723}"))
             .child(
@@ -151,12 +157,19 @@ impl View {
                     .child(filename.clone()),
             )
             .child(div().text_xs().child(bytes))
-            .child(
-                div()
-                    .text_xs()
-                    .when(available || active.is_some(), |s| s.text_color(rgb(ACCENT)))
-                    .child(label),
-            )
+            .when(label.is_empty(), |row| {
+                row.aria_label(format!("Download {filename}"))
+                    .tooltip(|w, cx| gpui_component::tooltip::Tooltip::new("Download").build(w, cx))
+                    .child(symbol(DOWNLOAD).text_color(rgb(ACCENT)))
+            })
+            .when(!label.is_empty(), |row| {
+                row.child(
+                    div()
+                        .text_xs()
+                        .when(available || active.is_some(), |s| s.text_color(rgb(ACCENT)))
+                        .child(label),
+                )
+            })
             .when(available || active.is_some(), |row| {
                 row.cursor_pointer()
                     .on_click(cx.listener(move |view, _, window, cx| {

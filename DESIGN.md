@@ -20,5 +20,5 @@ Use [Linear’s March 2026 design refresh](https://linear.app/now/behind-the-lat
 
 - Show one 24 px avatar and author line per consecutive author, even across pagination. Align each message with its author at a 36 px indent.
 - Keep bodies selectable and preserve each message’s own reply, edit and delete targets. Reveal secondary actions without shifting the text.
-- Keep the composer anchored below history. Reuse it for replies, edits and creation with an explicit action and cancel control.
+- Keep the composer anchored below history. Reuse it for replies and edits. Open a separate modal for channel and project creation. Preserve drafts and pending attachments.
 - Check empty, single-author and alternating-author histories. Test long names, narrow windows, cursor selection and keyboard copy after layout changes.

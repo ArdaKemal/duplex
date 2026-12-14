@@ -1,3 +1,6 @@
+mod creation;
+use creation::{Creation, Kind};
+use gpui_component::WindowExt;
 mod design;
 mod files;
 mod network;
@@ -16,13 +19,13 @@ enum Mode {
     Send,
     Reply(MessageId),
     Edit(MessageId),
-    Project,
-    Channel,
 }
 #[derive(Clone, Copy)]
 enum Command {
     Select(ChannelId),
     Submit,
+    Open(Kind),
+    Create,
     Delete(MessageId),
     Older,
     Refresh,
@@ -30,6 +33,7 @@ enum Command {
 }
 
 struct View {
+    creation: Option<Creation>,
     files: files::Files,
     db: Option<Chat>,
     channels: Vec<Channel>,
@@ -85,6 +89,7 @@ impl View {
             changes,
             pending_refresh: false,
             scroll,
+            creation: None,
             files: files::Files::new(db.files.clone()),
             peer: db.peer(),
 
@@ -112,8 +117,6 @@ impl View {
             _ => String::new(),
         };
         let placeholder = match mode {
-            Mode::Project => "Project name".into(),
-            Mode::Channel => "Channel name".into(),
             Mode::Reply(_) => "Write a reply".into(),
             Mode::Edit(_) => "Edit message".into(),
             Mode::Send => format!("Message #{}", self.current().name),
@@ -127,6 +130,9 @@ impl View {
     }
 
     fn run(&mut self, cmd: Command, window: &mut Window, cx: &mut Context<Self>) {
+        if let Command::Open(kind) = cmd {
+            return self.open_creation(kind, window, cx);
+        }
         if self.db.is_none() {
             self.pending_refresh |= matches!(cmd, Command::Refresh);
             return;
@@ -137,6 +143,25 @@ impl View {
         if let Command::Compose(mode) = cmd {
             return self.compose(mode, window, cx);
         }
+        let creation = if matches!(cmd, Command::Create) {
+            let Some(form) = self.creation.as_mut() else {
+                return;
+            };
+            if form.saving {
+                return;
+            }
+            let name = form.input.read(cx).value();
+            if name.trim().is_empty() {
+                form.error = Some("Enter a name".into());
+                cx.notify();
+                return;
+            }
+            form.error = None;
+            form.saving = true;
+            Some((form.kind, name))
+        } else {
+            None
+        };
         let mut db = self.db.take().unwrap();
         let mut active = self.active;
         let project = self
@@ -146,6 +171,8 @@ impl View {
             .and_then(|c| c.project);
         let mode = self.mode;
         let text = self.input.read(cx).value();
+        let preserve_draft =
+            !text.is_empty() || !self.files.pending.is_empty() || !matches!(mode, Mode::Send);
         let before = self.messages.last().map(|m| m.seq);
         let paths = if matches!(cmd, Command::Submit) {
             self.files.pending.clone()
@@ -163,9 +190,17 @@ impl View {
                 match cmd {
                     Command::Select(id) => active = id,
                     Command::Delete(id) => db.delete(id)?,
+                    Command::Create => {
+                        let (kind, name) = creation.unwrap();
+                        let created = match kind {
+                            Kind::Project => db.create_project(&name)?,
+                            Kind::Channel => db.create_channel(project, &name)?,
+                        };
+                        if !preserve_draft {
+                            active = created;
+                        }
+                    }
                     Command::Submit => match mode {
-                        Mode::Project => active = db.create_project(&text)?,
-                        Mode::Channel => active = db.create_channel(project, &text)?,
                         Mode::Edit(id) => db.edit(id, &text)?,
                         Mode::Send | Mode::Reply(_) => {
                             let reply = if let Mode::Reply(id) = mode {
@@ -178,9 +213,9 @@ impl View {
                         }
                     },
                     Command::Older | Command::Refresh => {}
-                    Command::Compose(_) => unreachable!(),
+                    Command::Open(_) | Command::Compose(_) => unreachable!(),
                 }
-                if matches!(cmd, Command::Delete(_) | Command::Submit) {
+                if matches!(cmd, Command::Delete(_) | Command::Submit | Command::Create) {
                     changes.wake();
                 }
                 let cursor = if matches!(cmd, Command::Older) {
@@ -199,6 +234,11 @@ impl View {
                 this.db = Some(db);
                 match result {
                     Ok((active, channels, messages)) => {
+                        if matches!(cmd, Command::Create)
+                            && let Some(form) = this.creation.take()
+                        {
+                            window.close_dialog_by_id(form.id, cx);
+                        }
                         this.active = active;
                         this.channels = channels;
                         this.more = messages.len() == limit as usize;
@@ -209,17 +249,29 @@ impl View {
                             let at_bottom =
                                 this.scroll.max_offset().y + this.scroll.offset().y <= px(1.);
                             if matches!(cmd, Command::Submit | Command::Select(_))
+                                || (matches!(cmd, Command::Create) && !preserve_draft)
                                 || (matches!(cmd, Command::Refresh) && at_bottom)
                             {
                                 this.scroll.scroll_to_bottom();
                             }
-                            if !matches!(cmd, Command::Refresh)
+                            if !(matches!(cmd, Command::Refresh)
+                                || matches!(cmd, Command::Create) && preserve_draft)
                                 && (!matches!(cmd, Command::Delete(_))
                                     || matches!(this.mode, Mode::Edit(_)))
                             {
                                 this.compose(Mode::Send, window, cx);
                             }
                         }
+                    }
+                    Err(e) if matches!(cmd, Command::Create) && this.creation.is_some() => {
+                        let form = this.creation.as_mut().unwrap();
+                        form.saving = false;
+                        form.error = Some(if e.to_string().contains("UNIQUE constraint failed") {
+                            "That name is already in use".into()
+                        } else {
+                            e.to_string()
+                        });
+                        window.focus(&form.input.focus_handle(cx), cx);
                     }
                     Err(e) => this.error = Some(e.to_string()),
                 }

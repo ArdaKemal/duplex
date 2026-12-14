@@ -36,3 +36,28 @@ pub fn heading(name: &'static str) -> Div {
         .text_color(rgb(MUTED))
         .child(name)
 }
+
+pub const REPLY: &[u8] = include_bytes!("../assets/icons/reply.svg");
+pub const EDIT: &[u8] = include_bytes!("../assets/icons/edit.svg");
+pub const DELETE: &[u8] = include_bytes!("../assets/icons/delete.svg");
+pub const DOWNLOAD: &[u8] = include_bytes!("../assets/icons/download.svg");
+pub const SEND: &[u8] = include_bytes!("../assets/icons/send.svg");
+
+pub fn symbol(data: &'static [u8]) -> Svg {
+    svg().data(data).size(px(16.)).flex_none()
+}
+
+pub fn icon_control(
+    button: Stateful<Div>,
+    label: &'static str,
+    data: &'static [u8],
+    color: u32,
+) -> Stateful<Div> {
+    button
+        .px_0()
+        .size_6()
+        .justify_center()
+        .aria_label(label)
+        .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(label).build(w, cx))
+        .child(symbol(data).text_color(rgb(color)))
+}
