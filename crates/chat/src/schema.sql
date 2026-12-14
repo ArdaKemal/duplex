@@ -77,3 +77,11 @@ CREATE TRIGGER IF NOT EXISTS resolve_replies AFTER INSERT ON messages BEGIN
     DELETE FROM waiting_replies WHERE parent=new.id AND channel=new.channel;
 END;
 CREATE INDEX IF NOT EXISTS by_hash ON attachments(hash,message);
+CREATE TABLE IF NOT EXISTS chat_images (
+    message BLOB NOT NULL REFERENCES messages(id),
+    format TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    hash BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS images_by_message ON chat_images(message);
+CREATE INDEX IF NOT EXISTS images_by_hash ON chat_images(hash,message);

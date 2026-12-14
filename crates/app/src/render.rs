@@ -228,7 +228,7 @@ impl View {
             let mut body = div().flex_1().min_w_0();
             if let Some(parent) = m.reply {
                 let quote = match names.get(&parent) {
-                    Some(&"") => "Deleted or attachment",
+                    Some(&"") => "Image, attachment or deleted message",
                     Some(body) => body,
                     None => "Earlier message",
                 };
@@ -260,6 +260,12 @@ impl View {
                     d.child(div().text_xs().text_color(rgb(MUTED)).child("edited"))
                 })
                 .children(
+                    m.images
+                        .iter()
+                        .enumerate()
+                        .map(|(i, image)| self.inline_image(i, image, cx)),
+                )
+                .children(
                     m.attachments
                         .iter()
                         .enumerate()
@@ -270,6 +276,7 @@ impl View {
                     .id(("message", m.seq as usize))
                     .group("row")
                     .flex()
+                    .items_start()
                     .gap_2()
                     .ml(px(INDENT))
                     .py(px(2.))
@@ -312,6 +319,7 @@ impl Render for View {
                     .child(format!("# {}", channel.name)),
             );
         let composer = line()
+            .capture_action(cx.listener(Self::paste_image))
             .p_2()
             .pl_4()
             .bg(rgb(FIELD))
@@ -354,6 +362,7 @@ impl Render for View {
                     }),
             );
         div()
+            .relative()
             .size_full()
             .flex()
             .bg(rgb(PANEL))
@@ -361,6 +370,12 @@ impl Render for View {
             .pr_2()
             .text_color(rgb(TEXT))
             .font_family("Segoe UI Variable")
+            .on_key_down(cx.listener(|v, e: &KeyDownEvent, _, cx| {
+                if e.keystroke.key == "escape" && v.images.lightbox.is_some() {
+                    v.images.lightbox = None;
+                    cx.notify();
+                }
+            }))
             .child(self.sidebar(cx))
             .child(
                 div()
@@ -388,5 +403,6 @@ impl Render for View {
                             .child(composer),
                     ),
             )
+            .when_some(self.image_lightbox(cx), |d, overlay| d.child(overlay))
     }
 }

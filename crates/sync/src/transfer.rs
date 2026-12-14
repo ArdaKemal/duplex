@@ -63,9 +63,9 @@ async fn upload(path: PathBuf, mut send: SendStream, mut recv: RecvStream) -> Re
     // Only locally published, non-deleted attachments are readable.
     let mut file = {
         let db = Chat::open(path)?;
-        let size = db.shared_size(hash)?;
+        let (store, size) = db.shared_content(hash)?;
         ensure!(offset <= size, "Invalid offset");
-        db.files.open(hash, size)?
+        store.open(hash, size)?
     };
     file.seek(SeekFrom::Start(offset))?;
     send.write_all(&[1]).await?;

@@ -16,3 +16,7 @@ duplex-sync = { path = "../sync" }
 anyhow = "1"
 async-channel = "2"
 duplex-files.workspace = true
+async-lock = "3"
+raster = { package = "image", version = "0.25", default-features = false, features = ["tga","png"] }
+avif-decode = { version = "3", default-features = false }
+bytemuck = "1"

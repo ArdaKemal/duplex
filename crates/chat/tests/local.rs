@@ -104,3 +104,46 @@ fn gaps_do_not_advance_cursor() -> Result<()> {
     assert_eq!(b.cursor(a.peer())?, 2);
     Ok(())
 }
+
+#[test]
+fn chat_images_metadata_replication_and_delete() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("duplex-img-{}", Uuid::new_v4()));
+    std::fs::create_dir(&dir).unwrap();
+    let mut a = Chat::open(dir.join("a.db"))?;
+    let mut b = Chat::open(dir.join("b.db"))?;
+    let ca = a.channels()?[0].id;
+    let cb = b.channels()?[0].id;
+    let payload = b"fake-png-bytes";
+    let (hash, size) = a.images(ca).import_reader(payload.as_slice()).unwrap();
+    let image = ChatImage {
+        format: "png".into(),
+        size,
+        hash: *hash.as_bytes(),
+    };
+    let bad = ChatImage {
+        format: "../png".into(),
+        size,
+        hash: *hash.as_bytes(),
+    };
+    assert!(a.send_message(ca, "", None, &[], &[bad]).is_err());
+    let id = a.send_message(ca, "", None, &[], std::slice::from_ref(&image))?;
+    let (store, shared_size) = a.shared_content(hash)?;
+    assert_eq!(shared_size, size);
+    assert!(store.contains(hash, size));
+    assert!(store.path(hash).starts_with(dir.join("a.chat")));
+
+    catch_up(&a, &mut b)?;
+    let remote = b.history(cb, None, 10)?;
+    assert_eq!(remote.len(), 1);
+    assert_eq!(remote[0].images, [image]);
+    assert!(!b.images(cb).contains(hash, size));
+
+    a.delete(id)?;
+    assert!(a.shared_content(hash).is_err());
+    catch_up(&a, &mut b)?;
+    assert!(b.history(cb, None, 10)?[0].images.is_empty());
+
+    drop((a, b));
+    let _ = std::fs::remove_dir_all(dir);
+    Ok(())
+}

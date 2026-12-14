@@ -1,3 +1,5 @@
+mod images;
+pub use images::ChatImage;
 pub mod replication;
 use duplex_core::*;
 use rusqlite::{Connection, params};
@@ -18,6 +20,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 pub struct Chat {
     db: Connection,
+    chat_folder: std::path::PathBuf,
     pub files: duplex_files::Store,
     workspace: WorkspaceId,
     peer: PeerId,
@@ -39,6 +42,7 @@ pub struct Message {
     pub created: i64,
     pub edited: Option<i64>,
     pub deleted: Option<i64>,
+    pub images: Vec<ChatImage>,
     pub attachments: Vec<Attachment>,
     pub partial: std::collections::HashMap<blake3::Hash, u64>,
     pub cached: std::collections::HashSet<blake3::Hash>,
@@ -55,6 +59,7 @@ fn required(value: &str) -> Result<&str> {
 impl Chat {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let files = duplex_files::Store::new(path.as_ref().with_extension("files"));
+        let chat_folder = path.as_ref().with_extension("chat");
         let mut db = Connection::open(path)?;
         db.pragma_update(None, "foreign_keys", true)?;
         let tx = db.transaction()?;
@@ -75,6 +80,7 @@ impl Chat {
         tx.commit()?;
         Ok(Self {
             db,
+            chat_folder,
             files,
             workspace,
             peer,
@@ -132,7 +138,18 @@ impl Chat {
         reply: Option<MessageId>,
         attachments: &[Attachment],
     ) -> Result<MessageId> {
-        if attachments.is_empty() {
+        self.send_message(channel, body, reply, attachments, &[])
+    }
+
+    pub fn send_message(
+        &mut self,
+        channel: ChannelId,
+        body: &str,
+        reply: Option<MessageId>,
+        attachments: &[Attachment],
+        images: &[ChatImage],
+    ) -> Result<MessageId> {
+        if attachments.is_empty() && images.is_empty() {
             required(body)?;
         }
         let id = MessageId::generate();
@@ -141,6 +158,7 @@ impl Chat {
             "INSERT INTO messages(id,channel,author,body,reply) VALUES(?,?,?,?,?)",
             params![id.0, channel.0, self.peer.0, body, reply.map(|m| m.0)],
         )?;
+        images::insert(&tx, id.0, images)?;
         for a in attachments {
             tx.execute(
                 "INSERT INTO attachments VALUES(?,?,?,?)",
@@ -159,6 +177,7 @@ impl Chat {
     pub fn delete(&mut self, id: MessageId) -> Result<()> {
         let tx = self.db.transaction()?;
         if tx.execute("UPDATE messages SET body='',deleted=unixepoch() WHERE id=? AND author=? AND deleted IS NULL",params![id.0,self.peer.0])? == 0 {return Err(Error::Unavailable)}
+        tx.execute("DELETE FROM chat_images WHERE message=?", [id.0])?;
         tx.execute("DELETE FROM attachments WHERE message=?", [id.0])?;
         tx.commit()?;
         Ok(())
@@ -199,6 +218,7 @@ impl Chat {
                 created: r.get(5)?,
                 edited: r.get(6)?,
                 deleted: r.get(7)?,
+                images: images::read(&self.db, id.0)?,
                 partial: attachments
                     .iter()
                     .filter_map(|a| {

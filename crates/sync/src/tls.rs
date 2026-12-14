@@ -19,7 +19,7 @@ use std::{fs, io::Write, path::Path, sync::Arc};
 
 pub struct Identity(Arc<CertifiedKey>);
 pub type Pin = blake3::Hash;
-const ALPN: &[u8] = b"duplex/chat/2";
+const ALPN: &[u8] = b"duplex/chat/3";
 
 impl Identity {
     pub fn load(path: &Path) -> Result<Self> {

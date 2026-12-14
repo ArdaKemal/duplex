@@ -118,6 +118,29 @@ fn authenticated_loopback() -> Result<()> {
     let dest = dir.join("saved.bin");
     right.files.save(hash, size, &dest)?;
     assert_eq!(fs::read(dest)?, data);
+    let image_bytes = b"\x89PNG\r\n\x1a\nimage-data";
+    let (img_hash, img_size) = left.images(ca).import_reader(image_bytes.as_slice())?;
+    left.send_message(
+        ca,
+        "",
+        None,
+        &[],
+        &[duplex_chat::ChatImage {
+            format: "png".into(),
+            size: img_size,
+            hash: *img_hash.as_bytes(),
+        }],
+    )?;
+    client.changes().wake();
+    wait(&br);
+    assert!(!right.images(cb).contains(img_hash, img_size));
+    app.foreground_executor()
+        .block_with_timeout(
+            Duration::from_secs(8),
+            files.fetch(&right.images(cb), remote.author, img_hash, img_size),
+        )
+        .unwrap_or_else(|_| panic!("Image fetch timed out"))?;
+    assert_eq!(fs::read(right.images(cb).path(img_hash))?, image_bytes);
     assert!(right.edit(first, "spoof").is_err());
     right.send(cb, "reply", Some(first), &[])?;
     server.changes().wake();
@@ -126,7 +149,7 @@ fn authenticated_loopback() -> Result<()> {
     left.edit(first, "after connect")?;
     client.changes().wake();
     wait(&br);
-    assert_eq!(right.history(cb, None, 10)?[1].body, "after connect");
+    assert_eq!(right.history(cb, None, 10)?[2].body, "after connect");
     client.close();
     let _ = app.foreground_executor().block_on(task);
     app.foreground_executor()
@@ -137,8 +160,8 @@ fn authenticated_loopback() -> Result<()> {
     let reconnect = connect(client.clone());
     wait(&br);
     let rows = right.history(cb, None, 10)?;
-    assert_eq!(rows.len(), 2);
-    assert!(rows[1].deleted.is_some());
+    assert_eq!(rows.len(), 3);
+    assert!(rows[2].deleted.is_some());
     let fresh = duplex_files::Store::new(dir.join("empty"));
     assert!(
         app.foreground_executor()

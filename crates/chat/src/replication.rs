@@ -21,6 +21,7 @@ struct Record {
     created: i64,
     edited: Option<i64>,
     deleted: Option<i64>,
+    images: Vec<super::ChatImage>,
     files: Vec<(String, u64, [u8; 32])>,
 }
 
@@ -57,6 +58,7 @@ impl Chat {
                         created: r.get(7)?,
                         edited: r.get(8)?,
                         deleted: r.get(9)?,
+                        images: super::images::read(&self.db, id)?,
                         files,
                     })
                 } else {
@@ -120,11 +122,12 @@ impl Chat {
         let mut changed = inserted != 0;
         if let Some(m) = change.message {
             if m.reply == Some(m.id)
-                || (m.deleted.is_some() && (!m.body.is_empty() || !m.files.is_empty()))
+                || (m.deleted.is_some()
+                    && (!m.body.is_empty() || !m.files.is_empty() || !m.images.is_empty()))
             {
                 return Err(Error::Invalid);
             }
-            if m.deleted.is_none() && m.files.is_empty() {
+            if m.deleted.is_none() && m.files.is_empty() && m.images.is_empty() {
                 required(&m.body)?;
             }
             let reply = if let Some(parent) = m.reply {
@@ -151,6 +154,8 @@ impl Chat {
                     params![m.id, parent, channel],
                 )?;
             }
+            tx.execute("DELETE FROM chat_images WHERE message=?", [m.id])?;
+            super::images::insert(&tx, m.id, &m.images)?;
             tx.execute("DELETE FROM attachments WHERE message=?", [m.id])?;
             for (name, size, hash) in m.files {
                 tx.execute(

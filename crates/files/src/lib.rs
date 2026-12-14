@@ -15,7 +15,7 @@ fn digest(file: &mut File) -> Result<Hash> {
     Ok(blake3::Hasher::new().update_reader(file)?.finalize())
 }
 
-fn copy_hashed(mut source: File, dest: &mut File) -> Result<(Hash, u64)> {
+fn copy_hashed(mut source: impl Read, dest: &mut File) -> Result<(Hash, u64)> {
     let mut hasher = blake3::Hasher::new();
     let mut buf = vec![0; 64 * 1024];
     let mut size = 0;
@@ -43,7 +43,7 @@ impl Store {
         Self(path)
     }
 
-    fn path(&self, hash: Hash) -> PathBuf {
+    pub fn path(&self, hash: Hash) -> PathBuf {
         self.0.join(hash.to_hex().as_str())
     }
 
@@ -56,6 +56,10 @@ impl Store {
     pub fn import(&self, path: &Path) -> Result<(Hash, u64)> {
         let source = File::open(path)?;
         ensure!(source.metadata()?.is_file(), "Select a regular file");
+        self.import_reader(source)
+    }
+
+    pub fn import_reader(&self, source: impl Read) -> Result<(Hash, u64)> {
         fs::create_dir_all(&self.0)?;
         let mut tmp = NamedTempFile::new_in(&self.0)?;
         let (hash, size) = copy_hashed(source, tmp.as_file_mut())?;

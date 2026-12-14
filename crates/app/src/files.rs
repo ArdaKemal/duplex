@@ -1,6 +1,12 @@
 use super::*;
 use crate::design::*;
-use duplex_chat::Attachment;
+use duplex_chat::{Attachment, ChatImage};
+use std::sync::Arc;
+#[derive(Clone)]
+pub enum Draft {
+    Path(PathBuf),
+    Pasted(Arc<Image>),
+}
 use duplex_files::{Hash, Store};
 use duplex_sync::Progress;
 use std::{
@@ -10,7 +16,7 @@ use std::{
 
 pub struct Files {
     store: Store,
-    pub pending: Vec<PathBuf>,
+    pub pending: Vec<Draft>,
     transfers: HashMap<Hash, (String, Task<()>)>,
 }
 impl Files {
@@ -30,21 +36,68 @@ fn name(path: &Path) -> String {
         .into_owned()
 }
 
-pub fn prepare(store: &Store, paths: &[PathBuf]) -> anyhow::Result<Vec<Attachment>> {
-    paths
-        .iter()
-        .map(|path| {
-            let (hash, size) = store.import(path)?;
-            Ok(Attachment {
-                name: name(path),
-                hash,
-                size,
-            })
-        })
-        .collect()
+pub fn prepare(
+    store: &Store,
+    images: &Store,
+    paths: &[Draft],
+) -> anyhow::Result<(Vec<Attachment>, Vec<ChatImage>)> {
+    let mut attachments = vec![];
+    let mut inline = vec![];
+    for item in paths {
+        let (format, (hash, size)) = match item {
+            Draft::Path(path) => {
+                if let Some(format) = images::format(path) {
+                    (format, images.import(path)?)
+                } else {
+                    let (hash, size) = store.import(path)?;
+                    attachments.push(Attachment {
+                        name: name(path),
+                        size,
+                        hash,
+                    });
+                    continue;
+                }
+            }
+            Draft::Pasted(image) => (
+                image.format.extension().to_owned(),
+                images.import_reader(image.bytes.as_slice())?,
+            ),
+        };
+        anyhow::ensure!(
+            size > 0 && size <= 128 * 1024 * 1024,
+            "Image must be between 1 byte and 128 MiB"
+        );
+        inline.push(ChatImage {
+            format,
+            size,
+            hash: *hash.as_bytes(),
+        });
+    }
+    Ok((attachments, inline))
 }
 
 impl View {
+    pub fn paste_image(
+        &mut self,
+        _: &gpui_base::input::Paste,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.mode, Mode::Send | Mode::Reply(_))
+            && self.db.is_some()
+            && let Some(item) = cx.read_from_clipboard()
+            && let Some(image) = item.into_entries().find_map(|entry| match entry {
+                ClipboardEntry::Image(image) => Some(image),
+                _ => None,
+            })
+        {
+            self.files.pending.push(Draft::Pasted(Arc::new(image)));
+            cx.stop_propagation();
+            cx.notify();
+        } else {
+            cx.propagate();
+        }
+    }
     pub fn attach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.db.is_none() {
             return;
@@ -63,7 +116,7 @@ impl View {
                     return;
                 }
                 match result {
-                    Ok(Some(paths)) => v.files.pending.extend(paths),
+                    Ok(Some(paths)) => v.files.pending.extend(paths.into_iter().map(Draft::Path)),
                     Err(e) => v.error = Some(e.to_string()),
                     _ => {}
                 }
@@ -88,8 +141,20 @@ impl View {
                     .text_color(rgb(MUTED))
                     .cursor_pointer()
                     .mb_2()
-                    .child(icon("\u{e723}"))
-                    .child(div().truncate().child(name(p)))
+                    .child(match p {
+                        Draft::Path(path) if images::format(path).is_some() => img(path.clone())
+                            .size_12()
+                            .rounded_md()
+                            .with_fallback(|| icon("\u{e723}").into_any_element())
+                            .into_any_element(),
+                        Draft::Pasted(image) => {
+                            img(image.clone()).size_12().rounded_md().into_any_element()
+                        }
+                        Draft::Path(path) => line()
+                            .child(icon("\u{e723}"))
+                            .child(div().truncate().child(name(path)))
+                            .into_any_element(),
+                    })
                     .child(icon("\u{e711}"))
                     .on_click(cx.listener(move |view, _, _, cx| {
                         if view.db.is_some() && i < view.files.pending.len() {

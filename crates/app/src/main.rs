@@ -1,4 +1,5 @@
 mod creation;
+mod images;
 use creation::{Creation, Kind};
 use gpui_component::WindowExt;
 mod design;
@@ -34,6 +35,7 @@ enum Command {
 
 struct View {
     creation: Option<Creation>,
+    images: images::Images,
     files: files::Files,
     db: Option<Chat>,
     channels: Vec<Channel>,
@@ -85,7 +87,8 @@ impl View {
             }
         })
         .detach();
-        Self {
+        let mut view = Self {
+            images: images::Images::new(channels[0].id),
             changes,
             pending_refresh: false,
             scroll,
@@ -101,7 +104,9 @@ impl View {
             input,
             mode: Mode::Send,
             error: None,
-        }
+        };
+        view.load_images(cx);
+        view
     }
 
     fn compose(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
@@ -208,8 +213,9 @@ impl View {
                             } else {
                                 None
                             };
-                            let attachments = files::prepare(&db.files, &paths)?;
-                            db.send(active, &text, reply, &attachments)?;
+                            let (attachments, images) =
+                                files::prepare(&db.files, &db.images(active), &paths)?;
+                            db.send_message(active, &text, reply, &attachments, &images)?;
                         }
                     },
                     Command::Older | Command::Refresh => {}
@@ -275,6 +281,7 @@ impl View {
                     }
                     Err(e) => this.error = Some(e.to_string()),
                 }
+                this.load_images(cx);
                 if std::mem::take(&mut this.pending_refresh) {
                     this.run(Command::Refresh, window, cx);
                 }
