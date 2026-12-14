@@ -1,0 +1,10 @@
+[package]
+name = "duplex-chat"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+duplex-core.workspace = true
+rusqlite = { version = "0.37", features = ["bundled", "uuid"] }
+thiserror = "2"
+blake3 = "1"

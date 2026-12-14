@@ -1,0 +1,195 @@
+use duplex_core::*;
+use rusqlite::{Connection, params};
+use std::path::Path;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Database(#[from] rusqlite::Error),
+    #[error("A name or message is required")]
+    Empty,
+    #[error("Message unavailable")]
+    Unavailable,
+}
+pub type Result<T> = std::result::Result<T, Error>;
+
+pub struct Chat {
+    db: Connection,
+    workspace: WorkspaceId,
+    peer: PeerId,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Attachment {
+    pub name: String,
+    pub size: u64,
+    pub hash: blake3::Hash,
+}
+
+pub struct Message {
+    pub seq: i64,
+    pub id: MessageId,
+    pub author: PeerId,
+    pub body: String,
+    pub reply: Option<MessageId>,
+    pub created: i64,
+    pub edited: Option<i64>,
+    pub deleted: Option<i64>,
+    pub attachments: Vec<Attachment>,
+}
+
+fn required(value: &str) -> Result<&str> {
+    if value.trim().is_empty() {
+        Err(Error::Empty)
+    } else {
+        Ok(value)
+    }
+}
+
+impl Chat {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let mut db = Connection::open(path)?;
+        db.pragma_update(None, "foreign_keys", true)?;
+        let tx = db.transaction()?;
+        tx.execute_batch(include_str!("schema.sql"))?;
+        if tx.execute(
+            "INSERT OR IGNORE INTO local VALUES(1,?,?)",
+            params![WorkspaceId::generate().0, PeerId::generate().0],
+        )? == 1
+        {
+            tx.execute(
+                "INSERT INTO channels VALUES(?,'General',NULL,1)",
+                [ChannelId::generate().0],
+            )?;
+        }
+        let (workspace, peer) = tx.query_row("SELECT workspace,peer FROM local", [], |r| {
+            Ok((WorkspaceId(r.get(0)?), PeerId(r.get(1)?)))
+        })?;
+        tx.commit()?;
+        Ok(Self {
+            db,
+            workspace,
+            peer,
+        })
+    }
+
+    pub fn workspace(&self) -> WorkspaceId {
+        self.workspace
+    }
+    pub fn peer(&self) -> PeerId {
+        self.peer
+    }
+
+    pub fn channels(&self) -> Result<Vec<Channel>> {
+        let mut stmt = self.db.prepare("SELECT id,name,project,is_default FROM channels ORDER BY project IS NOT NULL,project,is_default DESC,name")?;
+        Ok(stmt
+            .query_map([], |r| {
+                Ok(Channel {
+                    id: ChannelId(r.get(0)?),
+                    name: r.get(1)?,
+                    project: r.get::<_, Option<Uuid>>(2)?.map(ProjectId),
+                    is_default: r.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn create_project(&mut self, name: &str) -> Result<ChannelId> {
+        let name = required(name.trim())?;
+        let project = ProjectId::generate();
+        let id = ChannelId::generate();
+        let tx = self.db.transaction()?;
+        tx.execute("INSERT INTO projects VALUES(?,?)", params![project.0, name])?;
+        tx.execute(
+            "INSERT INTO channels VALUES(?,?,?,1)",
+            params![id.0, name, project.0],
+        )?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    pub fn create_channel(&self, project: Option<ProjectId>, name: &str) -> Result<ChannelId> {
+        let id = ChannelId::generate();
+        self.db.execute(
+            "INSERT INTO channels VALUES(?,?,?,0)",
+            params![id.0, required(name.trim())?, project.map(|p| p.0)],
+        )?;
+        Ok(id)
+    }
+
+    pub fn send(
+        &mut self,
+        channel: ChannelId,
+        body: &str,
+        reply: Option<MessageId>,
+        attachments: &[Attachment],
+    ) -> Result<MessageId> {
+        if attachments.is_empty() {
+            required(body)?;
+        }
+        let id = MessageId::generate();
+        let tx = self.db.transaction()?;
+        tx.execute(
+            "INSERT INTO messages(id,channel,author,body,reply) VALUES(?,?,?,?,?)",
+            params![id.0, channel.0, self.peer.0, body, reply.map(|m| m.0)],
+        )?;
+        for a in attachments {
+            tx.execute(
+                "INSERT INTO attachments VALUES(?,?,?,?)",
+                params![id.0, required(&a.name)?, a.size, a.hash.as_bytes()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(id)
+    }
+
+    pub fn edit(&self, id: MessageId, body: &str) -> Result<()> {
+        if self.db.execute("UPDATE messages SET body=?,edited=unixepoch() WHERE id=? AND author=? AND deleted IS NULL",params![required(body)?,id.0,self.peer.0])? == 0 {return Err(Error::Unavailable)}
+        Ok(())
+    }
+
+    pub fn delete(&mut self, id: MessageId) -> Result<()> {
+        let tx = self.db.transaction()?;
+        if tx.execute("UPDATE messages SET body='',deleted=unixepoch() WHERE id=? AND author=? AND deleted IS NULL",params![id.0,self.peer.0])? == 0 {return Err(Error::Unavailable)}
+        tx.execute("DELETE FROM attachments WHERE message=?", [id.0])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Newest first. Pass the last sequence number to fetch older messages.
+    pub fn history(
+        &self,
+        channel: ChannelId,
+        before: Option<i64>,
+        limit: u32,
+    ) -> Result<Vec<Message>> {
+        let mut stmt=self.db.prepare("SELECT seq,id,author,body,reply,created,edited,deleted FROM messages WHERE channel=? AND seq<? ORDER BY seq DESC LIMIT ?")?;
+        let mut files = self
+            .db
+            .prepare("SELECT name,size,hash FROM attachments WHERE message=? ORDER BY rowid")?;
+        let rows = stmt.query_map(params![channel.0, before.unwrap_or(i64::MAX), limit], |r| {
+            let id = MessageId(r.get(1)?);
+            let attachments = files
+                .query_map([id.0], |f| {
+                    Ok(Attachment {
+                        name: f.get(0)?,
+                        size: f.get(1)?,
+                        hash: blake3::Hash::from_bytes(f.get(2)?),
+                    })
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok(Message {
+                seq: r.get(0)?,
+                id,
+                author: PeerId(r.get(2)?),
+                body: r.get(3)?,
+                reply: r.get::<_, Option<Uuid>>(4)?.map(MessageId),
+                created: r.get(5)?,
+                edited: r.get(6)?,
+                deleted: r.get(7)?,
+                attachments,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}

@@ -1,0 +1,24 @@
+pub use uuid::Uuid;
+
+macro_rules! ids {
+    ($($name:ident),*) => {$(
+        #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+        pub struct $name(pub Uuid);
+
+        impl $name {
+            pub fn generate() -> Self {
+                Self(Uuid::new_v4())
+            }
+        }
+    )*};
+}
+
+ids!(WorkspaceId, ProjectId, ChannelId, MessageId, PeerId);
+
+#[derive(Debug, Clone)]
+pub struct Channel {
+    pub id: ChannelId,
+    pub name: String,
+    pub project: Option<ProjectId>,
+    pub is_default: bool,
+}

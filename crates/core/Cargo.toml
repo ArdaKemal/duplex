@@ -1,0 +1,7 @@
+[package]
+name = "duplex-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+uuid = { version = "1", features = ["v4"] }
