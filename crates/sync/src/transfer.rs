@@ -21,6 +21,7 @@ impl Drop for Online<'_> {
         }
         drop(map);
         self.0.changes.clear_typing(self.1);
+        self.0.changes.clear_activity(self.1);
         (self.0.received)(Update::Presence);
     }
 }
@@ -61,12 +62,12 @@ async fn upload(path: PathBuf, mut send: SendStream, mut recv: RecvStream) -> Re
     recv.read_exact(&mut position).await?;
     let hash = Hash::from_bytes(id);
     let offset = u64::from_be_bytes(position);
-    // Only locally published, non-deleted attachments are readable.
+    // Only locally published, non-deleted attachments/images or verified project files are readable.
     let mut file = {
         let db = Chat::open(path)?;
-        let (store, size) = db.shared_content(hash)?;
+        let (file, size) = db.open_shared_content(hash)?;
         ensure!(offset <= size, "Invalid offset");
-        store.open(hash, size)?
+        file
     };
     file.seek(SeekFrom::Start(offset))?;
     send.write_all(&[1]).await?;
@@ -96,6 +97,10 @@ impl Changes {
 
     pub fn online(&self, peer: PeerId) -> bool {
         self.connection(peer).is_some()
+    }
+
+    pub fn online_peers(&self) -> Vec<PeerId> {
+        self.1.read().unwrap().keys().copied().collect()
     }
 
     pub async fn fetch(&self, store: &Store, peer: PeerId, hash: Hash, size: u64) -> Result<()> {

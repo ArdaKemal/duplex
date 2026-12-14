@@ -34,7 +34,7 @@ impl Runtime for GpuiRuntime {
 pub fn start(
     dir: &Path,
     executor: BackgroundExecutor,
-    notify: async_channel::Sender<()>,
+    notify: async_channel::Sender<duplex_sync::Update>,
 ) -> Result<Changes> {
     let identity = Identity::load(&dir.join("identity.pk8"))?;
     fs::write(
@@ -74,8 +74,8 @@ pub fn start(
         trusted.into_iter().collect(),
         dir.join(super::DATABASE),
         Arc::new(GpuiRuntime(executor.clone())),
-        move |_| {
-            let _ = notify.try_send(());
+        move |update| {
+            let _ = notify.try_send(update);
         },
     )?;
     executor.spawn(node.clone().listen()).detach();

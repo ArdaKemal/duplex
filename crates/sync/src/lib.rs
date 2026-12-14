@@ -1,8 +1,10 @@
+mod live;
 mod socket;
 mod tls;
 mod transfer;
 mod typing;
 pub use async_io::Timer;
+pub use live::{EditPayload, IncomingEdit, LiveEdit, PeerActivity, apply_edit, compute_edit};
 pub use quinn::{AsyncTimer, AsyncUdpSocket, Runtime};
 pub use socket::wrap_socket;
 pub use tls::{Identity, Pin};
@@ -30,11 +32,13 @@ pub struct Changes(
     transfer::Connections,
     Arc<Event>,
     typing::TypingMap,
+    live::SharedLive,
 );
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Update {
     Presence,
     Chat,
+    LiveEdit,
 }
 impl Changes {
     pub fn wake(&self) {
@@ -50,6 +54,12 @@ pub struct Node {
     received: Box<dyn Fn(Update) + Send + Sync>,
     runtime: Arc<dyn Runtime>,
     trusted: Vec<Pin>,
+}
+
+fn peer_id(pin: &Pin) -> PeerId {
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&pin.as_bytes()[..16]);
+    PeerId(Uuid::from_bytes(bytes))
 }
 
 impl Node {
@@ -119,11 +129,10 @@ impl Node {
         let key = identity.first().context("Empty peer key")?;
         let pin = blake3::hash(key);
         ensure!(self.trusted.contains(&pin), "Peer authentication failed");
-        let mut bytes = [0; 16];
-        bytes.copy_from_slice(&pin.as_bytes()[..16]);
-        let peer = PeerId(Uuid::from_bytes(bytes));
-        let mut reader = Chat::open(&self.path)?;
-        let mut writer = Chat::open(&self.path)?;
+        let peer = peer_id(&pin);
+        let me = peer_id(&self.identity.fingerprint());
+        let mut reader = Chat::open(&self.path)?.known_as(me);
+        let mut writer = Chat::open(&self.path)?.known_as(me);
         ensure!(peer != reader.peer(), "Local identity collision");
         let handshake = async {
             let (mut send, mut recv) = if initiator {
@@ -148,10 +157,11 @@ impl Node {
         })
         .await?;
         let _online = self.register(peer, &connection);
+        self.send_initial_activity(&connection).await;
         future::race(
             future::race(
                 self.serve_files(&connection),
-                self.receive_typing(&connection, peer),
+                self.receive_uni(&connection, peer),
             ),
             future::race(
                 self.send_loop(&mut writer, send, after),

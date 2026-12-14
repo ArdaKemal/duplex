@@ -1,0 +1,472 @@
+use super::ledger::{Ledger, Moved, normalize};
+use super::versions::Clock;
+use super::{Chat, Error, Result, required};
+use duplex_core::{PeerId, Project, ProjectId, Uuid};
+use duplex_files::{DEFAULT_EXCLUSIONS, Hash, safe_join};
+use rusqlite::{OptionalExtension, TransactionBehavior::Immediate, params};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::File,
+    path::{Path, PathBuf},
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileConflict {
+    pub remote_hash: Hash,
+    pub remote_size: u64,
+    pub remote_author: PeerId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectFile {
+    pub project: ProjectId,
+    pub path: String,
+    pub hash: Hash,
+    pub size: u64,
+    pub modified: i64,
+    pub deleted: bool,
+    pub version: u64,
+    pub author: PeerId,
+    pub base_hash: Option<Hash>,
+    pub conflict: Option<FileConflict>,
+    /// Whether this version is in the project folder.
+    pub cached: bool,
+    /// Whether it can be put there without asking anyone.
+    pub stored: bool,
+    /// Where a deleted file went, if it was renamed.
+    pub moved_to: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProjectFileRecord {
+    pub path: String,
+    pub hash: [u8; 32],
+    pub size: u64,
+    pub modified: i64,
+    pub deleted: bool,
+    pub version: u64,
+    /// What the version knew of, which tells a follow-up from a competing one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock: Option<Clock>,
+    /// Who can send the content, if that is not whoever announced it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<Uuid>,
+    /// Set when this is a rename, so peers can do the same instead of fetching the file again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved: Option<Moved>,
+}
+
+impl ProjectFileRecord {
+    /// Everyone stores their own changes under an id that nobody else knows.
+    pub(crate) fn rename_peer(&mut self, from: PeerId, to: PeerId) {
+        let moved = self.moved.as_mut().map(|moved| &mut moved.clock);
+        for clock in self.clock.iter_mut().chain(moved) {
+            clock.rename_peer(from, to);
+        }
+        if self.source == Some(from.0) {
+            self.source = Some(to.0);
+        }
+    }
+}
+
+fn default_exclusions() -> Vec<String> {
+    DEFAULT_EXCLUSIONS.iter().map(|s| (*s).to_owned()).collect()
+}
+
+fn parse_exclusions(raw: &str) -> Vec<String> {
+    let list: Vec<String> = raw
+        .split([',', '\n', ';'])
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if list.is_empty() {
+        default_exclusions()
+    } else {
+        list
+    }
+}
+
+pub fn sanitize_folder_name(name: &str) -> String {
+    let cleaned: String = name
+        .trim()
+        .chars()
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches(|c| c == '.' || c == ' ');
+    let upper = trimmed.to_ascii_uppercase();
+    let reserved = matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    if trimmed.is_empty() || reserved {
+        "project".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+impl Chat {
+    pub fn ensure_project_folders(&self) -> Result<()> {
+        let mut stmt = self.db.prepare("SELECT id, name FROM projects")?;
+        let projects: Vec<(ProjectId, String)> = stmt
+            .query_map([], |r| Ok((ProjectId(r.get(0)?), r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (pid, name) in projects {
+            self.provision_project_folder(pid, &name)?;
+        }
+        Ok(())
+    }
+
+    pub fn provision_project_folder(&self, project: ProjectId, name: &str) -> Result<PathBuf> {
+        let existing: Option<String> = self
+            .db
+            .query_row(
+                "SELECT root_dir FROM project_settings WHERE project=?",
+                [project.0],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        let path = match existing.filter(|s| !s.trim().is_empty()) {
+            Some(p) => PathBuf::from(p),
+            None => {
+                let dir = self.projects_folder.join(sanitize_folder_name(name));
+                let dir_str = dir.to_string_lossy().into_owned();
+                self.set_project_dir(project, Some(&dir_str))?;
+                dir
+            }
+        };
+        if !path.is_dir() && std::fs::create_dir_all(&path).is_ok() {
+            // A folder that went missing as a whole must not read as everything in it having
+            // been deleted, for everyone.
+            self.db.execute(
+                "UPDATE local_file_state SET base_hash=NULL, base_clock=NULL WHERE project=?",
+                [project.0],
+            )?;
+        }
+        Ok(path)
+    }
+    pub fn workspace_name(&self) -> Result<String> {
+        let name: Option<String> = self
+            .db
+            .query_row("SELECT name FROM workspace_meta WHERE singleton=1", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(name.unwrap_or_else(|| "Duplex".to_owned()))
+    }
+
+    pub fn set_workspace_name(&mut self, name: &str) -> Result<()> {
+        let name = required(name.trim())?.to_owned();
+        let tx = self.db.transaction()?;
+        tx.execute(
+            "INSERT INTO workspace_meta(singleton,name) VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET name=excluded.name",
+            [&name],
+        )?;
+        let default_channel: Uuid = tx.query_row(
+            "SELECT id FROM channels WHERE project IS NULL AND is_default=1",
+            [],
+            |r| r.get(0),
+        )?;
+        tx.execute("INSERT INTO changes(channel) VALUES(?)", [default_channel])?;
+        let rev = tx.last_insert_rowid();
+        let payload = serde_json::to_string(&name).map_err(|_| Error::Invalid)?;
+        tx.execute(
+            "INSERT INTO meta_changes(revision,kind,payload) VALUES(?,'workspace',?)",
+            params![rev, payload],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn projects(&self) -> Result<Vec<Project>> {
+        let mut stmt = self.db.prepare(
+            "SELECT p.id, p.name, IFNULL(m.badge, ''), s.root_dir, IFNULL(s.exclusions, '')
+             FROM projects p
+             LEFT JOIN project_meta m ON m.project = p.id
+             LEFT JOIN project_settings s ON s.project = p.id
+             ORDER BY p.name",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                let raw_excl: String = r.get(4)?;
+                Ok(Project {
+                    id: ProjectId(r.get(0)?),
+                    name: r.get(1)?,
+                    badge: r.get(2)?,
+                    root_dir: r.get(3)?,
+                    exclusions: parse_exclusions(&raw_excl),
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    pub fn create_project_with_badge(&mut self, name: &str, badge: &str) -> Result<duplex_core::ChannelId> {
+        let ch = self.create_project(name)?;
+        let badge = badge.trim();
+        if !badge.is_empty() {
+            let project: Uuid = self
+                .db
+                .query_row("SELECT project FROM channels WHERE id=?", [ch.0], |r| r.get(0))?;
+            self.set_project_badge(ProjectId(project), badge)?;
+        }
+        Ok(ch)
+    }
+
+    pub fn set_project_badge(&mut self, project: ProjectId, badge: &str) -> Result<()> {
+        let badge = badge.trim().to_owned();
+        let tx = self.db.transaction()?;
+        tx.execute(
+            "INSERT INTO project_meta(project,badge) VALUES(?,?) ON CONFLICT(project) DO UPDATE SET badge=excluded.badge",
+            params![project.0, &badge],
+        )?;
+        let default_channel: Uuid = tx.query_row(
+            "SELECT id FROM channels WHERE project=? AND is_default=1",
+            [project.0],
+            |r| r.get(0),
+        )?;
+        tx.execute("INSERT INTO changes(channel) VALUES(?)", [default_channel])?;
+        let rev = tx.last_insert_rowid();
+        let payload = serde_json::to_string(&badge).map_err(|_| Error::Invalid)?;
+        tx.execute(
+            "INSERT INTO meta_changes(revision,kind,payload) VALUES(?,'badge',?)",
+            params![rev, payload],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn set_project_dir(&self, project: ProjectId, root_dir: Option<&str>) -> Result<()> {
+        let clean = root_dir.map(str::trim).filter(|s| !s.is_empty());
+        self.db.execute(
+            "INSERT INTO project_settings(project,root_dir,exclusions) VALUES(?,?,?)
+             ON CONFLICT(project) DO UPDATE SET root_dir=excluded.root_dir",
+            params![project.0, clean, DEFAULT_EXCLUSIONS.join(", ")],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_project_exclusions(&self, project: ProjectId, exclusions: &[String]) -> Result<()> {
+        let joined = exclusions
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.db.execute(
+            "INSERT INTO project_settings(project,root_dir,exclusions) VALUES(?,NULL,?)
+             ON CONFLICT(project) DO UPDATE SET exclusions=excluded.exclusions",
+            params![project.0, joined],
+        )?;
+        Ok(())
+    }
+
+    pub fn project_files(&self, project: ProjectId) -> Result<Vec<ProjectFile>> {
+        let root_dir = self.project_root(project)?;
+        let mut stmt = self.db.prepare(
+            "SELECT f.path, f.hash, f.size, f.modified, f.deleted, f.version, f.author,
+                    l.base_hash, l.conflict_hash, l.conflict_size, l.conflict_author, f.moved_to
+             FROM project_files f
+             LEFT JOIN local_file_state l ON l.project = f.project AND l.path = f.path
+             WHERE f.project = ?
+             ORDER BY f.path",
+        )?;
+        let rows = stmt
+            .query_map([project.0], |r| {
+                let path: String = r.get(0)?;
+                let hash = Hash::from_bytes(r.get(1)?);
+                let size: u64 = r.get(2)?;
+                let deleted: bool = r.get(4)?;
+                let base_hash = r.get::<_, Option<[u8; 32]>>(7)?.map(Hash::from_bytes);
+                let conflict = match (
+                    r.get::<_, Option<[u8; 32]>>(8)?,
+                    r.get::<_, Option<u64>>(9)?,
+                    r.get::<_, Option<Uuid>>(10)?,
+                ) {
+                    (Some(ch), Some(cs), Some(ca)) => Some(FileConflict {
+                        remote_hash: Hash::from_bytes(ch),
+                        remote_size: cs,
+                        remote_author: PeerId(ca),
+                    }),
+                    _ => None,
+                };
+                // Having the content elsewhere does not put it into the folder.
+                let cached = !deleted
+                    && match &root_dir {
+                        Some(root) if base_hash == Some(hash) => safe_join(root, &path)
+                            .ok()
+                            .and_then(|full| full.metadata().ok())
+                            .is_some_and(|m| m.is_file() && m.len() == size),
+                        Some(_) => false,
+                        None => self.files.contains(hash, size),
+                    };
+                let stored = !deleted && !cached && self.files.contains(hash, size);
+                Ok(ProjectFile {
+                    project,
+                    path,
+                    hash,
+                    size,
+                    modified: r.get(3)?,
+                    deleted,
+                    version: r.get::<_, i64>(5)?.max(0) as u64,
+                    author: PeerId(r.get(6)?),
+                    base_hash,
+                    conflict,
+                    cached,
+                    stored,
+                    moved_to: r.get(11)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    /// Records a write or deletion made on this disk. Returns whether peers have to know.
+    pub fn record_local_file(
+        &mut self,
+        project: ProjectId,
+        path: &str,
+        hash: Hash,
+        size: u64,
+        modified: i64,
+        deleted: bool,
+    ) -> Result<bool> {
+        let path = normalize(path)?;
+        let tx = self.db.transaction_with_behavior(Immediate)?;
+        let ledger = Ledger {
+            tx: &tx,
+            project: project.0,
+            me: self.peer,
+        };
+        let entry = ledger.entry(&path)?;
+        let current = entry
+            .as_ref()
+            .and_then(|entry| entry.heads.current())
+            .map(|current| current.hash);
+        let changed = match (entry, current) {
+            (Some(entry), Some(_)) if deleted => ledger.delete(&path, entry)?,
+            _ if deleted => false,
+            (_, Some(current)) if current == hash => {
+                ledger.synced(&path, hash)?;
+                false
+            }
+            _ => {
+                ledger.record(&path, hash, size, modified, false)?;
+                true
+            }
+        };
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    /// This disk now holds `hash`, an already announced version.
+    pub fn mark_file_synced(&mut self, project: ProjectId, path: &str, hash: Hash) -> Result<()> {
+        let path = normalize(path)?;
+        let tx = self.db.transaction_with_behavior(Immediate)?;
+        let ledger = Ledger {
+            tx: &tx,
+            project: project.0,
+            me: self.peer,
+        };
+        ledger.arrived(&path, hash)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Resolves a hash against locally available shared project files (either in the local
+    /// content-addressed cache or verified directly from the linked project directory).
+    pub(crate) fn open_shared_project_file(&self, hash: Hash) -> Result<Option<(File, u64)>> {
+        let mut stmt = self.db.prepare(
+            // The copy on this disk may be older than the version that is listed.
+            "SELECT f.path, iif(f.hash = ?1, f.size, NULL), s.root_dir
+             FROM project_files f
+             LEFT JOIN local_file_state l ON l.project = f.project AND l.path = f.path
+             LEFT JOIN project_settings s ON s.project = f.project
+             WHERE (f.hash = ?1 OR l.base_hash = ?1) AND f.deleted = 0",
+        )?;
+        let rows: Vec<(String, Option<u64>, Option<String>)> = stmt
+            .query_map([hash.as_bytes()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (rel, listed_size, root_dir) in rows {
+            if let Some(size) = listed_size
+                && let Ok(file) = self.files.open(hash, size)
+            {
+                return Ok(Some((file, size)));
+            }
+            if let Some(root) = root_dir
+                && let Ok(full) = safe_join(Path::new(&root), &rel)
+                && let Ok((disk_hash, size, _)) = duplex_files::hash_file(&full)
+                && disk_hash == hash
+                && let Ok(file) = File::open(&full)
+            {
+                return Ok(Some((file, size)));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn project_contributors(&self, project: ProjectId) -> Result<Vec<PeerId>> {
+        let mut stmt = self.db.prepare(
+            "SELECT DISTINCT author FROM (
+                SELECT m.author AS author FROM messages m
+                JOIN channels c ON c.id = m.channel
+                WHERE c.project = ? AND m.deleted IS NULL
+                UNION
+                SELECT f.author AS author FROM project_files f
+                WHERE f.project = ?
+            )",
+        )?;
+        let rows = stmt
+            .query_map(params![project.0, project.0], |r| Ok(PeerId(r.get(0)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    pub fn project_by_name(&self, name: &str) -> Result<Option<Project>> {
+        Ok(self
+            .projects()?
+            .into_iter()
+            .find(|p| p.name.eq_ignore_ascii_case(name)))
+    }
+
+    pub fn project_root(&self, project: ProjectId) -> Result<Option<PathBuf>> {
+        let root: Option<String> = self
+            .db
+            .query_row(
+                "SELECT root_dir FROM project_settings WHERE project=?",
+                [project.0],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(root.map(PathBuf::from))
+    }
+}

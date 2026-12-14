@@ -85,3 +85,45 @@ CREATE TABLE IF NOT EXISTS chat_images (
 );
 CREATE INDEX IF NOT EXISTS images_by_message ON chat_images(message);
 CREATE INDEX IF NOT EXISTS images_by_hash ON chat_images(hash,message);
+CREATE TABLE IF NOT EXISTS workspace_meta (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    name TEXT NOT NULL DEFAULT 'Duplex'
+);
+CREATE TABLE IF NOT EXISTS project_meta (
+    project BLOB PRIMARY KEY NOT NULL REFERENCES projects(id),
+    badge TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS project_settings (
+    project BLOB PRIMARY KEY NOT NULL REFERENCES projects(id),
+    root_dir TEXT,
+    exclusions TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS project_files (
+    project BLOB NOT NULL REFERENCES projects(id),
+    path TEXT NOT NULL,
+    hash BLOB NOT NULL,
+    size INTEGER NOT NULL,
+    modified INTEGER NOT NULL,
+    deleted INTEGER NOT NULL DEFAULT 0,
+    version INTEGER NOT NULL DEFAULT 1,
+    author BLOB NOT NULL,
+    heads TEXT,
+    moved_to TEXT,
+    PRIMARY KEY (project, path)
+);
+CREATE INDEX IF NOT EXISTS project_files_by_hash ON project_files(hash);
+CREATE TABLE IF NOT EXISTS local_file_state (
+    project BLOB NOT NULL REFERENCES projects(id),
+    path TEXT NOT NULL,
+    base_hash BLOB,
+    base_clock TEXT,
+    conflict_hash BLOB,
+    conflict_size INTEGER,
+    conflict_author BLOB,
+    PRIMARY KEY (project, path)
+);
+CREATE TABLE IF NOT EXISTS meta_changes (
+    revision INTEGER PRIMARY KEY REFERENCES changes(revision),
+    kind TEXT NOT NULL,
+    payload TEXT NOT NULL
+);

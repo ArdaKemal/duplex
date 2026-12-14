@@ -5,7 +5,8 @@ use gpui_component::{WindowExt, dialog::DialogId};
 #[derive(Clone, Copy)]
 pub enum Kind {
     Project,
-    Channel,
+    /// In a project, or in the workspace itself.
+    Channel(Option<ProjectId>),
 }
 
 pub struct Creation {
@@ -23,8 +24,14 @@ impl View {
             return;
         }
         let (title, placeholder) = match kind {
-            Kind::Project => ("New project", "Project name"),
-            Kind::Channel => ("New channel", "Channel name"),
+            Kind::Project => (SharedString::from("New project"), "Project name"),
+            Kind::Channel(project) => {
+                let title = match project.and_then(|id| self.sync.project(id)) {
+                    Some(project) => format!("New channel in {}", project.name).into(),
+                    None => "New channel".into(),
+                };
+                (title, "Channel name")
+            }
         };
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let enter = cx.subscribe_in(&input, window, |this, _, event, w, cx| {
@@ -48,7 +55,7 @@ impl View {
             let confirm = owner.clone();
             dialog
                 .w(px(392.))
-                .title(title)
+                .title(title.clone())
                 .close_button(false)
                 .keyboard(!saving)
                 .overlay_closable(!saving)
@@ -59,38 +66,35 @@ impl View {
                 .on_close(move |_, _, cx| {
                     let _ = close.update(cx, |v, _| v.creation = None);
                 })
-                .child(Input::new(&field).disabled(saving))
+                .child(
+                    Input::new(&field)
+                        .mt_1()
+                        .rounded(radius::BUTTON)
+                        .disabled(saving),
+                )
                 .when_some(error, |d, e| {
-                    d.child(div().text_sm().text_color(rgb(DANGER)).child(e))
+                    d.child(
+                        div()
+                            .type_style(Type::Meta)
+                            .text_color(semantic::ERROR)
+                            .child(e),
+                    )
                 })
                 .footer(
                     line()
                         .justify_end()
                         .child(
-                            line()
-                                .id("cancel-create")
-                                .h_8()
-                                .px_3()
-                                .text_sm()
-                                .cursor_pointer()
+                            button("cancel-create", Paint::GHOST)
+                                .disabled(saving)
                                 .on_click(move |_, w, cx| {
-                                    if !saving {
-                                        let _ = cancel.update(cx, |v, _| v.creation = None);
-                                        w.close_dialog(cx)
-                                    }
+                                    let _ = cancel.update(cx, |v, _| v.creation = None);
+                                    w.close_dialog(cx)
                                 })
                                 .child("Cancel"),
                         )
                         .child(
-                            line()
-                                .id("confirm-create")
-                                .h_8()
-                                .px_3()
-                                .text_sm()
-                                .rounded_md()
-                                .bg(rgb(PRIMARY))
-                                .text_color(rgb(TEXT))
-                                .cursor_pointer()
+                            button("confirm-create", Paint::PRIMARY)
+                                .disabled(saving)
                                 .on_click(move |_, w, cx| {
                                     let _ =
                                         submit.update(cx, |v, cx| v.run(Command::Create, w, cx));

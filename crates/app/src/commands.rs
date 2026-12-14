@@ -1,0 +1,397 @@
+//! What people ask for in the chat and sidebar. Each command takes effect on screen at once,
+//! and reaches the database in its turn.
+
+use super::*;
+use std::time::{Duration, Instant};
+
+const PAGE: u32 = 50;
+/// How long a message may take before it is worth a mention.
+pub const SLOW: Duration = Duration::from_millis(300);
+
+#[derive(Clone, Copy)]
+pub enum Mode {
+    Send,
+    Reply(MessageId),
+    Edit(MessageId),
+}
+
+impl Mode {
+    fn concerns(self, message: MessageId) -> bool {
+        matches!(self, Self::Reply(id) | Self::Edit(id) if id == message)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Command {
+    ShowBoard,
+    Select(ChannelId),
+    Submit,
+    Open(Kind),
+    Create,
+    Delete(MessageId),
+    Older,
+    Refresh,
+    Compose(Mode),
+}
+
+/// Everything on screen that comes from the database.
+struct Loaded {
+    channels: Vec<Channel>,
+    messages: Vec<Message>,
+    /// Whether there may be older messages.
+    more: bool,
+    snapshot: project_sync::Snapshot,
+}
+
+fn load(db: &Chat, channel: ChannelId, before: Option<i64>, limit: u32) -> anyhow::Result<Loaded> {
+    let messages = db.history(channel, before, limit)?;
+    Ok(Loaded {
+        channels: db.channels()?,
+        more: messages.len() == limit as usize,
+        messages,
+        snapshot: project_sync::load_project_snapshot(db)?,
+    })
+}
+
+impl View {
+    pub fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        match command {
+            Command::ShowBoard => {
+                self.stop_typing(cx);
+                self.screen = Screen::Board;
+                self.broadcast_activity(cx);
+            }
+            Command::Open(kind) => self.open_creation(kind, window, cx),
+            Command::Compose(mode) => {
+                self.error = None;
+                self.compose(mode, window, cx);
+            }
+            Command::Select(channel) => {
+                self.error = None;
+                self.screen = Screen::Chat;
+                self.open_channel(channel, window, cx);
+            }
+            Command::Submit => self.submit(window, cx),
+            Command::Create => self.create(window, cx),
+            Command::Delete(message) => self.delete(message, window, cx),
+            Command::Older => self.load_older(window, cx),
+            Command::Refresh => self.refresh(window, cx),
+        }
+        cx.notify();
+    }
+
+    /// The channel that was chosen last, even if its messages are still on their way.
+    pub fn target(&self) -> ChannelId {
+        self.opening.unwrap_or(self.active)
+    }
+
+    fn is_composer_empty(&self, cx: &App) -> bool {
+        matches!(self.mode, Mode::Send)
+            && self.files.pending.is_empty()
+            && self.input.read(cx).value().is_empty()
+    }
+
+    fn compose(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset_composer(mode, window, cx);
+        window.focus(&self.input.focus_handle(cx), cx);
+    }
+
+    fn reset_composer(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        self.files.pending.clear();
+        self.mode = mode;
+        let text = match mode {
+            Mode::Edit(id) => self
+                .messages
+                .iter()
+                .find(|m| m.id == id)
+                .map(|m| m.body.clone())
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
+        let placeholder = match mode {
+            Mode::Reply(_) => "Write a reply".into(),
+            Mode::Edit(_) => "Edit message".into(),
+            Mode::Send => {
+                let target = self.target();
+                let channel = self.channels.iter().find(|c| c.id == target);
+                format!("Message #{}", channel.unwrap_or(self.current()).name)
+            }
+        };
+        self.input.update(cx, |s, cx| {
+            s.set_placeholder(placeholder, window, cx);
+            s.set_value(text, window, cx);
+        });
+    }
+
+    /// Takes over what was loaded, apart from the messages.
+    fn show(
+        &mut self,
+        loaded: Loaded,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Message> {
+        self.sync.apply(loaded.snapshot);
+        if self
+            .sync
+            .selected
+            .is_none_or(|id| self.sync.project(id).is_none())
+        {
+            self.sync.selected = self.sync.projects.first().map(|p| p.id);
+        }
+        if let Some(error) = self.sync.sync_watchers() {
+            self.error = Some(error);
+        }
+        self.channels = loaded.channels;
+        self.more = loaded.more;
+        self.follow_open_file(window, cx);
+        self.schedule_typing_tick(cx);
+        self.sync_new_editor_peers(cx);
+        loaded.messages
+    }
+
+    fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Once is enough, after everything else that is going to change something.
+        if self.is_busy() {
+            self.pending_refresh = true;
+            return;
+        }
+        let channel = self.active;
+        let limit = (self.messages.len() as u32).max(PAGE);
+        self.start(
+            window,
+            cx,
+            move |db| load(db, channel, None, limit),
+            |this, loaded, window, cx| match loaded {
+                Ok(loaded) => {
+                    this.messages = this.show(loaded, window, cx);
+                    if this.scroll.max_offset().y + this.scroll.offset().y <= px(1.) {
+                        this.scroll.scroll_to_bottom();
+                    }
+                    this.load_images(cx);
+                }
+                Err(e) => this.error = Some(e.to_string()),
+            },
+        );
+    }
+
+    fn open_channel(&mut self, channel: ChannelId, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_typing(cx);
+        self.opening = Some(channel);
+        self.reset_composer(Mode::Send, window, cx);
+        if self.screen == Screen::Chat {
+            window.focus(&self.input.focus_handle(cx), cx);
+        }
+        self.with_db(
+            window,
+            cx,
+            move |db| load(db, channel, None, PAGE),
+            move |this, loaded, window, cx| {
+                if this.opening != Some(channel) {
+                    // Another one was chosen since.
+                    return;
+                }
+                this.opening = None;
+                match loaded {
+                    Ok(loaded) => {
+                        this.active = channel;
+                        this.messages = this.show(loaded, window, cx);
+                        this.scroll.scroll_to_bottom();
+                        this.load_images(cx);
+                        this.broadcast_activity(cx);
+                    }
+                    Err(e) => this.error = Some(e.to_string()),
+                }
+            },
+        );
+    }
+
+    fn load_older(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.error = None;
+        self.in_turn(window, cx, |this, window, cx| {
+            if !this.more {
+                return;
+            }
+            let channel = this.active;
+            let before = this.messages.last().map(|m| m.seq);
+            this.start(
+                window,
+                cx,
+                move |db| load(db, channel, before, PAGE),
+                |this, loaded, window, cx| match loaded {
+                    Ok(loaded) => {
+                        let older = this.show(loaded, window, cx);
+                        this.messages.extend(older);
+                        this.load_images(cx);
+                    }
+                    Err(e) => this.error = Some(e.to_string()),
+                },
+            );
+        });
+    }
+
+    fn delete(&mut self, message: MessageId, window: &mut Window, cx: &mut Context<Self>) {
+        self.error = None;
+        self.in_turn(window, cx, move |this, window, cx| {
+            // It may have been clicked twice.
+            let mut open = this.messages.iter().filter(|m| m.deleted.is_none());
+            if !open.any(|m| m.id == message) {
+                return;
+            }
+            let channel = this.active;
+            let limit = (this.messages.len() as u32).max(PAGE);
+            let changes = this.changes.clone();
+            this.start(
+                window,
+                cx,
+                move |db| {
+                    db.delete(message)?;
+                    changes.wake();
+                    load(db, channel, None, limit)
+                },
+                move |this, loaded, window, cx| match loaded {
+                    Ok(loaded) => {
+                        this.messages = this.show(loaded, window, cx);
+                        if this.mode.concerns(message) {
+                            this.compose(Mode::Send, window, cx);
+                        }
+                        this.load_images(cx);
+                    }
+                    Err(e) => this.error = Some(e.to_string()),
+                },
+            );
+        });
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mode = self.mode;
+        let text = self.input.read(cx).value().to_string();
+        let has_files = !self.files.pending.is_empty() && !matches!(mode, Mode::Edit(_));
+        if text.trim().is_empty() && !has_files {
+            self.error = Some(duplex_chat::Error::Empty.to_string());
+            return;
+        }
+        self.error = None;
+        self.stop_typing(cx);
+        let target = self.target();
+        let files = std::mem::take(&mut self.files.pending);
+        self.compose(Mode::Send, window, cx);
+        self.sending.push_back(Instant::now());
+        let timer = cx.background_executor().timer(SLOW);
+        cx.spawn(async move |weak, cx| {
+            timer.await;
+            weak.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+
+        self.in_turn(window, cx, move |this, window, cx| {
+            let shown = this.active;
+            let changes = this.changes.clone();
+            let (body, drafts) = (text.clone(), files.clone());
+            this.start(
+                window,
+                cx,
+                move |db| {
+                    match mode {
+                        Mode::Edit(id) => db.edit(id, &body)?,
+                        Mode::Send | Mode::Reply(_) => {
+                            let reply = match mode {
+                                Mode::Reply(id) => Some(id),
+                                _ => None,
+                            };
+                            let (attachments, images) =
+                                files::prepare(&db.files, &db.images(target), &drafts)?;
+                            db.send_message(target, &body, reply, &attachments, &images)?;
+                        }
+                    }
+                    changes.wake();
+                    load(db, shown, None, PAGE)
+                },
+                move |this, loaded, window, cx| {
+                    this.sending.pop_front();
+                    match loaded {
+                        Ok(loaded) => {
+                            this.messages = this.show(loaded, window, cx);
+                            this.scroll.scroll_to_bottom();
+                            this.load_images(cx);
+                        }
+                        Err(e) if this.target() == target && this.is_composer_empty(cx) => {
+                            this.error = Some(e.to_string());
+                            this.compose(mode, window, cx);
+                            this.files.pending = files;
+                            this.input.update(cx, |s, cx| s.set_value(text, window, cx));
+                        }
+                        // Something else is being written by now. The text is still worth keeping.
+                        Err(e) => this.error = Some(format!("{e} - not sent: {text}")),
+                    }
+                },
+            );
+        });
+    }
+
+    fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.error = None;
+        let Some(form) = self.creation.as_mut().filter(|form| !form.saving) else {
+            return;
+        };
+        let kind = form.kind;
+        let name = form.input.read(cx).value();
+        if name.trim().is_empty() {
+            form.error = Some("Enter a name".into());
+            return;
+        }
+        form.error = None;
+        form.saving = true;
+        let changes = self.changes.clone();
+        self.in_turn(window, cx, move |this, window, cx| {
+            let shown = this.active;
+            let limit = (this.messages.len() as u32).max(PAGE);
+            this.start(
+                window,
+                cx,
+                move |db| -> anyhow::Result<_> {
+                    let channel = match kind {
+                        Kind::Project => db.create_project(&name)?,
+                        Kind::Channel(project) => db.create_channel(project, &name)?,
+                    };
+                    changes.wake();
+                    Ok((channel, load(db, shown, None, limit)?))
+                },
+                move |this, created, window, cx| match created {
+                    Ok((channel, loaded)) => {
+                        if let Some(form) = this.creation.take() {
+                            window.close_dialog_by_id(form.id, cx);
+                        }
+                        this.messages = this.show(loaded, window, cx);
+                        if matches!(kind, Kind::Project) {
+                            let mut channels = this.channels.iter();
+                            let created = channels.find(|c| c.id == channel);
+                            this.sync.selected = created.and_then(|c| c.project);
+                        }
+                        // Nobody's draft moves to another channel.
+                        if this.opening.is_none() && this.is_composer_empty(cx) {
+                            this.open_channel(channel, window, cx);
+                        } else {
+                            this.broadcast_activity(cx);
+                        }
+                    }
+                    Err(e) => {
+                        let message = if e.to_string().contains("UNIQUE constraint failed") {
+                            "That name is already in use".to_owned()
+                        } else {
+                            e.to_string()
+                        };
+                        match this.creation.as_mut() {
+                            Some(form) => {
+                                form.saving = false;
+                                form.error = Some(message);
+                                let field = form.input.focus_handle(cx);
+                                window.focus(&field, cx);
+                            }
+                            None => this.error = Some(message),
+                        }
+                    }
+                },
+            );
+        });
+    }
+}

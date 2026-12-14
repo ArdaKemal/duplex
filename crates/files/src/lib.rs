@@ -1,5 +1,21 @@
+mod ignore;
+mod manifest;
+mod observe;
+mod watcher;
+pub use ignore::{DEFAULT_EXCLUSIONS, IgnoreRules};
+pub use manifest::{
+    ApplyOutcome, RenameOutcome, Scan, ScannedFile, apply_atomic_bytes, apply_atomic_from_store,
+    delete_atomic, hash_file, is_within, normalize_rel_path, rename_atomic, safe_join,
+    scan_directory, write_conflict_copy,
+};
+pub use observe::{Observed, is_present, observe};
+pub use watcher::{ProjectWatcher, SuppressedWrites, WatchEvent};
+
 use anyhow::{Result, ensure};
 pub use blake3::Hash;
+pub fn hash_bytes(data: &[u8]) -> Hash {
+    blake3::hash(data)
+}
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
@@ -15,7 +31,7 @@ fn digest(file: &mut File) -> Result<Hash> {
     Ok(blake3::Hasher::new().update_reader(file)?.finalize())
 }
 
-fn copy_hashed(mut source: impl Read, dest: &mut File) -> Result<(Hash, u64)> {
+pub(crate) fn copy_hashed(mut source: impl Read, dest: &mut File) -> Result<(Hash, u64)> {
     let mut hasher = blake3::Hasher::new();
     let mut buf = vec![0; 64 * 1024];
     let mut size = 0;
@@ -87,7 +103,7 @@ impl Store {
     }
 
     pub fn save(&self, hash: Hash, size: u64, dest: &Path) -> Result<()> {
-        let mut tmp = NamedTempFile::new_in(
+        let mut tmp = temp_in(
             dest.parent()
                 .ok_or_else(|| anyhow::anyhow!("Missing destination directory"))?,
         )?;
@@ -125,6 +141,17 @@ impl Store {
             offset,
         })
     }
+}
+
+/// Marks a file that is still being written. It may sit in a watched project folder, but
+/// [`IgnoreRules`] never treats it as part of the project.
+const TEMP_PREFIX: &str = ".duplex-tmp-";
+
+/// Creates a temporary file beside its destination, ready to be renamed into place.
+fn temp_in(dir: &Path) -> io::Result<NamedTempFile> {
+    tempfile::Builder::new()
+        .prefix(TEMP_PREFIX)
+        .tempfile_in(dir)
 }
 
 pub struct Download {

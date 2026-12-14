@@ -147,3 +147,49 @@ fn chat_images_metadata_replication_and_delete() -> Result<()> {
     let _ = std::fs::remove_dir_all(dir);
     Ok(())
 }
+
+#[test]
+fn workspace_badges_and_project_file_metadata_replication_and_conflicts() -> Result<()> {
+    let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    std::fs::create_dir(&dir).unwrap();
+    let mut a = Chat::open(dir.join("a.db"))?;
+    let mut b = Chat::open(dir.join("b.db"))?;
+
+    a.set_workspace_name("Acme Engineering")?;
+    a.create_project_with_badge("Engine", "Core")?;
+    let proj_a = a.projects()?.into_iter().find(|p| p.name == "Engine").unwrap();
+    let dir_a = proj_a.root_dir.as_deref().expect("Project folder must be auto-created on creation");
+    assert!(std::path::Path::new(dir_a).is_dir());
+    let h1 = blake3::hash(b"initial code");
+    assert!(a.record_local_file(proj_a.id, "src/lib.rs", h1, 12, 100, false)?);
+    // Recording identical state produces no duplicate change
+    assert!(!a.record_local_file(proj_a.id, "src/lib.rs", h1, 12, 100, false)?);
+
+    catch_up(&a, &mut b)?;
+    assert_eq!(b.workspace_name()?, "Acme Engineering");
+    let proj_b = b.projects()?.into_iter().find(|p| p.name == "Engine").unwrap();
+    let dir_b = proj_b.root_dir.as_deref().expect("Project folder must be auto-created on replication");
+    assert!(std::path::Path::new(dir_b).is_dir());
+    assert_eq!(proj_b.badge, "Core");
+    let files_b = b.project_files(proj_b.id)?;
+    assert_eq!(files_b.len(), 1);
+    assert_eq!(files_b[0].path, "src/lib.rs");
+    assert_eq!(files_b[0].hash, h1);
+    assert!(!files_b[0].cached); // Lazy: metadata synced, content not downloaded yet
+
+    // Both peers diverge concurrently on src/lib.rs
+    let h_b = blake3::hash(b"peer b edit");
+    let h_a = blake3::hash(b"peer a edit");
+    b.record_local_file(proj_b.id, "src/lib.rs", h_b, 11, 200, false)?;
+    a.record_local_file(proj_a.id, "src/lib.rs", h_a, 11, 201, false)?;
+
+    catch_up(&a, &mut b)?;
+    let files_b = b.project_files(proj_b.id)?;
+    assert_eq!(files_b[0].hash, h_b); // Local version preserved, never silently overwritten
+    let conflict = files_b[0].conflict.as_ref().expect("Conflict must be recorded");
+    assert_eq!(conflict.remote_hash, h_a);
+
+    drop((a, b));
+    let _ = std::fs::remove_dir_all(dir);
+    Ok(())
+}

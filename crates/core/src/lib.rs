@@ -22,3 +22,12 @@ pub struct Channel {
     pub project: Option<ProjectId>,
     pub is_default: bool,
 }
+
+#[derive(Debug, Clone)]
+pub struct Project {
+    pub id: ProjectId,
+    pub name: String,
+    pub badge: String,
+    pub root_dir: Option<String>,
+    pub exclusions: Vec<String>,
+}

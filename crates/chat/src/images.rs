@@ -64,4 +64,16 @@ impl Chat {
         }
         Ok((self.files.clone(), self.shared_size(hash)?))
     }
+
+    pub fn open_shared_content(&self, hash: Hash) -> Result<(std::fs::File, u64)> {
+        if let Ok((store, size)) = self.shared_content(hash)
+            && let Ok(file) = store.open(hash, size)
+        {
+            return Ok((file, size));
+        }
+        if let Some(found) = self.open_shared_project_file(hash)? {
+            return Ok(found);
+        }
+        Err(Error::Unavailable)
+    }
 }

@@ -30,9 +30,10 @@ impl Changes {
             .values()
             .filter_map(|list| list.last().cloned())
             .collect();
-        let mut frame = [0u8; 17];
-        frame[..16].copy_from_slice(channel.0.as_bytes());
-        frame[16] = u8::from(active);
+        let mut frame = [0u8; 18];
+        frame[0] = live::TAG_TYPING;
+        frame[1..17].copy_from_slice(channel.0.as_bytes());
+        frame[17] = u8::from(active);
         for connection in peers {
             if let Ok(mut send) = connection.open_uni().await {
                 let _ = send.write_all(&frame).await;
@@ -47,26 +48,23 @@ impl Changes {
 }
 
 impl Node {
-    pub(super) async fn receive_typing(&self, c: &Connection, peer: PeerId) -> Result<()> {
+    pub(super) async fn handle_typing_stream(&self, recv: &mut RecvStream, peer: PeerId) {
         let mut frame = [0u8; 17];
-        loop {
-            let mut recv = c.accept_uni().await?;
-            if recv.read_exact(&mut frame).await.is_err() {
-                continue;
-            }
-            let mut bytes = [0u8; 16];
-            bytes.copy_from_slice(&frame[..16]);
-            let channel = ChannelId(Uuid::from_bytes(bytes));
-            let active = frame[16] != 0;
-            {
-                let mut map = self.changes.3.write().unwrap();
-                if active {
-                    map.insert((channel, peer), Instant::now());
-                } else {
-                    map.remove(&(channel, peer));
-                }
-            }
-            (self.received)(Update::Presence);
+        if recv.read_exact(&mut frame).await.is_err() {
+            return;
         }
+        let mut bytes = [0u8; 16];
+        bytes.copy_from_slice(&frame[..16]);
+        let channel = ChannelId(Uuid::from_bytes(bytes));
+        let active = frame[16] != 0;
+        {
+            let mut map = self.changes.3.write().unwrap();
+            if active {
+                map.insert((channel, peer), Instant::now());
+            } else {
+                map.remove(&(channel, peer));
+            }
+        }
+        (self.received)(Update::Presence);
     }
 }

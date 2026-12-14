@@ -1,5 +1,5 @@
 use super::*;
-use crate::design::*;
+use crate::{board::categorize_file, design::*};
 use duplex_chat::{Attachment, ChatImage};
 use std::sync::Arc;
 #[derive(Clone)]
@@ -26,6 +26,16 @@ impl Files {
             pending: vec![],
             transfers: HashMap::new(),
         }
+    }
+}
+
+pub fn format_bytes(size: u64) -> String {
+    if size < 1024 {
+        format!("{size} B")
+    } else if size < 1048576 {
+        format!("{:.1} KB", size as f64 / 1024.)
+    } else {
+        format!("{:.1} MB", size as f64 / 1048576.)
     }
 }
 
@@ -80,10 +90,24 @@ impl View {
     pub fn drop_files(
         &mut self,
         paths: &ExternalPaths,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.db.is_none() || !matches!(self.mode, Mode::Send | Mode::Reply(_)) {
+        if self.screen == Screen::Board {
+            if let Some(pid) = self.sync.selected_project().map(|p| p.id) {
+                let files: Vec<PathBuf> = paths
+                    .paths()
+                    .iter()
+                    .filter(|p| p.is_file())
+                    .cloned()
+                    .collect();
+                if !files.is_empty() {
+                    self.import_dropped_project_files(pid, files, window, cx);
+                }
+            }
+            return;
+        }
+        if !matches!(self.mode, Mode::Send | Mode::Reply(_)) {
             return;
         }
         let mut added = false;
@@ -105,7 +129,6 @@ impl View {
         cx: &mut Context<Self>,
     ) {
         if matches!(self.mode, Mode::Send | Mode::Reply(_))
-            && self.db.is_some()
             && let Some(item) = cx.read_from_clipboard()
             && let Some(image) = item.into_entries().find_map(|entry| match entry {
                 ClipboardEntry::Image(image) => Some(image),
@@ -120,10 +143,7 @@ impl View {
         }
     }
     pub fn attach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.db.is_none() {
-            return;
-        }
-        let channel = self.active;
+        let channel = self.target();
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -133,7 +153,7 @@ impl View {
         cx.spawn_in(window, async move |weak, cx| {
             let Ok(result) = picker.await else { return };
             weak.update_in(cx, |v, w, cx| {
-                if channel != v.active || !matches!(v.mode, Mode::Send | Mode::Reply(_)) {
+                if channel != v.target() || !matches!(v.mode, Mode::Send | Mode::Reply(_)) {
                     return;
                 }
                 match result {
@@ -150,40 +170,61 @@ impl View {
     }
 
     pub fn pending_files(&self, cx: &Context<Self>) -> Div {
+        let chips = self.files.pending.iter().enumerate().map(|(i, draft)| {
+            let label = match draft {
+                Draft::Path(path) => name(path),
+                Draft::Pasted(_) => "Pasted image".to_owned(),
+            };
+            let preview = match draft {
+                Draft::Path(path) if images::format(path).is_some() => img(path.clone())
+                    .size(px(32.))
+                    .rounded(radius::CONTROL)
+                    .object_fit(ObjectFit::Cover)
+                    .with_fallback(|| icon(CAT_MEDIA).into_any_element())
+                    .into_any_element(),
+                Draft::Pasted(image) => img(image.clone())
+                    .size(px(32.))
+                    .rounded(radius::CONTROL)
+                    .object_fit(ObjectFit::Cover)
+                    .into_any_element(),
+                Draft::Path(_) => icon(categorize_file(&label).icon()).into_any_element(),
+            };
+            line()
+                .max_w(px(260.))
+                .h(px(40.))
+                .pl(px(4.))
+                .pr_1()
+                .rounded(radius::NAV)
+                .bg(surface::ELEVATED)
+                .type_style(Type::Meta)
+                .text_color(text::SECONDARY)
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .size(px(32.))
+                        .items_center()
+                        .justify_center()
+                        .child(preview),
+                )
+                .child(div().min_w_0().truncate().child(label))
+                .child(
+                    icon_button_small(("remove", i), ICON_CLOSE, "Remove", Paint::QUIET).on_click(
+                        cx.listener(move |view, _, _, cx| {
+                            if i < view.files.pending.len() {
+                                view.files.pending.remove(i);
+                                cx.notify();
+                            }
+                        }),
+                    ),
+                )
+        });
         div()
             .flex()
             .flex_wrap()
             .gap_2()
-            .children(self.files.pending.iter().enumerate().map(|(i, p)| {
-                line()
-                    .id(("remove", i))
-                    .max_w_full()
-                    .text_sm()
-                    .text_color(rgb(MUTED))
-                    .cursor_pointer()
-                    .mb_2()
-                    .child(match p {
-                        Draft::Path(path) if images::format(path).is_some() => img(path.clone())
-                            .size_12()
-                            .rounded_md()
-                            .with_fallback(|| icon("\u{e723}").into_any_element())
-                            .into_any_element(),
-                        Draft::Pasted(image) => {
-                            img(image.clone()).size_12().rounded_md().into_any_element()
-                        }
-                        Draft::Path(path) => line()
-                            .child(icon("\u{e723}"))
-                            .child(div().truncate().child(name(path)))
-                            .into_any_element(),
-                    })
-                    .child(icon("\u{e711}"))
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        if view.db.is_some() && i < view.files.pending.len() {
-                            view.files.pending.remove(i);
-                            cx.notify();
-                        }
-                    }))
-            }))
+            .when(!self.files.pending.is_empty(), |d| d.mb_2())
+            .children(chips)
     }
 
     pub fn file_row(
@@ -192,105 +233,97 @@ impl View {
         index: usize,
         a: &Attachment,
         cx: &Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> Control {
         let peer = m.author;
         let hash = a.hash;
         let size = a.size;
         let filename = a.name.clone();
+        // Message sequence keeps identities apart between messages.
+        let key = (m.seq as usize) << 8 | index;
         let local = m.cached.contains(&hash);
-        let active = self.files.transfers.get(&hash);
+        let transfer = self.files.transfers.get(&hash).map(|(status, _)| status);
         let available = local || self.changes.online(peer);
-        let label = if let Some((status, _)) = active {
-            format!("{status} · Pause")
-        } else if local {
-            String::new()
-        } else if let Some(n) = m.partial.get(&hash) {
-            format!(
-                "{} {}%",
-                if available { "Resume" } else { "Offline" },
-                n.saturating_mul(100) / size.max(1)
-            )
-        } else if available {
-            String::new()
+        let usable = available || transfer.is_some();
+        let state = if let Some(progress) = transfer {
+            Some((Status::Transferring, progress.clone()))
+        } else if let Some(n) = m.partial.get(&hash).filter(|_| !local) {
+            let percent = n.saturating_mul(100) / size.max(1);
+            Some(if available {
+                (Status::Pending, format!("{percent}%"))
+            } else {
+                (Status::Offline, format!("Offline {percent}%"))
+            })
         } else {
-            "Offline".into()
+            (!available).then(|| (Status::Offline, "Offline".to_owned()))
         };
-        let bytes = if size < 1024 {
-            format!("{size} B")
-        } else if size < 1048576 {
-            format!("{:.1} KB", size as f64 / 1024.)
+        let (glyph, action) = if transfer.is_some() {
+            (ICON_PAUSE, "Pause")
         } else {
-            format!("{:.1} MB", size as f64 / 1048576.)
+            (ICON_DOWNLOAD, "Download")
         };
         let structured = inspector::is_structured(&filename);
         let download_name = filename.clone();
-        let inspect_name = filename.clone();
-        line()
-            .id(("file", index))
-            .text_sm()
-            .max_w(px(380.))
+        let label = filename.clone();
+        control(("attachment", key), Paint::ATTACHMENT)
+            .disabled(!usable)
+            .max_w(px(400.))
             .my_1()
-            .px_3()
-            .py_2()
-            .border_1()
-            .border_color(rgb(LINE))
-            .rounded_md()
-            .text_color(rgb(MUTED))
-            .child(icon("\u{e723}"))
+            .h(px(40.))
+            .pl_3()
+            .pr(px(7.))
+            .gap_2()
+            .rounded(radius::NAV)
+            .type_style(Type::Body)
+            .aria_label(filename.clone())
+            .when(usable, |row| {
+                row.on_click(cx.listener(move |view, _, window, cx| {
+                    if structured && !view.files.transfers.contains_key(&hash) {
+                        view.inspect_file(peer, hash, size, filename.clone(), cx);
+                    } else {
+                        view.toggle_download(peer, hash, size, &filename, window, cx);
+                    }
+                    cx.notify();
+                }))
+            })
+            .child(icon(categorize_file(&label).icon()).color(text::SECONDARY))
+            .child(div().min_w_0().flex_1().truncate().child(label))
             .child(
                 div()
-                    .min_w_0()
-                    .flex_1()
-                    .truncate()
-                    .text_color(rgb(TEXT))
-                    .child(filename.clone()),
+                    .flex_none()
+                    .ml_2()
+                    .type_style(Type::Meta)
+                    .text_color(text::MUTED)
+                    .child(format_bytes(size)),
             )
-            .child(div().text_xs().child(bytes))
-            .when(label.is_empty(), |row| {
+            .children(state.map(|(state, label)| status(state, label, 1.)))
+            .when(usable, |row| {
                 row.child(
-                    div()
-                        .id(("download", index))
-                        .p_1()
-                        .rounded_sm()
-                        .cursor_pointer()
-                        .text_color(rgb(ACCENT))
-                        .aria_label(format!("Download {filename}"))
-                        .tooltip(|w, cx| {
-                            gpui_component::tooltip::Tooltip::new("Download").build(w, cx)
-                        })
-                        .child(symbol(DOWNLOAD).text_color(rgb(ACCENT)))
-                        .on_click(cx.listener(move |view, _, window, cx| {
+                    icon_button_small(("download", key), glyph, action, Paint::GHOST).on_click(
+                        cx.listener(move |view, _, window, cx| {
                             cx.stop_propagation();
-                            if view.files.transfers.remove(&hash).is_none() {
-                                view.save_file(peer, hash, size, &download_name, window, cx);
-                            } else {
-                                view.run(Command::Refresh, window, cx);
-                            }
+                            view.toggle_download(peer, hash, size, &download_name, window, cx);
                             cx.notify();
-                        })),
+                        }),
+                    ),
                 )
             })
-            .when(!label.is_empty(), |row| {
-                row.child(
-                    div()
-                        .text_xs()
-                        .when(available || active.is_some(), |s| s.text_color(rgb(ACCENT)))
-                        .child(label),
-                )
-            })
-            .when(available || active.is_some(), |row| {
-                row.cursor_pointer()
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        if structured && !view.files.transfers.contains_key(&hash) {
-                            view.inspect_file(peer, hash, size, inspect_name.clone(), cx);
-                        } else if view.files.transfers.remove(&hash).is_none() {
-                            view.save_file(peer, hash, size, &filename, window, cx);
-                        } else {
-                            view.run(Command::Refresh, window, cx);
-                        }
-                        cx.notify();
-                    }))
-            })
+    }
+
+    /// Saves the attachment, or pauses it when it is already on its way.
+    fn toggle_download(
+        &mut self,
+        peer: PeerId,
+        hash: Hash,
+        size: u64,
+        filename: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.files.transfers.remove(&hash).is_none() {
+            self.save_file(peer, hash, size, filename, window, cx);
+        } else {
+            self.run(Command::Refresh, window, cx);
+        }
     }
 
     fn save_file(

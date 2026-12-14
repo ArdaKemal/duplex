@@ -23,8 +23,11 @@ pub fn format(path: &Path) -> Option<String> {
 }
 
 enum Preview {
-    Loading { _job: Task<()> },
-    Ready(PathBuf),
+    Loading {
+        _job: Task<()>,
+    },
+    /// The file to show, and the size it takes in a message when its header gives one.
+    Ready(PathBuf, Option<Size<Pixels>>),
     Offline,
     Failed,
 }
@@ -98,6 +101,22 @@ fn decode_avif(path: &Path) -> anyhow::Result<raster::DynamicImage> {
 }
 
 // GPUI guesses raster formats by magic bytes (no TGA) and does not enable AVIF decoding.
+const INLINE_WIDTH: Pixels = px(448.);
+const INLINE_HEIGHT: Pixels = px(320.);
+
+/// Fits a picture into a message without enlarging it or padding its frame.
+fn inline_size(width: u32, height: u32) -> Size<Pixels> {
+    let (width, height) = (width.max(1) as f32, height.max(1) as f32);
+    let scale = (f32::from(INLINE_WIDTH) / width)
+        .min(f32::from(INLINE_HEIGHT) / height)
+        .min(1.);
+    // Whole pixels, so the frame stays sharp.
+    size(
+        px((width * scale).round().max(1.)),
+        px((height * scale).round().max(1.)),
+    )
+}
+
 fn display_path(store: &Store, image: &ChatImage) -> anyhow::Result<PathBuf> {
     let path = store.path(image.digest());
     let bitmap = match image.format.as_str() {
@@ -160,9 +179,17 @@ impl View {
                             return Preview::Failed;
                         }
                     }
-                    display_path(&store, &image)
-                        .map(Preview::Ready)
-                        .unwrap_or(Preview::Failed)
+                    match display_path(&store, &image) {
+                        Ok(path) => {
+                            let size = raster::ImageReader::open(&path)
+                                .and_then(|reader| reader.with_guessed_format())
+                                .ok()
+                                .and_then(|reader| reader.into_dimensions().ok())
+                                .map(|(width, height)| inline_size(width, height));
+                            Preview::Ready(path, size)
+                        }
+                        Err(_) => Preview::Failed,
+                    }
                 });
                 let channel = self.active;
                 let job = cx.spawn(async move |weak, cx| {
@@ -188,22 +215,20 @@ impl View {
 
     pub fn inline_image(&self, index: usize, image: &ChatImage, cx: &Context<Self>) -> AnyElement {
         let hash = image.digest();
-        let status_box = |label: &'static str| {
-            div()
-                .id(("image", index))
+        let notice = |glyph, label: &'static str| {
+            control(("image", index), Paint::ATTACHMENT)
                 .mt_1()
+                .max_w(px(220.))
+                .h(px(40.))
                 .px_3()
-                .py_2()
-                .rounded_md()
-                .border_1()
-                .border_color(rgb(LINE))
-                .bg(rgb(FIELD))
-                .text_xs()
-                .text_color(rgb(MUTED))
+                .gap_2()
+                .rounded(radius::NAV)
+                .type_style(Type::Meta)
+                .child(icon(glyph))
                 .child(label)
         };
         match self.images.previews.get(&hash) {
-            Some(Preview::Ready(path)) => {
+            Some(Preview::Ready(path, fitted)) => {
                 let popup_path = path.clone();
                 div()
                     .id(("image", index))
@@ -211,15 +236,11 @@ impl View {
                     .flex()
                     .items_start()
                     .child(
-                        div()
-                            .id(("photo-frame", index))
-                            .cursor_pointer()
-                            .rounded_lg()
+                        control(("photo-frame", index), Paint::PHOTO)
+                            .rounded(radius::NODE)
                             .overflow_hidden()
-                            .border_1()
-                            .border_color(rgb(LINE))
-                            .bg(rgb(FIELD))
-                            .hover(|s| s.border_color(rgb(MUTED)))
+                            .role(Role::Button)
+                            .aria_label("Open image")
                             .on_click(cx.listener(move |v, _, _, cx| {
                                 v.images.lightbox = Some(popup_path.clone());
                                 cx.notify();
@@ -227,15 +248,17 @@ impl View {
                             .child(
                                 img(path.clone())
                                     .id(("photo", index))
-                                    .max_w(px(448.))
-                                    .max_h(px(320.))
+                                    .map(|d| match fitted {
+                                        Some(size) => d.w(size.width).h(size.height),
+                                        None => d.max_w(INLINE_WIDTH).max_h(INLINE_HEIGHT),
+                                    })
                                     .object_fit(ObjectFit::Contain)
                                     .with_fallback(|| {
                                         div()
                                             .px_3()
                                             .py_2()
-                                            .text_xs()
-                                            .text_color(rgb(MUTED))
+                                            .type_style(Type::Meta)
+                                            .text_color(text::MUTED)
                                             .child("Image unavailable")
                                             .into_any_element()
                                     }),
@@ -243,24 +266,31 @@ impl View {
                     )
                     .into_any_element()
             }
-            Some(Preview::Loading { .. }) => status_box("Loading image…").into_any_element(),
-            Some(Preview::Offline) => status_box("Image · sender offline").into_any_element(),
-            Some(Preview::Failed) => status_box("Retry image")
-                .cursor_pointer()
-                .text_color(rgb(ACCENT))
-                .hover(|s| s.border_color(rgb(ACCENT)))
+            Some(Preview::Loading { .. }) => notice(CAT_MEDIA, "Loading image…")
+                .disabled(true)
+                .into_any_element(),
+            Some(Preview::Offline) => notice(STATUS_OFFLINE, "Sender offline")
+                .disabled(true)
+                .into_any_element(),
+            Some(Preview::Failed) => notice(ICON_REFRESH, "Retry image")
                 .on_click(cx.listener(move |v, _, _, cx| {
                     v.images.previews.remove(&hash);
                     v.load_images(cx);
                     cx.notify();
                 }))
                 .into_any_element(),
-            None => status_box("Unsupported image").into_any_element(),
+            None => notice(CAT_MEDIA, "Unsupported image")
+                .disabled(true)
+                .into_any_element(),
         }
     }
 
     pub fn image_lightbox(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let path = self.images.lightbox.clone()?;
+        let close = |v: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+            v.images.lightbox = None;
+            cx.notify();
+        };
         Some(
             div()
                 .id("image-lightbox")
@@ -270,47 +300,19 @@ impl View {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(rgba(0x000000cc))
+                .bg(surface::LIGHTBOX)
                 .p_8()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(|v, _, _, cx| {
-                    v.images.lightbox = None;
-                    cx.notify();
-                }))
-                .child(
-                    div()
-                        .id("lightbox-close")
-                        .absolute()
-                        .top_4()
-                        .right_4()
-                        .size_8()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_md()
-                        .bg(rgb(FIELD))
-                        .border_1()
-                        .border_color(rgb(LINE))
-                        .text_color(rgb(MUTED))
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(rgb(TEXT)).border_color(rgb(MUTED)))
-                        .child(icon("\u{e711}"))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(|v, _, _, cx| {
-                            v.images.lightbox = None;
-                            cx.notify();
-                        })),
-                )
+                .on_click(cx.listener(close))
                 .child(
                     div()
                         .id("lightbox-content")
                         .max_w_full()
                         .max_h_full()
-                        .rounded_lg()
+                        .rounded(radius::NODE)
                         .overflow_hidden()
-                        .border_1()
-                        .border_color(rgb(LINE))
-                        .bg(rgb(PANEL))
+                        .bg(surface::CANVAS)
+                        .shadow(floating_shadow())
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(
@@ -321,6 +323,13 @@ impl View {
                                 .object_fit(ObjectFit::Contain),
                         ),
                 )
+                .child(
+                    icon_button_with("lightbox-close", ICON_CLOSE, "Close", Paint::SECONDARY)
+                        .absolute()
+                        .top_4()
+                        .right_4()
+                        .on_click(cx.listener(close)),
+                )
                 .into_any_element(),
         )
     }
@@ -329,6 +338,13 @@ impl View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn inline_pictures_keep_their_shape_and_are_never_enlarged() {
+        assert_eq!(inline_size(1280, 720), size(px(448.), px(252.)));
+        assert_eq!(inline_size(600, 1200), size(px(160.), px(320.)));
+        assert_eq!(inline_size(64, 48), size(px(64.), px(48.)));
+    }
 
     #[::core::prelude::v1::test]
     fn supports_all_gpui_extensions_and_converts_tga() -> anyhow::Result<()> {

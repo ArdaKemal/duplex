@@ -163,6 +163,151 @@ fn authenticated_loopback() -> Result<()> {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(cleared);
+
+    // Project workspace name, badge, metadata immediate sync, lazy content fetch,
+    // working-on presence counts, and live editor sync vs unopened lazy sync.
+    let proj_dir = dir.join("proj_a");
+    fs::create_dir(&proj_dir)?;
+    let initial_src = "fn hello() {\n    println!(\"v1\");\n}\n";
+    fs::write(proj_dir.join("main.rs"), initial_src)?;
+    left.set_workspace_name("Acme Corp")?;
+    left.create_project_with_badge("Renderer", "Core")?;
+    let proj_left = left.project_by_name("Renderer")?.unwrap();
+    left.set_project_dir(proj_left.id, Some(&proj_dir.to_string_lossy()))?;
+    let scanned = duplex_files::scan_directory(&proj_dir, &duplex_files::IgnoreRules::default())?;
+    assert_eq!(left.sync_local_scan(proj_left.id, &scanned)?, 1);
+    client.changes().wake();
+    // Wait until right receives the workspace rename, project, badge, and file metadata
+    let mut synced_meta = false;
+    for _ in 0..80 {
+        if right.workspace_name()? == "Acme Corp"
+            && let Some(p) = right.project_by_name("Renderer")?
+            && p.badge == "Core"
+            && right.project_files(p.id)?.len() == 1
+        {
+            synced_meta = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(synced_meta, "Project metadata and badge did not sync");
+    while br.try_recv().is_ok() {}
+    let proj_right = right.project_by_name("Renderer")?.unwrap();
+    let pfiles = right.project_files(proj_right.id)?;
+    assert_eq!(pfiles[0].path, "main.rs");
+    assert!(!pfiles[0].cached, "Project file content must stay lazy until requested");
+
+    // Fetch project file lazily on demand over QUIC directly from peer's linked project directory
+    app.foreground_executor()
+        .block_with_timeout(
+            Duration::from_secs(8),
+            files.fetch(&right.files, remote.author, pfiles[0].hash, pfiles[0].size),
+        )
+        .unwrap_or_else(|_| panic!("Project file lazy fetch timed out"))?;
+    assert_eq!(fs::read_to_string(right.files.path(pfiles[0].hash))?, initial_src);
+
+    // A renamed folder is renamed on the other side as well, without fetching anything again.
+    let right_dir = std::path::PathBuf::from(proj_right.root_dir.unwrap());
+    duplex_files::apply_atomic_bytes(
+        &right_dir,
+        "main.rs",
+        initial_src.as_bytes(),
+        pfiles[0].hash,
+        None,
+        false,
+    )?;
+    right.mark_file_synced(proj_right.id, "main.rs", pfiles[0].hash)?;
+    fs::create_dir(proj_dir.join("src"))?;
+    fs::rename(proj_dir.join("main.rs"), proj_dir.join("src/lib.rs"))?;
+    let scanned = duplex_files::scan_directory(&proj_dir, &duplex_files::IgnoreRules::default())?;
+    assert_eq!(left.sync_local_scan(proj_left.id, &scanned)?, 1);
+    client.changes().wake();
+    let mut renamed = false;
+    for _ in 0..80 {
+        renamed = right.project_files(proj_right.id)?.iter().any(|f| {
+            f.path == "src/lib.rs" && f.cached
+        });
+        if renamed {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(renamed, "The rename did not arrive");
+    assert!(!right_dir.join("main.rs").exists());
+    assert_eq!(fs::read_to_string(right_dir.join("src/lib.rs"))?, initial_src);
+    while br.try_recv().is_ok() {}
+
+    // Presence: left works on Renderer (no file open yet) -> right sees 1 peer working on Renderer
+    app.foreground_executor().block_on(client.changes().set_activity(
+        duplex_sync::PeerActivity {
+            project: Some("Renderer".into()),
+            open_file: None,
+        },
+    ));
+    let mut saw_working = false;
+    for _ in 0..50 {
+        if files.project_peers("Renderer").contains(&remote.author) {
+            saw_working = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(saw_working, "Peer working-on project presence not received");
+
+    // Live editor sync check:
+    // 1. Right does NOT have main.rs open -> live edit is NOT sent to right (stays lazy)
+    let edited_src = "fn hello() {\n    println!(\"live v2\");\n}\n";
+    let live_edit = duplex_sync::LiveEdit {
+        project: "Renderer".into(),
+        path: "main.rs".into(),
+        revision: 1,
+        base_hash: *duplex_files::hash_bytes(initial_src.as_bytes()).as_bytes(),
+        payload: duplex_sync::compute_edit(initial_src, edited_src),
+    };
+    assert_eq!(
+        app.foreground_executor()
+            .block_on(client.changes().send_live_edit(&live_edit)),
+        0,
+        "Unopened peer must not receive live edits"
+    );
+    assert!(files.drain_live_edits().is_empty());
+
+    // 2. Right opens main.rs -> live edit IS sent and applied in real time!
+    app.foreground_executor().block_on(files.set_activity(
+        duplex_sync::PeerActivity {
+            project: Some("Renderer".into()),
+            open_file: Some(("Renderer".into(), "main.rs".into())),
+        },
+    ));
+    let mut saw_open = false;
+    for _ in 0..50 {
+        if !client.changes().file_peers("Renderer", "main.rs").is_empty() {
+            saw_open = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(saw_open, "Open-file presence not received");
+    assert_eq!(
+        app.foreground_executor()
+            .block_on(client.changes().send_live_edit(&live_edit)),
+        1,
+        "Peer with file open must receive live edit"
+    );
+    let mut received_live = Vec::new();
+    for _ in 0..50 {
+        received_live = files.drain_live_edits();
+        if !received_live.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(received_live.len(), 1);
+    assert_eq!(
+        duplex_sync::apply_edit(initial_src, &received_live[0].edit).as_deref(),
+        Some(edited_src)
+    );
+
     assert!(right.edit(first, "spoof").is_err());
     right.send(cb, "reply", Some(first), &[])?;
     server.changes().wake();

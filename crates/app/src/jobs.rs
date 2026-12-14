@@ -1,0 +1,80 @@
+//! The database does one thing at a time, in the background. Whatever is asked of it meanwhile
+//! waits here in order, so nothing gets lost and nobody has to wait for it.
+
+use super::*;
+
+pub type Job = Box<dyn FnOnce(&mut View, &mut Window, &mut Context<View>)>;
+
+impl View {
+    /// Runs `work` in the background once everything asked for earlier is done, then `done`.
+    pub fn with_db<R: Send + 'static>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&mut Chat) -> R + Send + 'static,
+        done: impl FnOnce(&mut Self, R, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        self.in_turn(window, cx, move |this, window, cx| {
+            this.start(window, cx, work, done);
+        });
+    }
+
+    /// For work that depends on what earlier jobs left behind. `job` may call `start` once.
+    pub fn in_turn(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        job: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        if self.is_busy() {
+            self.waiting.push_back(Box::new(job));
+        } else {
+            job(self, window, cx);
+        }
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.db.is_none() || !self.waiting.is_empty()
+    }
+
+    /// Only for jobs, which have the database to themselves.
+    pub fn start<R: Send + 'static>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&mut Chat) -> R + Send + 'static,
+        done: impl FnOnce(&mut Self, R, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let Some(mut db) = self.db.take() else {
+            debug_assert!(false, "a job started twice");
+            return;
+        };
+        let task = cx.background_executor().spawn(async move {
+            let result = work(&mut db);
+            (db, result)
+        });
+        cx.spawn_in(window, async move |weak, cx| {
+            let (db, result) = task.await;
+            weak.update_in(cx, |this, window, cx| {
+                this.db = Some(db);
+                done(this, result, window, cx);
+                this.start_next(window, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn start_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        while self.db.is_some() {
+            if let Some(job) = self.waiting.pop_front() {
+                job(self, window, cx);
+            } else if std::mem::take(&mut self.pending_refresh) {
+                self.run(Command::Refresh, window, cx);
+            } else {
+                break;
+            }
+        }
+    }
+}

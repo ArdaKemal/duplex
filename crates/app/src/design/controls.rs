@@ -1,0 +1,495 @@
+use super::{icons::*, tokens::*, typography::*};
+use gpui::{prelude::*, *};
+use gpui_base::{Transition, TransitionState};
+use gpui_component::{
+    menu::{PopupMenu, PopupMenuItem},
+    tooltip::Tooltip,
+};
+use std::rc::Rc;
+
+pub fn line() -> Div {
+    div().flex().items_center().gap_2()
+}
+
+pub fn divider_vertical() -> Div {
+    div().flex_none().w(px(1.)).h(px(16.)).bg(border::DEFAULT)
+}
+
+/// Fill, text and border of a control in one state.
+#[derive(Clone, Copy)]
+pub struct Look {
+    pub fill: Rgba,
+    pub text: Rgba,
+    pub border: Rgba,
+}
+
+impl Look {
+    pub const fn new(fill: Rgba, text: Rgba) -> Self {
+        Self {
+            fill,
+            text,
+            border: wash::NONE,
+        }
+    }
+
+    pub const fn bordered(self, border: Rgba) -> Self {
+        Self { border, ..self }
+    }
+
+    fn toward(self, other: Self, t: f32) -> Self {
+        Self {
+            fill: mix(self.fill, other.fill, t),
+            text: mix(self.text, other.text, t),
+            border: mix(self.border, other.border, t),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Paint {
+    pub rest: Look,
+    pub hover: Look,
+    pub pressed: Rgba,
+}
+
+impl Paint {
+    pub const PRIMARY: Self = Self {
+        rest: Look::new(accent::BASE, accent::FOREGROUND),
+        hover: Look::new(accent::HOVER, accent::FOREGROUND),
+        pressed: accent::PRESSED,
+    };
+    /// Creation inside a panel: green, but a step below the one primary button.
+    pub const TONAL: Self = Self {
+        rest: Look::new(accent::SUBTLE, accent::BASE),
+        hover: Look::new(accent::SELECTED_HOVER, accent::HOVER),
+        pressed: accent::SUBTLE,
+    };
+    pub const SECONDARY: Self = Self {
+        rest: Look::new(wash::REST, text::PRIMARY),
+        hover: Look::new(wash::PRESSED, text::PRIMARY),
+        pressed: wash::STRONG,
+    };
+    /// One of several equal answers, such as the sides of a conflict.
+    pub const CHOICE: Self = Self {
+        rest: Look::new(wash::REST, text::SECONDARY),
+        ..Self::SECONDARY
+    };
+    pub const GHOST: Self = Self {
+        rest: Look::new(wash::NONE, text::SECONDARY),
+        hover: Look::new(wash::HOVER, text::PRIMARY),
+        pressed: wash::PRESSED,
+    };
+    /// A ghost that recedes until the pointer reaches it.
+    pub const QUIET: Self = Self {
+        rest: Look::new(wash::NONE, text::MUTED),
+        ..Self::GHOST
+    };
+    pub const DANGER: Self = Self {
+        hover: Look::new(semantic::ERROR_SUBTLE, semantic::ERROR),
+        ..Self::QUIET
+    };
+    /// A list row, whose name is the primary text of the list.
+    pub const ROW: Self = Self {
+        rest: Look::new(wash::NONE, text::PRIMARY),
+        hover: Look::new(wash::HOVER, text::PRIMARY),
+        pressed: wash::PRESSED,
+    };
+    /// A file inside a message.
+    pub const ATTACHMENT: Self = Self {
+        rest: Look::new(surface::ELEVATED, text::PRIMARY).bordered(border::SUBTLE),
+        hover: Look::new(surface::NODE, text::PRIMARY).bordered(border::DEFAULT),
+        pressed: surface::ELEVATED,
+    };
+    /// The frame around a picture.
+    pub const PHOTO: Self = Self {
+        rest: Look::new(surface::ELEVATED, text::PRIMARY).bordered(border::SUBTLE),
+        hover: Look::new(surface::ELEVATED, text::PRIMARY).bordered(border::STRONG),
+        pressed: surface::ELEVATED,
+    };
+    /// Selected rows, filters and navigation items.
+    pub const SELECTED: Self = Self {
+        rest: Look::new(accent::SELECTED, text::PRIMARY),
+        hover: Look::new(accent::SELECTED_HOVER, text::PRIMARY),
+        pressed: accent::SELECTED,
+    };
+}
+
+#[derive(Default)]
+struct Feedback {
+    hovered: bool,
+    /// Pressed since the pointer arrived, so the tooltip has nothing left to explain.
+    used: bool,
+    hover: TransitionState<f32>,
+    select: TransitionState<f32>,
+}
+
+/// The interactive surface behind every button, row and node. It owns the shared feedback:
+/// eased hover and selection, a pressed fill, a keyboard focus ring and Enter or Space
+/// activation. Clicking never takes focus away from an input or the editor.
+#[derive(IntoElement)]
+pub struct Control {
+    id: ElementId,
+    base: Stateful<Div>,
+    paint: Paint,
+    selected: Option<(bool, Paint)>,
+    disabled: bool,
+    hidden: bool,
+    label: Option<Rc<dyn Fn() -> SharedString>>,
+}
+
+pub fn control(id: impl Into<ElementId>, paint: Paint) -> Control {
+    let id = id.into();
+    Control {
+        base: div().id(id.clone()).flex().items_center().border_1(),
+        id,
+        paint,
+        selected: None,
+        disabled: false,
+        hidden: false,
+        label: None,
+    }
+}
+
+impl Control {
+    pub fn selected(mut self, selected: bool, paint: Paint) -> Self {
+        self.selected = Some((selected, paint));
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn tip(self, label: &'static str) -> Self {
+        self.tip_with(move || SharedString::new_static(label))
+    }
+
+    /// Replaces [`Tip`] with a tooltip that stays closed once the control has been pressed.
+    /// GPUI would otherwise open it on top of the dialog or menu that the press brought up.
+    pub fn tip_with(mut self, label: impl Fn() -> SharedString + 'static) -> Self {
+        self.label = Some(Rc::new(label));
+        self
+    }
+
+    /// Stays out of sight until the pointer is over `group` or the keyboard reaches it.
+    pub fn revealed_by(mut self, group: impl Into<SharedString>) -> Self {
+        self.hidden = true;
+        self.base = self.base.opacity(0.).group_hover(group, |s| s.opacity(1.));
+        self
+    }
+}
+
+impl Styled for Control {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.base.style()
+    }
+}
+
+impl InteractiveElement for Control {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        self.base.interactivity()
+    }
+}
+
+impl StatefulInteractiveElement for Control {}
+
+impl ParentElement for Control {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.base.extend(elements)
+    }
+}
+
+impl RenderOnce for Control {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if self.disabled {
+            return self
+                .base
+                .bg(wash::NONE)
+                .border_color(wash::NONE)
+                .text_color(text::DISABLED)
+                .cursor_default()
+                .when_some(self.label, |d, label| d.tip_with(move || label()));
+        }
+        let key = ElementId::NamedChild(self.id.into(), "feedback".into());
+        let state = window.use_keyed_state(key, cx, |_, _| Feedback::default());
+        let (hovered, hover, select) = {
+            let state = state.read(cx);
+            (state.hovered, state.hover.clone(), state.select.clone())
+        };
+        let on = |yes: bool| if yes { 1. } else { 0. };
+        let hover = hover
+            .sample(on(hovered), Transition::new(motion::HOVER), window, cx)
+            .value;
+        let (mut look, mut pressed) = (
+            self.paint.rest.toward(self.paint.hover, hover),
+            self.paint.pressed,
+        );
+        if let Some((selected, paint)) = self.selected {
+            let amount = select
+                .sample(on(selected), Transition::new(motion::SELECT), window, cx)
+                .value;
+            look = look.toward(paint.rest.toward(paint.hover, hover), amount);
+            if selected {
+                pressed = paint.pressed;
+            }
+        }
+        let hidden = self.hidden;
+        self.base
+            .bg(look.fill)
+            .text_color(look.text)
+            .border_color(look.border)
+            .cursor_pointer()
+            .tab_index(0)
+            .active(move |s| s.bg(pressed))
+            .focus_visible(move |s| {
+                let s = s.border_color(border::FOCUS).shadow(focus_ring());
+                if hidden { s.opacity(1.) } else { s }
+            })
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .when_some(self.label, |d, label| {
+                let (pressed, state) = (state.clone(), state.clone());
+                d.on_any_mouse_down(move |_, _, cx| pressed.update(cx, |s, _| s.used = true))
+                    .tooltip(move |window, cx| {
+                        if state.read(cx).used {
+                            cx.new(|_| Empty).into()
+                        } else {
+                            tooltip(label(), window, cx)
+                        }
+                    })
+            })
+            .on_hover(move |&hovered, _, cx| {
+                state.update(cx, |state, cx| {
+                    state.hovered = hovered;
+                    state.used &= !hovered;
+                    cx.notify();
+                })
+            })
+    }
+}
+
+/// Drawn inside the edge, so a scrolling or clipping parent never cuts it off.
+fn focus_ring() -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: border::FOCUS.into(),
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: px(1.),
+        inset: true,
+    }]
+}
+
+/// A compact button. Add an icon with `.child(icon(..).small())` before the label.
+pub fn button(id: impl Into<ElementId>, paint: Paint) -> Control {
+    control(id, paint)
+        .role(Role::Button)
+        .flex_none()
+        .justify_center()
+        .h(px(metric::CONTROL))
+        .px(px(10.))
+        .gap(px(6.))
+        .rounded(radius::BUTTON)
+        .type_style(Type::Button)
+        .whitespace_nowrap()
+}
+
+/// The same button inside a row.
+pub fn small_button(id: impl Into<ElementId>, paint: Paint) -> Control {
+    button(id, paint)
+        .h(px(metric::CONTROL_SMALL))
+        .px(px(7.))
+        .rounded(radius::CONTROL)
+        .type_style(Type::Label)
+}
+
+/// A square button that always explains itself in a tooltip.
+pub fn icon_button(id: impl Into<ElementId>, glyph: Glyph, label: &'static str) -> Control {
+    icon_button_with(id, glyph, label, Paint::GHOST)
+}
+
+pub fn icon_button_with(
+    id: impl Into<ElementId>,
+    glyph: Glyph,
+    label: &'static str,
+    paint: Paint,
+) -> Control {
+    control(id, paint)
+        .role(Role::Button)
+        .flex_none()
+        .justify_center()
+        .size(px(metric::CONTROL))
+        .rounded(radius::BUTTON)
+        .aria_label(label)
+        .tip(label)
+        .child(icon(glyph))
+}
+
+/// The smaller square button used inside rows, nodes and section headers.
+pub fn icon_button_small(
+    id: impl Into<ElementId>,
+    glyph: Glyph,
+    label: &'static str,
+    paint: Paint,
+) -> Control {
+    control(id, paint)
+        .role(Role::Button)
+        .flex_none()
+        .justify_center()
+        .size(px(metric::CONTROL_SMALL))
+        .rounded(radius::CONTROL)
+        .aria_label(label)
+        .tip(label)
+        .child(icon(glyph).small())
+}
+
+/// A 32 px navigation row with a 16 px leading icon.
+pub fn nav_item(id: impl Into<ElementId>, selected: bool) -> Control {
+    control(id, Paint::GHOST)
+        .selected(selected, Paint::SELECTED)
+        .flex_none()
+        .h(px(metric::ROW))
+        .pl(px(7.))
+        .pr(px(5.))
+        .gap_2()
+        .rounded(radius::NAV)
+        .type_style(Type::Nav)
+}
+
+fn tooltip(label: SharedString, window: &mut Window, cx: &mut App) -> AnyView {
+    Tooltip::new(label)
+        .type_style(Type::Meta)
+        .rounded(radius::CONTROL)
+        .build(window, cx)
+}
+
+/// Tooltips for elements that only show something, such as avatars.
+pub trait Tip: StatefulInteractiveElement + Sized {
+    fn tip(self, label: &'static str) -> Self {
+        self.tip_with(move || SharedString::new_static(label))
+    }
+
+    /// For labels worth building only once the tooltip opens.
+    fn tip_with(self, label: impl Fn() -> SharedString + 'static) -> Self {
+        self.tooltip(move |window, cx| tooltip(label(), window, cx))
+    }
+}
+
+impl<T: StatefulInteractiveElement> Tip for T {}
+
+/// A menu row with one of the Duplex icons.
+pub fn menu_item<T: 'static>(
+    glyph: Glyph,
+    label: &'static str,
+    view: &WeakEntity<T>,
+    run: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+) -> PopupMenuItem {
+    let view = view.clone();
+    PopupMenuItem::element(move |_, _| {
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .type_style(Type::Body)
+            .child(icon(glyph).small())
+            .child(label)
+    })
+    .accessibility_label(label)
+    .on_click(move |_, window, cx| {
+        let _ = view.update(cx, |view, cx| run(view, window, cx));
+    })
+}
+
+pub fn menu_frame(menu: PopupMenu) -> PopupMenu {
+    menu.min_w(px(188.))
+}
+
+/// The inline strip used for errors. `on_dismiss` is attached by the caller.
+pub fn error_strip(message: impl Into<SharedString>, dismiss: Control) -> Div {
+    line()
+        .flex_none()
+        .min_h(px(36.))
+        .pl_3()
+        .pr_1()
+        .py_1()
+        .rounded(radius::NAV)
+        .bg(semantic::ERROR_SUBTLE)
+        .type_style(Type::Meta)
+        .text_color(text::PRIMARY)
+        .child(icon(STATUS_CONFLICT).small().color(semantic::ERROR))
+        .child(div().flex_1().min_w_0().child(message.into()))
+        .child(dismiss)
+}
+
+/// Shown over a region while files are dragged across its `group`.
+pub fn drop_overlay(group: &'static str, label: impl Into<SharedString>) -> Div {
+    div()
+        .absolute()
+        .inset_2()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(radius::NODE)
+        .border_1()
+        .border_dashed()
+        .border_color(accent::BASE)
+        .bg(fade(mix(surface::WORKSPACE, accent::BASE, 0.08), 0.94))
+        .type_style(Type::Project)
+        .text_color(accent::BASE)
+        .invisible()
+        .group_drag_over::<ExternalPaths>(group, |s| s.visible())
+        .child(label.into())
+}
+
+/// A labelled field in a panel: the frame around an unstyled input.
+pub fn field() -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .h(px(metric::CONTROL))
+        .flex()
+        .items_center()
+        .px_1()
+        .rounded(radius::BUTTON)
+        .bg(surface::CANVAS)
+        .border_1()
+        .border_color(border::STRONG)
+}
+
+/// The bar at the top of a region: 48 px for the window, 44 px inside it.
+pub fn toolbar(height: f32) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_2()
+        .h(px(height))
+        .px_5()
+        .border_b_1()
+        .border_color(border::SUBTLE)
+}
+
+/// Where you are: a quiet parent, then the current place with its icon.
+pub fn breadcrumb(
+    parent: impl Into<SharedString>,
+    glyph: Option<Icon>,
+    current: impl Into<SharedString>,
+) -> Div {
+    div()
+        .flex()
+        .min_w_0()
+        .items_center()
+        .gap(px(6.))
+        .type_style(Type::Nav)
+        .text_color(text::MUTED)
+        .child(div().min_w_0().truncate().child(parent.into()))
+        .child(icon(ICON_CHEVRON).sized(12.).color(text::DISABLED))
+        .children(glyph.map(Icon::small))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(text::PRIMARY)
+                .child(current.into()),
+        )
+}

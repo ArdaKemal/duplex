@@ -1,0 +1,719 @@
+use super::*;
+use crate::watching::ScanRequest;
+use duplex_chat::{Chat, ProjectFile, Resolution};
+use duplex_core::{PeerId, Project, ProjectId};
+use duplex_files::{
+    ApplyOutcome, Hash, IgnoreRules, ProjectWatcher, SuppressedWrites, WatchEvent,
+    apply_atomic_from_store, hash_file, safe_join,
+};
+use duplex_sync::Progress;
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+};
+
+struct Watched {
+    root: PathBuf,
+    exclusions: Vec<String>,
+    watcher: ProjectWatcher,
+}
+
+/// Workspace name, projects, files per project and contributors per project.
+pub type Snapshot = (
+    String,
+    Vec<Project>,
+    HashMap<ProjectId, Vec<ProjectFile>>,
+    HashMap<ProjectId, Vec<PeerId>>,
+);
+
+/// Totals of a project's current files, counted once per snapshot.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct ProjectStats {
+    pub files: usize,
+    pub bytes: u64,
+    pub conflicts: usize,
+    /// Known files whose contents have not been fetched yet.
+    pub remote: usize,
+}
+
+impl ProjectStats {
+    fn count(files: &[ProjectFile]) -> Self {
+        let mut stats = Self::default();
+        for file in files.iter().filter(|f| !f.deleted) {
+            stats.files += 1;
+            stats.bytes += file.size;
+            if file.conflict.is_some() {
+                stats.conflicts += 1;
+            } else if !file.cached {
+                stats.remote += 1;
+            }
+        }
+        stats
+    }
+}
+
+pub struct Transfer {
+    pub label: String,
+    /// Stays the same when the file gets another name.
+    id: u64,
+    _task: Task<()>,
+}
+
+pub struct ProjectSync {
+    pub workspace_name: String,
+    pub projects: Vec<Project>,
+    pub selected: Option<ProjectId>,
+    pub files: HashMap<ProjectId, Vec<ProjectFile>>,
+    pub contributors: HashMap<ProjectId, Vec<PeerId>>,
+    /// Everyone who has contributed to any project.
+    pub known_peers: Vec<PeerId>,
+    /// Advances with every snapshot, so views can cache what they derive from one.
+    pub revision: u64,
+    stats: HashMap<ProjectId, ProjectStats>,
+    pub transfers: HashMap<(ProjectId, String), Transfer>,
+    last_transfer: u64,
+    /// Conflicts that someone has decided on, until that is done.
+    pub settling: HashSet<(ProjectId, String)>,
+    watchers: HashMap<ProjectId, Watched>,
+    watch_tx: async_channel::Sender<(ProjectId, WatchEvent)>,
+    scan_tx: async_channel::Sender<ScanRequest>,
+}
+
+impl ProjectSync {
+    pub fn new(
+        snapshot: Snapshot,
+        watch_tx: async_channel::Sender<(ProjectId, WatchEvent)>,
+        scan_tx: async_channel::Sender<ScanRequest>,
+    ) -> Self {
+        let mut sync = Self {
+            workspace_name: String::new(),
+            projects: Vec::new(),
+            selected: None,
+            files: HashMap::new(),
+            contributors: HashMap::new(),
+            known_peers: Vec::new(),
+            revision: 0,
+            stats: HashMap::new(),
+            transfers: HashMap::new(),
+            last_transfer: 0,
+            settling: HashSet::new(),
+            watchers: HashMap::new(),
+            watch_tx,
+            scan_tx,
+        };
+        sync.apply(snapshot);
+        sync.selected = sync.projects.first().map(|p| p.id);
+        sync
+    }
+
+    pub fn apply(&mut self, snapshot: Snapshot) {
+        (
+            self.workspace_name,
+            self.projects,
+            self.files,
+            self.contributors,
+        ) = snapshot;
+        self.stats = self
+            .files
+            .iter()
+            .map(|(id, files)| (*id, ProjectStats::count(files)))
+            .collect();
+        let mut seen = HashSet::new();
+        self.known_peers = self
+            .projects
+            .iter()
+            .filter_map(|p| self.contributors.get(&p.id))
+            .flatten()
+            .copied()
+            .filter(|peer| seen.insert(*peer))
+            .collect();
+        self.revision += 1;
+
+        let renamed: Vec<_> = self
+            .transfers
+            .keys()
+            .filter_map(|(project, path)| {
+                let to = self.renamed(*project, path)?;
+                Some((*project, path.clone(), to.to_owned()))
+            })
+            .collect();
+        for (project, from, to) in renamed {
+            if let Some(transfer) = self.transfers.remove(&(project, from)) {
+                self.transfers.insert((project, to), transfer);
+            }
+        }
+    }
+
+    pub fn file(&self, project: ProjectId, path: &str) -> Option<&ProjectFile> {
+        // The database sorts them by path, byte by byte.
+        let files = self.files.get(&project)?;
+        let at = files.binary_search_by(|f| f.path.as_str().cmp(path)).ok()?;
+        Some(&files[at])
+    }
+
+    /// The name that a renamed file goes by now.
+    pub fn renamed(&self, project: ProjectId, path: &str) -> Option<&str> {
+        let mut file = self.file(project, path).filter(|f| f.deleted)?;
+        // Names can go round in circles.
+        for _ in 0..16 {
+            file = self.file(project, file.moved_to.as_deref()?)?;
+            if !file.deleted {
+                return Some(&file.path);
+            }
+        }
+        None
+    }
+
+    /// The file that a transfer is for, unless it was stopped.
+    fn transfer_target(&self, id: u64) -> Option<(ProjectId, String)> {
+        let mut transfers = self.transfers.iter();
+        let (key, _) = transfers.find(|(_, transfer)| transfer.id == id)?;
+        Some(key.clone())
+    }
+
+    /// Has the file or folder looked at as if it had just changed.
+    pub fn look_again(&self, project: ProjectId, path: String) {
+        let _ = self.watch_tx.try_send((project, WatchEvent::Changed(path)));
+    }
+
+    pub fn request_scan(&self, project: ProjectId, asked: bool) {
+        let _ = self.scan_tx.try_send((project, asked));
+    }
+
+    pub fn stats(&self, project: ProjectId) -> ProjectStats {
+        self.stats.get(&project).copied().unwrap_or_default()
+    }
+
+    pub fn project(&self, id: ProjectId) -> Option<&Project> {
+        self.projects.iter().find(|p| p.id == id)
+    }
+
+    pub fn selected_project(&self) -> Option<&Project> {
+        self.selected
+            .and_then(|id| self.project(id))
+            .or_else(|| self.projects.first())
+    }
+
+    pub fn suppressed(&self, project: ProjectId) -> Option<SuppressedWrites> {
+        self.watchers.get(&project).map(|w| w.watcher.suppressed())
+    }
+
+    pub fn sync_watchers(&mut self) -> Option<String> {
+        let active_ids: HashSet<ProjectId> = self.projects.iter().map(|p| p.id).collect();
+        self.watchers.retain(|id, _| active_ids.contains(id));
+
+        let mut error = None;
+        for proj in &self.projects {
+            let Some(root_str) = proj.root_dir.as_deref() else {
+                self.watchers.remove(&proj.id);
+                continue;
+            };
+            let root = PathBuf::from(root_str);
+            if !root.is_dir() {
+                self.watchers.remove(&proj.id);
+                continue;
+            }
+            let rules = match IgnoreRules::new(&proj.exclusions) {
+                Ok(r) => r,
+                Err(e) => {
+                    error = Some(format!("Invalid exclusion pattern in {}: {e}", proj.name));
+                    continue;
+                }
+            };
+            if let Some(existing) = self.watchers.get_mut(&proj.id) {
+                if existing.root == root {
+                    if existing.exclusions != proj.exclusions {
+                        existing.watcher.update_rules(rules);
+                        existing.exclusions = proj.exclusions.clone();
+                    }
+                    continue;
+                }
+            }
+            let tx = self.watch_tx.clone();
+            let scan_tx = self.scan_tx.clone();
+            let pid = proj.id;
+            match ProjectWatcher::start(root.clone(), rules, move |ev| {
+                let _ = match ev {
+                    WatchEvent::Rescan => scan_tx.try_send((pid, false)).is_ok(),
+                    ev => tx.try_send((pid, ev)).is_ok(),
+                };
+            }) {
+                Ok(watcher) => {
+                    // Whatever happened before now went unnoticed.
+                    self.request_scan(pid, false);
+                    self.watchers.insert(
+                        proj.id,
+                        Watched {
+                            root,
+                            exclusions: proj.exclusions.clone(),
+                            watcher,
+                        },
+                    );
+                }
+                Err(e) => {
+                    error = Some(format!("Watch failed for {}: {e}", proj.name));
+                }
+            }
+        }
+        error
+    }
+}
+
+pub fn load_project_snapshot(db: &Chat) -> anyhow::Result<Snapshot> {
+    let workspace_name = db.workspace_name()?;
+    let projects = db.projects()?;
+    let mut files = HashMap::with_capacity(projects.len());
+    let mut contributors = HashMap::with_capacity(projects.len());
+    for proj in &projects {
+        files.insert(proj.id, db.project_files(proj.id)?);
+        contributors.insert(proj.id, db.project_contributors(proj.id)?);
+    }
+    Ok((workspace_name, projects, files, contributors))
+}
+
+impl View {
+    pub fn open_project_folder(&mut self, project: ProjectId, cx: &mut Context<Self>) {
+        let Some(dir) = self.sync.project(project).and_then(|p| p.root_dir.clone()) else {
+            return;
+        };
+        let path = PathBuf::from(&dir);
+        if let Err(e) = std::fs::create_dir_all(&path) {
+            self.error = Some(format!("Could not open folder: {e}"));
+            cx.notify();
+            return;
+        }
+        #[cfg(target_os = "windows")]
+        let res = std::process::Command::new("explorer").arg(&path).spawn();
+        #[cfg(target_os = "macos")]
+        let res = std::process::Command::new("open").arg(&path).spawn();
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let res = std::process::Command::new("xdg-open").arg(&path).spawn();
+        if let Err(e) = res {
+            self.error = Some(format!("Could not open folder: {e}"));
+            cx.notify();
+        }
+    }
+
+    pub fn create_project_file(
+        &mut self,
+        project: ProjectId,
+        raw_name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rel = match duplex_files::normalize_rel_path(Path::new(raw_name.trim())) {
+            Ok(p) => p,
+            Err(_) => {
+                self.error = Some("Enter a valid relative filename (e.g. notes.md or src/app.rs)".into());
+                cx.notify();
+                return;
+            }
+        };
+        if self.sync.file(project, &rel).is_some_and(|f| !f.deleted) {
+            self.board_ui.creating_file = None;
+            self.open_file_in_editor(project, rel, window, cx);
+            return;
+        }
+        let Some(root_dir) = self.sync.project(project).and_then(|p| p.root_dir.clone()) else {
+            return;
+        };
+        let suppressed = self.sync.suppressed(project);
+        let changes = self.changes.clone();
+        let open_rel = rel.clone();
+        self.with_db(
+            window,
+            cx,
+            move |db| -> anyhow::Result<()> {
+                let root = Path::new(&root_dir);
+                std::fs::create_dir_all(root)?;
+                let dest = safe_join(root, &rel)?;
+                if !dest.exists() {
+                    let empty: &[u8] = b"";
+                    let hash = duplex_files::hash_bytes(empty);
+                    if let Some(sup) = suppressed {
+                        sup.suppress_write(&rel, hash);
+                    }
+                    duplex_files::apply_atomic_bytes(root, &rel, empty, hash, None, true)?;
+                }
+                let (h, s, m) = hash_file(&dest)?;
+                db.files.import(&dest)?;
+                db.record_local_file(project, &rel, h, s, m, false)?;
+                changes.wake();
+                Ok(())
+            },
+            move |this, created, window, cx| match created {
+                Ok(()) => {
+                    this.board_ui.creating_file = None;
+                    this.run(Command::Refresh, window, cx);
+                    this.open_file_in_editor(project, open_rel, window, cx);
+                }
+                Err(e) => this.error = Some(format!("Could not create file: {e}")),
+            },
+        );
+    }
+
+    pub fn import_dropped_project_files(
+        &mut self,
+        project: ProjectId,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root_dir) = self.sync.project(project).and_then(|p| p.root_dir.clone()) else {
+            return;
+        };
+        let suppressed = self.sync.suppressed(project);
+        let store = self.files.store.clone();
+        // The copying can take a while, and needs no database.
+        let copy = cx.background_executor().spawn(async move {
+            let mut copied = Vec::new();
+            let result = (|| -> anyhow::Result<()> {
+                let root = Path::new(&root_dir);
+                std::fs::create_dir_all(root)?;
+                for src in paths {
+                    if !src.is_file() {
+                        continue;
+                    }
+                    let Some(fname) = src.file_name().and_then(|s| s.to_str()) else {
+                        continue;
+                    };
+                    let (hash, size) = store.import(&src)?;
+                    if let Some(sup) = &suppressed {
+                        sup.suppress_write(fname, hash);
+                    }
+                    apply_atomic_from_store(root, fname, &store, hash, size, None, true)?;
+                    let (hash, size, modified) = hash_file(&safe_join(root, fname)?)?;
+                    copied.push((fname.to_owned(), hash, size, modified));
+                }
+                Ok(())
+            })();
+            (copied, result)
+        });
+        let changes = self.changes.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let (copied, result) = copy.await;
+            weak.update_in(cx, |this, window, cx| {
+                this.with_db(
+                    window,
+                    cx,
+                    move |db| {
+                        let mut published = false;
+                        for (path, hash, size, modified) in copied {
+                            published |=
+                                db.record_local_file(project, &path, hash, size, modified, false)?;
+                        }
+                        if published {
+                            changes.wake();
+                        }
+                        result
+                    },
+                    |this, result, window, cx| {
+                        if let Err(e) = result {
+                            this.error = Some(format!("Import failed: {e}"));
+                        }
+                        this.run(Command::Refresh, window, cx);
+                    },
+                );
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn save_project_exclusions(
+        &mut self,
+        project: ProjectId,
+        raw: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rules = match IgnoreRules::from_csv(&raw) {
+            Ok(r) => r,
+            Err(e) => {
+                self.error = Some(format!("Invalid exclusion pattern: {e}"));
+                cx.notify();
+                return;
+            }
+        };
+        let patterns = rules.patterns().to_vec();
+        self.with_db(
+            window,
+            cx,
+            move |db| db.set_project_exclusions(project, &patterns),
+            |this, saved, window, cx| {
+                match saved {
+                    Ok(()) => this.board_ui.editing_exclusions = None,
+                    Err(e) => this.error = Some(e.to_string()),
+                }
+                this.run(Command::Refresh, window, cx);
+            },
+        );
+    }
+
+    /// Whether the content can be had right now.
+    pub fn is_available(&self, file: &ProjectFile) -> bool {
+        file.stored || self.changes.online(file.author)
+    }
+
+    /// Puts a file into the project folder, or stops doing so.
+    pub fn fetch_project_file(
+        &mut self,
+        project: ProjectId,
+        file: ProjectFile,
+        open_after: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (project, file.path.clone());
+        if self.sync.transfers.remove(&key).is_some() {
+            cx.notify();
+            return;
+        }
+        let store = self.files.store.clone();
+        let changes = self.changes.clone();
+        let (hash, size, author) = (file.hash, file.size, file.author);
+        let label = if file.stored {
+            "Applying…"
+        } else {
+            "0%"
+        };
+        self.sync.last_transfer += 1;
+        let id = self.sync.last_transfer;
+
+        let task = cx.spawn_in(window, async move |weak, cx| {
+            let (tx, rx) = async_channel::bounded(1);
+            let download = cx.background_executor().spawn(async move {
+                changes
+                    .fetch_with_progress(&store, author, hash, size, |p| {
+                        let label = match p {
+                            Progress::Waiting => "Waiting…".into(),
+                            Progress::Started(n) | Progress::Bytes(n) => {
+                                format!("{}%", n.saturating_mul(100) / size.max(1))
+                            }
+                        };
+                        let _ = tx.try_send(label);
+                    })
+                    .await
+            });
+            let prog_weak = weak.clone();
+            let prog_task = cx.spawn(async move |cx| {
+                while let Ok(label) = rx.recv().await {
+                    let _ = prog_weak.update(cx, |v, cx| {
+                        let mut transfers = v.sync.transfers.values_mut();
+                        if let Some(transfer) = transfers.find(|transfer| transfer.id == id) {
+                            transfer.label = label;
+                            cx.notify();
+                        }
+                    });
+                }
+            });
+            let downloaded = download.await;
+            drop(prog_task);
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.place_download(id, downloaded.map(|()| hash), open_after, window, cx);
+            });
+        });
+
+        let transfer = Transfer {
+            label: label.to_owned(),
+            id,
+            _task: task,
+        };
+        self.sync.transfers.insert(key, transfer);
+        cx.notify();
+    }
+
+    /// The file may have been renamed, changed or deleted while it was on its way.
+    fn place_download(
+        &mut self,
+        id: u64,
+        downloaded: anyhow::Result<Hash>,
+        open_after: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((project, path)) = self.sync.transfer_target(id) else {
+            return;
+        };
+        let file = self.sync.file(project, &path).filter(|f| !f.deleted).cloned();
+        let (file, hash) = match (file, downloaded) {
+            (Some(file), Ok(hash)) => (file, hash),
+            (file, downloaded) => {
+                self.sync.transfers.remove(&(project, path.clone()));
+                if let (Some(_), Err(e)) = (file, downloaded) {
+                    self.error = Some(format!("Sync failed for {path}: {e}"));
+                }
+                cx.notify();
+                return;
+            }
+        };
+        if file.hash != hash {
+            self.sync.transfers.remove(&(project, path));
+            self.fetch_project_file(project, file, open_after, window, cx);
+            return;
+        }
+        let root = self.sync.project(project).and_then(|p| p.root_dir.clone());
+        let suppressed = self.sync.suppressed(project);
+        let store = self.files.store.clone();
+        let target = file.clone();
+        let place = cx.background_executor().spawn(async move {
+            let Some(root) = root else {
+                return Ok(ApplyOutcome::Applied);
+            };
+            if let Some(sup) = suppressed {
+                sup.suppress_write(&target.path, target.hash);
+            }
+            apply_atomic_from_store(
+                Path::new(&root),
+                &target.path,
+                &store,
+                target.hash,
+                target.size,
+                target.base_hash,
+                false,
+            )
+        });
+        let task = cx.spawn_in(window, async move |weak, cx| {
+            let placed = place.await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.finish_download(id, project, file, placed, open_after, window, cx);
+            });
+        });
+        if let Some(transfer) = self.sync.transfers.get_mut(&(project, path)) {
+            transfer.label = "Applying…".into();
+            // The task that got here ends with this, so it is safe to replace.
+            transfer._task = task;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_download(
+        &mut self,
+        id: u64,
+        project: ProjectId,
+        file: ProjectFile,
+        placed: anyhow::Result<ApplyOutcome>,
+        open_after: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let done = move |this: &mut Self| {
+            if let Some(key) = this.sync.transfer_target(id) {
+                this.sync.transfers.remove(&key);
+            }
+        };
+        match placed {
+            Ok(ApplyOutcome::Applied | ApplyOutcome::AlreadyCurrent) => {
+                let (path, hash) = (file.path.clone(), file.hash);
+                self.with_db(
+                    window,
+                    cx,
+                    move |db| db.mark_file_synced(project, &path, hash),
+                    move |this, marked, window, cx| {
+                        done(this);
+                        if let Err(e) = marked {
+                            this.error = Some(e.to_string());
+                        }
+                        this.run(Command::Refresh, window, cx);
+                        if open_after {
+                            this.open_file_in_editor(project, file.path, window, cx);
+                        }
+                    },
+                );
+            }
+            Ok(ApplyOutcome::Conflict { .. }) => {
+                done(self);
+                self.error = Some(format!(
+                    "Conflict on {}: local file changed. Resolve without overwriting.",
+                    file.path
+                ));
+                // The change has not been noticed yet. That makes it a version to choose from.
+                self.sync.look_again(project, file.path);
+            }
+            Err(e) => {
+                done(self);
+                self.error = Some(format!("Sync failed for {}: {e}", file.path));
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn resolve_conflict(
+        &mut self,
+        project: ProjectId,
+        path: String,
+        choice: Resolution,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let file = self.sync.file(project, &path);
+        let Some(conflict) = file.and_then(|file| file.conflict.clone()) else {
+            return;
+        };
+        if choice == Resolution::Local {
+            return self.settle(project, path, choice, window, cx);
+        }
+        let (hash, size) = (conflict.remote_hash, conflict.remote_size);
+        let store = self.files.store.clone();
+        // Waiting for someone who is away could take days.
+        if !store.contains(hash, size) && !self.changes.online(conflict.remote_author) {
+            self.error = Some(format!("The other version of {path} is offline"));
+            cx.notify();
+            return;
+        }
+        if !self.sync.settling.insert((project, path.clone())) {
+            return;
+        }
+        cx.notify();
+        let changes = self.changes.clone();
+        let fetch = cx.background_executor().spawn(async move {
+            changes
+                .fetch(&store, conflict.remote_author, hash, size)
+                .await
+        });
+        cx.spawn_in(window, async move |weak, cx| {
+            let fetched = fetch.await;
+            weak.update_in(cx, |this, window, cx| match fetched {
+                Ok(()) => this.settle(project, path, choice, window, cx),
+                Err(e) => {
+                    this.sync.settling.remove(&(project, path));
+                    this.error = Some(format!("Conflict resolution failed: {e}"));
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn settle(
+        &mut self,
+        project: ProjectId,
+        path: String,
+        choice: Resolution,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (project, path.clone());
+        self.sync.settling.insert(key.clone());
+        let changes = self.changes.clone();
+        self.with_db(
+            window,
+            cx,
+            move |db| {
+                let settled = db.resolve_conflict(project, &path, choice)?;
+                if settled {
+                    changes.wake();
+                }
+                anyhow::Ok(())
+            },
+            move |this, settled, window, cx| {
+                this.sync.settling.remove(&key);
+                if let Err(e) = settled {
+                    this.error = Some(format!("Conflict resolution failed: {e}"));
+                }
+                this.run(Command::Refresh, window, cx);
+            },
+        );
+    }
+}

@@ -1,4 +1,5 @@
-use super::{Chat, Error, Result, required};
+use super::ledger::Ledger;
+use super::{Chat, Error, ProjectFileRecord, Result, required};
 use duplex_core::PeerId;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -11,6 +12,12 @@ pub struct Change {
     channel: String,
     default: bool,
     message: Option<Record>,
+    #[serde(default)]
+    workspace_name: Option<String>,
+    #[serde(default)]
+    project_badge: Option<String>,
+    #[serde(default)]
+    file: Option<ProjectFileRecord>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -39,9 +46,11 @@ impl Chat {
     }
 
     pub fn next_change(&self, after: i64) -> Result<Option<Change>> {
-        let mut stmt=self.db.prepare_cached("SELECT x.revision,p.name,c.name,c.is_default,m.id,m.body,m.reply,m.created,m.edited,m.deleted
+        let mut stmt=self.db.prepare_cached("SELECT x.revision,p.name,c.name,c.is_default,m.id,m.body,m.reply,m.created,m.edited,m.deleted,mc.kind,mc.payload
         FROM changes x JOIN channels c ON x.channel=c.id LEFT JOIN projects p ON p.id=c.project
-        LEFT JOIN messages m ON m.id=x.message WHERE x.revision>? ORDER BY x.revision LIMIT 1")?;
+        LEFT JOIN messages m ON m.id=x.message
+        LEFT JOIN meta_changes mc ON mc.revision=x.revision
+        WHERE x.revision>? ORDER BY x.revision LIMIT 1")?;
         Ok(stmt
             .query_row([after], |r| {
                 let message = if let Some(id) = r.get::<_, Option<Uuid>>(4)? {
@@ -64,12 +73,33 @@ impl Chat {
                 } else {
                     None
                 };
+                let kind: Option<String> = r.get(10)?;
+                let payload: Option<String> = r.get(11)?;
+                let mut workspace_name = None;
+                let mut project_badge = None;
+                let mut file = None;
+                if let (Some(kind), Some(payload)) = (kind.as_deref(), payload.as_deref()) {
+                    match kind {
+                        "workspace" => workspace_name = serde_json::from_str(payload).ok(),
+                        "badge" => project_badge = serde_json::from_str(payload).ok(),
+                        "file" => {
+                            file = serde_json::from_str(payload).ok();
+                            if let Some(file) = file.as_mut() {
+                                ProjectFileRecord::rename_peer(file, self.peer, self.public);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 Ok(Change {
                     revision: r.get(0)?,
                     project: r.get(1)?,
                     channel: r.get(2)?,
                     default: r.get(3)?,
                     message,
+                    workspace_name,
+                    project_badge,
+                    file,
                 })
             })
             .optional()?)
@@ -165,11 +195,39 @@ impl Chat {
             }
             changed = true;
         }
+        if let Some(ws_name) = change.workspace_name {
+            let ws_name = required(ws_name.trim())?;
+            tx.execute(
+                "INSERT INTO workspace_meta(singleton,name) VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET name=excluded.name",
+                [ws_name],
+            )?;
+            changed = true;
+        }
+        if let (Some(project_id), Some(badge)) = (project, change.project_badge) {
+            tx.execute(
+                "INSERT INTO project_meta(project,badge) VALUES(?,?) ON CONFLICT(project) DO UPDATE SET badge=excluded.badge",
+                params![project_id, badge.trim()],
+            )?;
+            changed = true;
+        }
+        if let (Some(project), Some(mut record)) = (project, change.file) {
+            record.rename_peer(self.public, self.peer);
+            let ledger = Ledger {
+                tx: &tx,
+                project,
+                me: self.peer,
+            };
+            ledger.receive(peer, &record)?;
+            changed = true;
+        }
         tx.execute(
             "INSERT OR REPLACE INTO received VALUES(?,?)",
             params![peer.0, change.revision],
         )?;
         tx.commit()?;
+        if let (Some(project_id), Some(project_name)) = (project, change.project.as_deref()) {
+            let _ = self.provision_project_folder(duplex_core::ProjectId(project_id), project_name);
+        }
         Ok(changed)
     }
 }

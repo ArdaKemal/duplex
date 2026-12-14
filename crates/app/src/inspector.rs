@@ -1,5 +1,5 @@
 use super::*;
-use crate::design::*;
+use crate::{board::categorize_file, design::*};
 use duplex_files::Hash;
 use std::path::Path;
 
@@ -272,14 +272,14 @@ fn render_json_node(value: &serde_json::Value, depth: usize) -> AnyElement {
         serde_json::Value::Object(map) => {
             if map.is_empty() {
                 return div()
-                    .text_xs()
-                    .text_color(rgb(MUTED))
+                    .type_style(Type::Meta)
+                    .text_color(text::MUTED)
                     .child("{}")
                     .into_any_element();
             }
             let mut list = div().flex().flex_col().gap_1();
             if depth > 0 {
-                list = list.pl_3().border_l_1().border_color(rgb(LINE));
+                list = list.pl_3().border_l_1().border_color(border::SUBTLE);
             }
             for (k, v) in map.iter().take(MAX_JSON_ITEMS) {
                 let is_container = v.is_object() || v.is_array();
@@ -291,9 +291,9 @@ fn render_json_node(value: &serde_json::Value, depth: usize) -> AnyElement {
                             .gap_1()
                             .child(
                                 div()
-                                    .text_xs()
+                                    .type_style(Type::Meta)
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(ACCENT))
+                                    .text_color(accent::BASE)
                                     .child(k.clone()),
                             )
                             .child(render_json_node(v, depth + 1)),
@@ -303,13 +303,17 @@ fn render_json_node(value: &serde_json::Value, depth: usize) -> AnyElement {
                         div()
                             .flex()
                             .gap_2()
-                            .text_xs()
-                            .child(div().text_color(rgb(ACCENT)).child(format!("{k}:")))
+                            .type_style(Type::Meta)
+                            .child(div().text_color(accent::BASE).child(format!("{k}:")))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_color(rgb(if v.is_null() { MUTED } else { TEXT }))
+                                    .text_color(if v.is_null() {
+                                        text::MUTED
+                                    } else {
+                                        text::PRIMARY
+                                    })
                                     .child(format_scalar(v)),
                             ),
                     );
@@ -320,30 +324,34 @@ fn render_json_node(value: &serde_json::Value, depth: usize) -> AnyElement {
         serde_json::Value::Array(items) => {
             if items.is_empty() {
                 return div()
-                    .text_xs()
-                    .text_color(rgb(MUTED))
+                    .type_style(Type::Meta)
+                    .text_color(text::MUTED)
                     .child("[]")
                     .into_any_element();
             }
             let mut list = div().flex().flex_col().gap_1();
             if depth > 0 {
-                list = list.pl_3().border_l_1().border_color(rgb(LINE));
+                list = list.pl_3().border_l_1().border_color(border::SUBTLE);
             }
             for (i, item) in items.iter().take(MAX_JSON_ITEMS).enumerate() {
                 list = list.child(
                     div()
                         .flex()
                         .gap_2()
-                        .text_xs()
-                        .child(div().text_color(rgb(MUTED)).child(format!("[{i}]")))
+                        .type_style(Type::Meta)
+                        .child(div().text_color(text::MUTED).child(format!("[{i}]")))
                         .child(div().flex_1().min_w_0().child(render_json_node(item, depth + 1))),
                 );
             }
             list.into_any_element()
         }
         other => div()
-            .text_xs()
-            .text_color(rgb(if other.is_null() { MUTED } else { TEXT }))
+            .type_style(Type::Meta)
+            .text_color(if other.is_null() {
+                text::MUTED
+            } else {
+                text::PRIMARY
+            })
             .child(format_scalar(other))
             .into_any_element(),
     }
@@ -410,56 +418,52 @@ impl View {
             }
             _ => inspector.format.to_string(),
         };
-        let header = line()
-            .flex_none()
-            .h(px(HEADER))
-            .px_4()
-            .border_b_1()
-            .border_color(rgb(LINE))
+        let header = toolbar(metric::TOOLBAR)
+            .pl_4()
+            .pr_2()
+            .child(icon(categorize_file(&inspector.name).icon()).color(text::SECONDARY))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .type_style(Type::Nav)
+                    .text_color(text::PRIMARY)
+                    .child(inspector.name.clone()),
+            )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(bold().truncate().text_size(px(13.)).child(inspector.name.clone()))
-                    .child(div().text_xs().text_color(rgb(MUTED)).child(subtitle)),
+                    .truncate()
+                    .type_style(Type::Meta)
+                    .text_color(text::MUTED)
+                    .child(subtitle),
             )
             .child(
-                div()
-                    .id("inspector-close")
-                    .size_7()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_md()
-                    .text_color(rgb(MUTED))
-                    .cursor_pointer()
-                    .hover(|s| s.text_color(rgb(TEXT)).bg(rgb(FIELD)))
-                    .child(icon("\u{e711}"))
-                    .on_click(cx.listener(|v, _, _, cx| {
+                icon_button("inspector-close", ICON_CLOSE, "Close").on_click(cx.listener(
+                    |v, _, _, cx| {
                         v.inspector = None;
                         cx.notify();
-                    })),
+                    },
+                )),
             );
 
         let content: AnyElement = match &inspector.state {
             State::Loading { .. } => div()
-                .text_xs()
-                .text_color(rgb(MUTED))
+                .type_style(Type::Meta)
+                .text_color(text::MUTED)
                 .child("Loading…")
                 .into_any_element(),
             State::Error(err) => div()
-                .text_xs()
-                .text_color(rgb(DANGER))
+                .type_style(Type::Meta)
+                .text_color(semantic::ERROR)
                 .child(err.clone())
                 .into_any_element(),
             State::Ready(Data::Table(t)) => {
                 if t.cols == 0 {
                     div()
-                        .text_xs()
-                        .text_color(rgb(MUTED))
+                        .type_style(Type::Meta)
+                        .text_color(text::MUTED)
                         .child("Empty table")
                         .into_any_element()
                 } else {
@@ -468,22 +472,22 @@ impl View {
                         .flex()
                         .flex_col()
                         .border_1()
-                        .border_color(rgb(LINE))
-                        .rounded_md()
+                        .border_color(border::SUBTLE)
+                        .rounded(radius::NAV)
                         .overflow_hidden();
                     table = table.child(
                         div()
                             .flex()
-                            .bg(rgb(FIELD))
+                            .bg(surface::ELEVATED)
                             .children((0..t.cols).map(|col| {
                                 div()
                                     .flex_1()
                                     .min_w(px(88.))
                                     .px_2()
                                     .py_1()
-                                    .text_xs()
+                                    .type_style(Type::Meta)
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(TEXT))
+                                    .text_color(text::PRIMARY)
                                     .truncate()
                                     .child(t.header(col).to_owned())
                             })),
@@ -493,15 +497,15 @@ impl View {
                             div()
                                 .flex()
                                 .border_t_1()
-                                .border_color(rgb(LINE))
+                                .border_color(border::SUBTLE)
                                 .children((0..t.cols).map(|col| {
                                     div()
                                         .flex_1()
                                         .min_w(px(88.))
                                         .px_2()
                                         .py_1()
-                                        .text_xs()
-                                        .text_color(rgb(TEXT))
+                                        .type_style(Type::Meta)
+                                        .text_color(text::PRIMARY)
                                         .truncate()
                                         .child(t.cell(row, col).to_owned())
                                 })),
@@ -511,8 +515,8 @@ impl View {
                     if row_count > MAX_TABLE_ROWS {
                         wrapper = wrapper.child(
                             div()
-                                .text_xs()
-                                .text_color(rgb(MUTED))
+                                .type_style(Type::Meta)
+                                .text_color(text::MUTED)
                                 .child(format!("Showing first {MAX_TABLE_ROWS} of {row_count} rows")),
                         );
                     }
@@ -525,12 +529,13 @@ impl View {
         Some(
             div()
                 .w(px(460.))
+                .max_w(relative(0.6))
                 .flex_none()
                 .flex()
                 .flex_col()
-                .bg(rgb(CANVAS))
+                .bg(surface::WORKSPACE)
                 .border_l_1()
-                .border_color(rgb(LINE))
+                .border_color(border::SUBTLE)
                 .child(header)
                 .child(
                     div()

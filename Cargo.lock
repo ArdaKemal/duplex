@@ -1274,11 +1274,13 @@ dependencies = [
 name = "duplex-chat"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "blake3",
  "duplex-core",
  "duplex-files",
  "rusqlite",
  "serde",
+ "serde_json",
  "thiserror",
  "uuid",
 ]
@@ -1296,6 +1298,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
+ "globset",
+ "notify",
  "tempfile",
 ]
 
@@ -1314,6 +1318,7 @@ dependencies = [
  "quinn",
  "rcgen",
  "rustls",
+ "serde",
  "serde_json",
 ]
 

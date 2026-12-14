@@ -6,4 +6,6 @@ edition.workspace = true
 [dependencies]
 anyhow = "1"
 blake3 = "1"
+globset = "0.4"
+notify = "9"
 tempfile = "3"
