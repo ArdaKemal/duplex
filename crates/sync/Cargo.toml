@@ -6,14 +6,18 @@ edition.workspace = true
 [dependencies]
 duplex-core.workspace = true
 duplex-chat.workspace = true
+duplex-files.workspace = true
+duplex-governance.workspace = true
+duplex-relay.workspace = true
 quinn = { version = "0.11", default-features = false, features = ["rustls-aws-lc-rs", "async-io"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 anyhow = "1"
+async-channel = "2"
+async-net = "2"
 futures-lite = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 blake3 = "1"
 event-listener = "5"
 async-io = "2"
-duplex-files.workspace = true

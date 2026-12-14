@@ -81,6 +81,22 @@ impl View {
                             .child(nav_icon(ICON_BOARD, active))
                             .child("Board")
                     })
+                    .child({
+                        let active = self.screen == Screen::Users;
+                        let pending = self.changes.pending_requests().len();
+                        nav_item("nav-users", active)
+                            .on_click(cx.listener(|v, _, w, cx| v.run(Command::ShowUsers, w, cx)))
+                            .child(nav_icon(ICON_MEMBERS, active))
+                            .child(div().flex_1().child("Users"))
+                            .when(pending > 0, |row| {
+                                row.child(
+                                    div()
+                                        .type_style(Type::Status)
+                                        .text_color(accent::BASE)
+                                        .child(pending.to_string()),
+                                )
+                            })
+                    })
                     .children(
                         workspace
                             .iter()
@@ -98,7 +114,7 @@ impl View {
                         }
                     })),
             )
-            .child(self.presence_footer())
+            .child(self.presence_footer(cx))
     }
 
     fn channel_row(&self, channel: &Channel, nested: bool, cx: &Context<Self>) -> Control {
@@ -171,7 +187,7 @@ impl View {
             )
     }
 
-    fn presence_footer(&self) -> Div {
+    fn presence_footer(&self, cx: &Context<Self>) -> Stateful<Div> {
         let online = self.changes.online_peers().len();
         let (color, label) = match online {
             0 => (text::DISABLED, "No peers online".to_owned()),
@@ -181,7 +197,18 @@ impl View {
             peer: self.peer,
             active: true,
         };
+        let own_name = self
+            .changes
+            .local_public_key()
+            .and_then(|pk| {
+                self.changes
+                    .workspace_state()?
+                    .member(&pk)
+                    .map(|m| m.display_name.clone())
+            })
+            .unwrap_or_else(|| "You".to_owned());
         div()
+            .id("presence-footer")
             .flex()
             .flex_none()
             .items_center()
@@ -190,13 +217,17 @@ impl View {
             .px(px(14.))
             .border_t_1()
             .border_color(border::SUBTLE)
+            .cursor_pointer()
+            .on_click(cx.listener(|v, _, w, cx| v.run(Command::ShowUsers, w, cx)))
             .child(avatar(local, self.peer, metric::AVATAR))
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
+                    .truncate()
                     .type_style(Type::Nav)
                     .text_color(text::SECONDARY)
-                    .child("You"),
+                    .child(own_name),
             )
             .child(
                 div()

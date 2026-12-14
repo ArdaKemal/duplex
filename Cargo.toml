@@ -10,3 +10,5 @@ edition = "2024"
 duplex-core = { path = "crates/core" }
 duplex-chat = { path = "crates/chat" }
 duplex-files = { path = "crates/files" }
+duplex-governance = { path = "crates/governance" }
+duplex-relay = { path = "crates/relay" }

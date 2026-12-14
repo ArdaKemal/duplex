@@ -390,6 +390,7 @@ impl View {
                     .sync
                     .selected_project()
                     .map(|p| p.name.clone()),
+                Screen::Users => None,
                 Screen::Chat => self
                     .current()
                     .project

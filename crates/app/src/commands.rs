@@ -24,6 +24,7 @@ impl Mode {
 #[derive(Clone, Copy)]
 pub enum Command {
     ShowBoard,
+    ShowUsers,
     Select(ChannelId),
     Submit,
     Open(Kind),
@@ -59,6 +60,11 @@ impl View {
             Command::ShowBoard => {
                 self.stop_typing(cx);
                 self.screen = Screen::Board;
+                self.broadcast_activity(cx);
+            }
+            Command::ShowUsers => {
+                self.stop_typing(cx);
+                self.screen = Screen::Users;
                 self.broadcast_activity(cx);
             }
             Command::Open(kind) => self.open_creation(kind, window, cx),

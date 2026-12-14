@@ -34,6 +34,7 @@ impl View {
                     .sync
                     .selected_project()
                     .is_some_and(|p| p.id == project.id),
+                Screen::Users => false,
                 Screen::Chat => self.current().project == Some(project.id),
             };
         if local_here {
@@ -65,7 +66,19 @@ impl View {
                 online.push(peer);
             }
         }
-        members(online, &self.sync.known_peers)
+        let mut known = self.sync.known_peers.clone();
+        if let Some(ws) = self.changes.workspace_state() {
+            let local_pk = self.changes.local_public_key();
+            for m in ws.active_members() {
+                if local_pk != Some(m.public_key) {
+                    let pid = m.public_key.peer_id();
+                    if !known.contains(&pid) {
+                        known.push(pid);
+                    }
+                }
+            }
+        }
+        members(online, &known)
     }
 
     pub fn begin_edit_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {

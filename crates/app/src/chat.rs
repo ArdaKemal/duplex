@@ -160,7 +160,7 @@ impl View {
                     .type_style(Type::Nav)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(text::PRIMARY)
-                    .child(peer_name(author, self.peer)),
+                    .child(self.member_display_name(author)),
             )
             .child(
                 div()

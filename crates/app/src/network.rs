@@ -49,6 +49,7 @@ pub fn start(
     let mut trusted = std::collections::HashSet::new();
     let mut targets = Vec::new();
     let mut bind: SocketAddr = "0.0.0.0:47838".parse()?;
+    let mut relay: Option<String> = None;
     for line in config.lines() {
         let mut fields = line
             .split('#')
@@ -58,6 +59,8 @@ pub fn start(
         let Some(first) = fields.next() else { continue };
         if first == "listen" {
             bind = fields.next().context("Missing listen address")?.parse()?;
+        } else if first == "relay" {
+            relay = Some(fields.next().context("Missing relay address")?.to_owned());
         } else {
             let pin = duplex_sync::Pin::from_hex(first)?;
             ensure!(trusted.insert(pin), "Duplicate peer");
@@ -68,10 +71,12 @@ pub fn start(
         }
         ensure!(fields.next().is_none(), "Unexpected field in peers.txt");
     }
-    let node = Node::bind(
+    let node = Node::bind_with_options(
         bind,
         identity,
         trusted.into_iter().collect(),
+        relay,
+        None,
         dir.join(super::DATABASE),
         Arc::new(GpuiRuntime(executor.clone())),
         move |update| {

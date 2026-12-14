@@ -1,9 +1,17 @@
+mod governance;
 mod live;
+mod relay_socket;
 mod socket;
 mod tls;
 mod transfer;
 mod typing;
+
 pub use async_io::Timer;
+pub use duplex_chat::PendingJoinRequest;
+pub use duplex_governance::{
+    InviteCode, InviteRecord, MemberInfo, Permissions, PublicKey, Role, WorkspaceState,
+};
+pub use governance::JoinStatus;
 pub use live::{EditPayload, IncomingEdit, LiveEdit, PeerActivity, apply_edit, compute_edit};
 pub use quinn::{AsyncTimer, AsyncUdpSocket, Runtime};
 pub use socket::wrap_socket;
@@ -16,6 +24,7 @@ use duplex_core::{PeerId, Uuid};
 use event_listener::Event;
 use futures_lite::future;
 use quinn::{Connection, Endpoint, RecvStream, SendStream};
+use relay_socket::{RelayRouter, wrap_mux_socket};
 use rustls::pki_types::CertificateDer;
 use std::{
     net::{SocketAddr, UdpSocket},
@@ -33,13 +42,18 @@ pub struct Changes(
     Arc<Event>,
     typing::TypingMap,
     live::SharedLive,
+    governance::GovHandle,
 );
-#[derive(Clone, Copy, PartialEq, Eq)]
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Update {
     Presence,
     Chat,
     LiveEdit,
+    Governance,
+    Relay,
 }
+
 impl Changes {
     pub fn wake(&self) {
         self.0.notify(usize::MAX);
@@ -51,9 +65,10 @@ pub struct Node {
     identity: Identity,
     path: PathBuf,
     changes: Changes,
-    received: Box<dyn Fn(Update) + Send + Sync>,
+    received: Arc<dyn Fn(Update) + Send + Sync>,
     runtime: Arc<dyn Runtime>,
-    trusted: Vec<Pin>,
+    router: Arc<RelayRouter>,
+    gov: Arc<governance::GovernanceHub>,
 }
 
 fn peer_id(pin: &Pin) -> PeerId {
@@ -71,30 +86,87 @@ impl Node {
         runtime: Arc<dyn Runtime>,
         received: impl Fn(Update) + Send + Sync + 'static,
     ) -> Result<Arc<Self>> {
-        let server = identity.server(trusted.clone())?;
-        let endpoint = Endpoint::new(
+        Self::bind_with_options(addr, identity, trusted, None, None, path, runtime, received)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn bind_with_options(
+        addr: SocketAddr,
+        identity: Identity,
+        trusted: Vec<Pin>,
+        relay_override: Option<String>,
+        default_owner_name: Option<String>,
+        path: PathBuf,
+        runtime: Arc<dyn Runtime>,
+        received: impl Fn(Update) + Send + Sync + 'static,
+    ) -> Result<Arc<Self>> {
+        ensure!(
+            !trusted.contains(&identity.fingerprint()),
+            "Cannot pair with this device"
+        );
+        let mut db = Chat::open(&path)?;
+        let owner_name = default_owner_name
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| std::env::var("USERNAME").ok().filter(|s| !s.trim().is_empty()))
+            .or_else(|| std::env::var("USER").ok().filter(|s| !s.trim().is_empty()))
+            .unwrap_or_else(|| "Owner".to_owned());
+        let ledger = db.ensure_governance(identity.signer(), &owner_name)?;
+        let pending = db.pending_join_requests()?;
+        let relay_url = match relay_override {
+            Some(url) if !url.trim().is_empty() => {
+                let trimmed = url.trim().to_owned();
+                db.set_relay_url(&trimmed)?;
+                trimmed
+            }
+            _ => db.relay_url()?,
+        };
+        let ws_id = ledger.state().workspace_id;
+        let can_accept = ledger.state().can_accept(&identity.public_key());
+
+        let socket = UdpSocket::bind(addr)?;
+        let ipv6 = socket.local_addr()?.is_ipv6();
+        let router = RelayRouter::new(relay_url, Some(ws_id), can_accept, ipv6);
+        let mux = wrap_mux_socket(socket, router.clone())?;
+        let server = identity.server_dynamic()?;
+        let endpoint = Endpoint::new_with_abstract_socket(
             Default::default(),
             Some(server),
-            UdpSocket::bind(addr)?,
+            mux,
             runtime.clone(),
         )?;
-        Ok(Arc::new(Self {
+
+        let received: Arc<dyn Fn(Update) + Send + Sync> = Arc::new(received);
+        let gov = governance::GovernanceHub::new(ledger, trusted, pending);
+        let changes = Changes::default();
+        let node = Arc::new(Self {
             endpoint,
             identity,
             path,
-            changes: Changes::default(),
-            received: Box::new(received),
-            runtime,
-            trusted,
-        }))
+            changes: changes.clone(),
+            received: received.clone(),
+            runtime: runtime.clone(),
+            router: router.clone(),
+            gov,
+        });
+        changes.5.attach(&node);
+
+        // Start relay client loop on the shared runtime.
+        let signer = node.identity.signer().clone();
+        let notify_relay = Arc::new(move || (received)(Update::Relay));
+        runtime.spawn(Box::pin(router.run_client(signer, notify_relay)));
+        node.ensure_member_dialers();
+
+        Ok(node)
     }
 
     pub fn address(&self) -> Result<SocketAddr> {
         Ok(self.endpoint.local_addr()?)
     }
+
     pub fn changes(&self) -> Changes {
         self.changes.clone()
     }
+
     pub fn close(&self) {
         self.endpoint.close(0u8.into(), b"shutdown");
     }
@@ -103,17 +175,45 @@ impl Node {
         while let Some(incoming) = self.endpoint.accept().await {
             let node = self.clone();
             self.runtime.spawn(Box::pin(async move {
-                if let Ok(connection) = incoming.await
-                    && let Err(e) = node.session(connection, false).await
-                {
+                let Ok(connection) = incoming.await else {
+                    return;
+                };
+                let alpn = connection
+                    .handshake_data()
+                    .and_then(|d| d.downcast::<quinn::crypto::rustls::HandshakeData>().ok())
+                    .and_then(|h| h.protocol);
+                let Some(key_der) = connection
+                    .peer_identity()
+                    .and_then(|x| x.downcast::<Vec<CertificateDer<'static>>>().ok())
+                    .and_then(|mut v| (!v.is_empty()).then(|| v.remove(0)))
+                else {
+                    connection.close(401u32.into(), b"missing key");
+                    return;
+                };
+                let Ok(pubkey) = PublicKey::from_spki(&key_der) else {
+                    connection.close(401u32.into(), b"invalid key");
+                    return;
+                };
+                if alpn.as_deref() == Some(tls::JOIN_ALPN) {
+                    if let Err(e) = node.handle_join_connection(connection, pubkey).await {
+                        eprintln!("Join stream ended: {e:#}");
+                    }
+                    return;
+                }
+                let pin = pubkey.pin();
+                if !node.gov.is_trusted(&pin) {
+                    connection.close(403u32.into(), b"untrusted");
+                    return;
+                }
+                if let Err(e) = node.session(connection, false).await {
                     eprintln!("Inbound sync ended: {e:#}");
                 }
             }));
         }
     }
 
-    pub async fn connect(&self, addr: SocketAddr, pin: Pin) -> Result<()> {
-        ensure!(self.trusted.contains(&pin), "Unknown peer");
+    pub async fn connect(self: &Arc<Self>, addr: SocketAddr, pin: Pin) -> Result<()> {
+        ensure!(self.gov.is_trusted(&pin), "Unknown peer");
         let connection = self
             .endpoint
             .connect_with(self.identity.client(pin)?, addr, "duplex.local")?
@@ -121,14 +221,14 @@ impl Node {
         self.session(connection, true).await
     }
 
-    async fn session(&self, connection: Connection, initiator: bool) -> Result<()> {
+    async fn session(self: &Arc<Self>, connection: Connection, initiator: bool) -> Result<()> {
         let identity = connection
             .peer_identity()
             .and_then(|x| x.downcast::<Vec<CertificateDer<'static>>>().ok())
             .context("Missing peer key")?;
         let key = identity.first().context("Empty peer key")?;
         let pin = blake3::hash(key);
-        ensure!(self.trusted.contains(&pin), "Peer authentication failed");
+        ensure!(self.gov.is_trusted(&pin), "Peer authentication failed");
         let peer = peer_id(&pin);
         let me = peer_id(&self.identity.fingerprint());
         let mut reader = Chat::open(&self.path)?.known_as(me);
@@ -158,6 +258,7 @@ impl Node {
         .await?;
         let _online = self.register(peer, &connection);
         self.send_initial_activity(&connection).await;
+        self.send_governance_snapshot(&connection).await;
         future::race(
             future::race(
                 self.serve_files(&connection),

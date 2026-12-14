@@ -34,6 +34,12 @@ impl View {
             } else if self.inspector.is_some() {
                 self.inspector = None;
                 cx.notify();
+            } else if self.users_ui.editing_relay.is_some()
+                || self.users_ui.editing_name.is_some()
+            {
+                self.users_ui.editing_relay = None;
+                self.users_ui.editing_name = None;
+                cx.notify();
             } else if self.board_ui.editing_root.is_some()
                 || self.board_ui.editing_exclusions.is_some()
                 || self.board_ui.creating_file.is_some()
@@ -73,6 +79,7 @@ impl Render for View {
                     .on_drop(cx.listener(Self::drop_files))
                     .map(|main| match self.screen {
                         Screen::Board => main.child(self.board_view(cx)),
+                        Screen::Users => main.child(self.users_view(window, cx)),
                         Screen::Chat => main
                             .child(self.chat_view(window, cx))
                             .children(self.inspector_panel(cx)),

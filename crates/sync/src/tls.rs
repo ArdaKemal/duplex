@@ -1,4 +1,5 @@
 use anyhow::{Result, ensure};
+use duplex_governance::{PublicKey, Signer};
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use rcgen::{KeyPair, PKCS_ED25519, PublicKeyData};
 use rustls::{
@@ -17,9 +18,15 @@ use rustls::{
 };
 use std::{fs, io::Write, path::Path, sync::Arc};
 
-pub struct Identity(Arc<CertifiedKey>);
+#[derive(Clone)]
+pub struct Identity {
+    cert: Arc<CertifiedKey>,
+    signer: Arc<Signer>,
+}
+
 pub type Pin = blake3::Hash;
-const ALPN: &[u8] = b"duplex/chat/4";
+pub(crate) const ALPN: &[u8] = b"duplex/chat/4";
+pub(crate) const JOIN_ALPN: &[u8] = b"duplex/join/1";
 
 impl Identity {
     pub fn load(path: &Path) -> Result<Self> {
@@ -40,19 +47,52 @@ impl Identity {
             }
             Err(e) => return Err(e.into()),
         };
+        let signer = Arc::new(Signer::from_pkcs8(&der)?);
         let der = PrivatePkcs8KeyDer::from(der);
         let pair = KeyPair::from_pkcs8_der_and_sign_algo(&der, &PKCS_ED25519)?;
+        let spki = pair.subject_public_key_info();
+        ensure!(
+            spki.as_slice() == signer.public_key().spki().as_slice(),
+            "Ed25519 SPKI mismatch"
+        );
         let key = aws_lc_rs::sign::any_supported_type(&der.into())?;
-        Ok(Self(Arc::new(CertifiedKey::new(
-            vec![pair.subject_public_key_info().into()],
-            key,
-        ))))
+        Ok(Self {
+            cert: Arc::new(CertifiedKey::new(vec![spki.into()], key)),
+            signer,
+        })
     }
 
     pub fn fingerprint(&self) -> Pin {
-        blake3::hash(&self.0.cert[0])
+        blake3::hash(&self.cert.cert[0])
     }
 
+    pub fn public_key(&self) -> PublicKey {
+        self.signer.public_key()
+    }
+
+    pub fn signer(&self) -> &Arc<Signer> {
+        &self.signer
+    }
+
+    /// Server configuration accepting both `duplex/chat/4` and `duplex/join/1` from any peer
+    /// proving ownership of a valid Ed25519 raw public key. Membership / invite authorization
+    /// is enforced dynamically immediately after handshake completion.
+    pub(crate) fn server_dynamic(&self) -> Result<quinn::ServerConfig> {
+        let mut tls = rustls::ServerConfig::builder_with_provider(provider())
+            .with_protocol_versions(&[&rustls::version::TLS13])?
+            .with_client_cert_verifier(Arc::new(AnyEd25519))
+            .with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(
+                self.cert.clone(),
+            )));
+        tls.alpn_protocols = vec![ALPN.to_vec(), JOIN_ALPN.to_vec()];
+        tls.send_tls13_tickets = 0;
+        tls.ignore_client_order = true;
+        let mut cfg = quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
+        cfg.transport_config(transport());
+        Ok(cfg)
+    }
+
+    #[allow(dead_code)]
     pub(crate) fn server(&self, pins: Vec<Pin>) -> Result<quinn::ServerConfig> {
         ensure!(
             !pins.contains(&self.fingerprint()),
@@ -62,7 +102,7 @@ impl Identity {
             .with_protocol_versions(&[&rustls::version::TLS13])?
             .with_client_cert_verifier(Arc::new(Trusted(pins)))
             .with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(
-                self.0.clone(),
+                self.cert.clone(),
             )));
         tls.alpn_protocols = vec![ALPN.to_vec()];
         tls.send_tls13_tickets = 0;
@@ -73,14 +113,22 @@ impl Identity {
     }
 
     pub(crate) fn client(&self, pin: Pin) -> Result<quinn::ClientConfig> {
+        self.client_with_alpn(pin, ALPN)
+    }
+
+    pub(crate) fn client_join(&self, pin: Pin) -> Result<quinn::ClientConfig> {
+        self.client_with_alpn(pin, JOIN_ALPN)
+    }
+
+    fn client_with_alpn(&self, pin: Pin, alpn: &[u8]) -> Result<quinn::ClientConfig> {
         let mut tls = rustls::ClientConfig::builder_with_provider(provider())
             .with_protocol_versions(&[&rustls::version::TLS13])?
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(Trusted(vec![pin])))
             .with_client_cert_resolver(Arc::new(AlwaysResolvesClientRawPublicKeys::new(
-                self.0.clone(),
+                self.cert.clone(),
             )));
-        tls.alpn_protocols = vec![ALPN.to_vec()];
+        tls.alpn_protocols = vec![alpn.to_vec()];
         let mut cfg = quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
         cfg.transport_config(transport());
         Ok(cfg)
@@ -114,6 +162,20 @@ struct Trusted(Vec<Pin>);
 impl Trusted {
     fn check(&self, key: &CertificateDer<'_>, chain: &[CertificateDer<'_>]) -> Result<(), Error> {
         if chain.is_empty() && self.0.contains(&blake3::hash(key)) {
+            Ok(())
+        } else {
+            Err(Error::InvalidCertificate(
+                rustls::CertificateError::UnknownIssuer,
+            ))
+        }
+    }
+}
+
+#[derive(Debug)]
+struct AnyEd25519;
+impl AnyEd25519 {
+    fn check(&self, key: &CertificateDer<'_>, chain: &[CertificateDer<'_>]) -> Result<(), Error> {
+        if chain.is_empty() && PublicKey::from_spki(key).is_ok() {
             Ok(())
         } else {
             Err(Error::InvalidCertificate(
@@ -186,6 +248,21 @@ impl ClientCertVerifier for Trusted {
         Ok(ClientCertVerified::assertion())
     }
 }
+impl ClientCertVerifier for AnyEd25519 {
+    signatures!();
+    fn root_hint_subjects(&self) -> &[DistinguishedName] {
+        &[]
+    }
+    fn verify_client_cert(
+        &self,
+        key: &CertificateDer<'_>,
+        chain: &[CertificateDer<'_>],
+        _: UnixTime,
+    ) -> Result<ClientCertVerified, Error> {
+        self.check(key, chain)?;
+        Ok(ClientCertVerified::assertion())
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -197,11 +274,15 @@ mod tests {
         fs::create_dir(&dir)?;
         let a = Identity::load(&dir.join("a.pk8"))?;
         let b = Identity::load(&dir.join("b.pk8"))?;
+        assert_eq!(a.fingerprint(), a.public_key().pin());
+        assert_eq!(b.fingerprint(), b.public_key().pin());
 
         let mut server_tls = rustls::ServerConfig::builder_with_provider(provider())
             .with_protocol_versions(&[&rustls::version::TLS13])?
             .with_client_cert_verifier(Arc::new(Trusted(vec![a.fingerprint()])))
-            .with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(b.0.clone())));
+            .with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(
+                b.cert.clone(),
+            )));
         server_tls.alpn_protocols = vec![ALPN.to_vec()];
         server_tls.send_tls13_tickets = 0;
         server_tls.ignore_client_order = true;
@@ -217,7 +298,9 @@ mod tests {
             .with_protocol_versions(&[&rustls::version::TLS13])?
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(Trusted(vec![b.fingerprint()])))
-            .with_client_cert_resolver(Arc::new(AlwaysResolvesClientRawPublicKeys::new(a.0.clone())));
+            .with_client_cert_resolver(Arc::new(AlwaysResolvesClientRawPublicKeys::new(
+                a.cert.clone(),
+            )));
         client_tls.alpn_protocols = vec![ALPN.to_vec()];
 
         let mut client = rustls::quic::ClientConnection::new(

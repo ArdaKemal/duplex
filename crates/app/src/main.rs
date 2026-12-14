@@ -16,6 +16,7 @@ mod network;
 const DATABASE: &str = "workspace.sqlite3";
 mod render;
 mod sidebar;
+mod users;
 mod watching;
 use duplex_chat::{Chat, Message};
 use duplex_core::*;
@@ -28,6 +29,7 @@ use gpui_component::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
     Board,
+    Users,
     Chat,
 }
 
@@ -39,6 +41,7 @@ struct View {
     files: files::Files,
     sync: project_sync::ProjectSync,
     board_ui: board::BoardUi,
+    users_ui: users::UsersUi,
     editor: Option<editor::OpenEditor>,
     /// Away while a job uses it.
     db: Option<Chat>,
@@ -103,6 +106,12 @@ impl View {
                     duplex_sync::Update::Chat => {
                         view.run(Command::Refresh, window, cx);
                     }
+                    duplex_sync::Update::Governance => {
+                        view.run(Command::Refresh, window, cx);
+                    }
+                    duplex_sync::Update::Relay => {
+                        cx.notify();
+                    }
                 });
                 if res.is_err() {
                     break;
@@ -126,6 +135,7 @@ impl View {
             files: files::Files::new(db.files.clone()),
             sync,
             board_ui: board::BoardUi::default(),
+            users_ui: users::UsersUi::default(),
             editor: None,
             peer: db.peer(),
 

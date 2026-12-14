@@ -1,8 +1,10 @@
+mod governance;
 mod images;
 mod ledger;
 mod projects;
 mod reconcile;
 mod versions;
+pub use governance::PendingJoinRequest;
 pub use images::ChatImage;
 pub use ledger::Moved;
 pub use projects::{FileConflict, ProjectFile, ProjectFileRecord};
@@ -118,6 +120,7 @@ impl Chat {
             .unwrap_or(false);
         let (workspace, peer) = if has_schema {
             add_missing_columns(&db)?;
+            governance::ensure_tables(&db)?;
             db.query_row("SELECT workspace,peer FROM local", [], |r| {
                 Ok((WorkspaceId(r.get(0)?), PeerId(r.get(1)?)))
             })?

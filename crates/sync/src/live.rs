@@ -216,7 +216,7 @@ impl Node {
         }
     }
 
-    pub(super) async fn receive_uni(&self, c: &Connection, peer: PeerId) -> Result<()> {
+    pub(super) async fn receive_uni(self: &Arc<Self>, c: &Connection, peer: PeerId) -> Result<()> {
         loop {
             let mut recv = c.accept_uni().await?;
             let mut tag = [0u8; 1];
@@ -254,6 +254,9 @@ impl Node {
                         drop(inbox);
                         (self.received)(Update::LiveEdit);
                     }
+                }
+                governance::TAG_GOVERNANCE => {
+                    self.handle_governance_stream(&mut recv).await;
                 }
                 _ => {}
             }
