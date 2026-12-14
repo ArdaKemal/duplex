@@ -243,20 +243,23 @@ impl View {
                 .document_order(m.seq as u64)
                 .selection_color(rgb(SELECTION).into());
             body = body
-                .child(
-                    div()
-                        .cursor_text()
-                        .text_sm()
-                        .line_height(px(21.))
-                        .child(text),
-                )
+                .when(!m.body.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .cursor_text()
+                            .text_sm()
+                            .line_height(px(21.))
+                            .child(text),
+                    )
+                })
                 .when(m.edited.is_some(), |d| {
                     d.child(div().text_xs().text_color(rgb(MUTED)).child("edited"))
                 })
                 .children(
                     m.attachments
                         .iter()
-                        .map(|a| div().text_color(rgb(ACCENT)).child(a.name.clone())),
+                        .enumerate()
+                        .map(|(i, a)| self.file_row(m, i, a, cx)),
                 );
             history = history.child(
                 div()
@@ -313,6 +316,19 @@ impl Render for View {
             .rounded_lg()
             .border_1()
             .border_color(rgb(LINE))
+            .when(matches!(self.mode, Mode::Send | Mode::Reply(_)), |d| {
+                d.child(
+                    line()
+                        .id("attach")
+                        .cursor_pointer()
+                        .text_color(rgb(MUTED))
+                        .px_2()
+                        .h_8()
+                        .hover(|s| s.text_color(rgb(TEXT)))
+                        .child(icon("\u{e723}"))
+                        .on_click(cx.listener(|v, _, w, cx| v.attach(w, cx))),
+                )
+            })
             .child(
                 div().flex_1().min_w_0().child(
                     Input::new(&self.input)
@@ -362,6 +378,7 @@ impl Render for View {
                             .when_some(self.error.clone(), |d, e| {
                                 d.child(div().mb_2().text_color(rgb(DANGER)).child(e))
                             })
+                            .child(self.pending_files(cx))
                             .child(composer),
                     ),
             )

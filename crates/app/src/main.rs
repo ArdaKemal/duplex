@@ -1,4 +1,5 @@
 mod design;
+mod files;
 mod network;
 const DATABASE: &str = "workspace.sqlite3";
 mod render;
@@ -29,6 +30,7 @@ enum Command {
 }
 
 struct View {
+    files: files::Files,
     db: Option<Chat>,
     channels: Vec<Channel>,
     active: ChannelId,
@@ -83,6 +85,7 @@ impl View {
             changes,
             pending_refresh: false,
             scroll,
+            files: files::Files::new(db.files.clone()),
             peer: db.peer(),
 
             db: Some(db),
@@ -97,6 +100,7 @@ impl View {
     }
 
     fn compose(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        self.files.pending.clear();
         self.mode = mode;
         let text = match mode {
             Mode::Edit(id) => self
@@ -143,6 +147,11 @@ impl View {
         let mode = self.mode;
         let text = self.input.read(cx).value();
         let before = self.messages.last().map(|m| m.seq);
+        let paths = if matches!(cmd, Command::Submit) {
+            self.files.pending.clone()
+        } else {
+            Vec::new()
+        };
         let changes = self.changes.clone();
         let limit = if matches!(cmd, Command::Refresh) {
             self.messages.len().max(50) as u32
@@ -150,7 +159,7 @@ impl View {
             50
         };
         let task = cx.background_executor().spawn(async move {
-            let result = (|| -> duplex_chat::Result<_> {
+            let result = (|| -> anyhow::Result<_> {
                 match cmd {
                     Command::Select(id) => active = id,
                     Command::Delete(id) => db.delete(id)?,
@@ -164,7 +173,8 @@ impl View {
                             } else {
                                 None
                             };
-                            db.send(active, &text, reply, &[])?;
+                            let attachments = files::prepare(&db.files, &paths)?;
+                            db.send(active, &text, reply, &attachments)?;
                         }
                     },
                     Command::Older | Command::Refresh => {}

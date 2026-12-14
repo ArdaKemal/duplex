@@ -1,9 +1,11 @@
 mod socket;
 mod tls;
+mod transfer;
 pub use async_io::Timer;
 pub use quinn::{AsyncTimer, AsyncUdpSocket, Runtime};
 pub use socket::wrap_socket;
 pub use tls::{Identity, Pin};
+pub use transfer::Progress;
 
 use anyhow::{Context, Result, ensure};
 use duplex_chat::Chat;
@@ -22,7 +24,12 @@ use std::{
 const MAX_FRAME: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, Default)]
-pub struct Changes(Arc<Event>);
+pub struct Changes(Arc<Event>, transfer::Connections, Arc<Event>);
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Update {
+    Presence,
+    Chat,
+}
 impl Changes {
     pub fn wake(&self) {
         self.0.notify(usize::MAX);
@@ -34,7 +41,7 @@ pub struct Node {
     identity: Identity,
     path: PathBuf,
     changes: Changes,
-    received: Box<dyn Fn() + Send + Sync>,
+    received: Box<dyn Fn(Update) + Send + Sync>,
     runtime: Arc<dyn Runtime>,
     trusted: Vec<Pin>,
 }
@@ -46,7 +53,7 @@ impl Node {
         trusted: Vec<Pin>,
         path: PathBuf,
         runtime: Arc<dyn Runtime>,
-        received: impl Fn() + Send + Sync + 'static,
+        received: impl Fn(Update) + Send + Sync + 'static,
     ) -> Result<Arc<Self>> {
         let server = identity.server(trusted.clone())?;
         let endpoint = Endpoint::new(
@@ -134,9 +141,13 @@ impl Node {
             anyhow::bail!("Sync handshake timed out")
         })
         .await?;
+        let _online = self.register(peer, &connection);
         future::race(
-            self.send_loop(&mut writer, send, after),
-            self.receive_loop(&mut reader, recv, peer),
+            self.serve_files(&connection),
+            future::race(
+                self.send_loop(&mut writer, send, after),
+                self.receive_loop(&mut reader, recv, peer),
+            ),
         )
         .await
     }
@@ -166,7 +177,7 @@ impl Node {
             frame.resize(n, 0);
             recv.read_exact(&mut frame).await?;
             if db.apply(peer, serde_json::from_slice(&frame)?)? {
-                (self.received)();
+                (self.received)(Update::Chat);
                 self.changes.wake();
             }
         }

@@ -18,6 +18,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 pub struct Chat {
     db: Connection,
+    pub files: duplex_files::Store,
     workspace: WorkspaceId,
     peer: PeerId,
 }
@@ -39,6 +40,8 @@ pub struct Message {
     pub edited: Option<i64>,
     pub deleted: Option<i64>,
     pub attachments: Vec<Attachment>,
+    pub partial: std::collections::HashMap<blake3::Hash, u64>,
+    pub cached: std::collections::HashSet<blake3::Hash>,
 }
 
 fn required(value: &str) -> Result<&str> {
@@ -51,6 +54,7 @@ fn required(value: &str) -> Result<&str> {
 
 impl Chat {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let files = duplex_files::Store::new(path.as_ref().with_extension("files"));
         let mut db = Connection::open(path)?;
         db.pragma_update(None, "foreign_keys", true)?;
         let tx = db.transaction()?;
@@ -71,6 +75,7 @@ impl Chat {
         tx.commit()?;
         Ok(Self {
             db,
+            files,
             workspace,
             peer,
         })
@@ -159,6 +164,10 @@ impl Chat {
         Ok(())
     }
 
+    pub fn shared_size(&self, hash: blake3::Hash) -> Result<u64> {
+        Ok(self.db.query_row("SELECT a.size FROM attachments a JOIN messages m ON m.id=a.message WHERE a.hash=? AND m.author=? AND m.deleted IS NULL LIMIT 1",params![hash.as_bytes(),self.peer.0],|r|r.get(0))?)
+    }
+
     /// Newest first. Pass the last sequence number to fetch older messages.
     pub fn history(
         &self,
@@ -172,7 +181,7 @@ impl Chat {
             .prepare("SELECT name,size,hash FROM attachments WHERE message=? ORDER BY rowid")?;
         let rows = stmt.query_map(params![channel.0, before.unwrap_or(i64::MAX), limit], |r| {
             let id = MessageId(r.get(1)?);
-            let attachments = files
+            let attachments: Vec<Attachment> = files
                 .query_map([id.0], |f| {
                     Ok(Attachment {
                         name: f.get(0)?,
@@ -190,6 +199,18 @@ impl Chat {
                 created: r.get(5)?,
                 edited: r.get(6)?,
                 deleted: r.get(7)?,
+                partial: attachments
+                    .iter()
+                    .filter_map(|a| {
+                        let n = self.files.partial_size(a.hash);
+                        (n > 0 && n <= a.size).then_some((a.hash, n))
+                    })
+                    .collect(),
+                cached: attachments
+                    .iter()
+                    .filter(|a| self.files.contains(a.hash, a.size))
+                    .map(|a| a.hash)
+                    .collect(),
                 attachments,
             })
         })?;

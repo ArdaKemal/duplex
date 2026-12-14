@@ -9,3 +9,4 @@ edition = "2024"
 [workspace.dependencies]
 duplex-core = { path = "crates/core" }
 duplex-chat = { path = "crates/chat" }
+duplex-files = { path = "crates/files" }

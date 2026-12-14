@@ -19,7 +19,7 @@ use std::{fs, io::Write, path::Path, sync::Arc};
 
 pub struct Identity(Arc<CertifiedKey>);
 pub type Pin = blake3::Hash;
-const ALPN: &[u8] = b"duplex/chat/1";
+const ALPN: &[u8] = b"duplex/chat/2";
 
 impl Identity {
     pub fn load(path: &Path) -> Result<Self> {
@@ -89,7 +89,7 @@ impl Identity {
 fn transport() -> Arc<quinn::TransportConfig> {
     let mut cfg = quinn::TransportConfig::default();
     cfg.max_concurrent_uni_streams(0u8.into())
-        .max_concurrent_bidi_streams(1u8.into())
+        .max_concurrent_bidi_streams(5u8.into())
         .keep_alive_interval(Some(std::time::Duration::from_secs(5)));
     Arc::new(cfg)
 }

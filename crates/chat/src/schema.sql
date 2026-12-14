@@ -76,3 +76,4 @@ CREATE TRIGGER IF NOT EXISTS resolve_replies AFTER INSERT ON messages BEGIN
     );
     DELETE FROM waiting_replies WHERE parent=new.id AND channel=new.channel;
 END;
+CREATE INDEX IF NOT EXISTS by_hash ON attachments(hash,message);

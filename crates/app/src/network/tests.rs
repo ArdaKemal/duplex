@@ -16,30 +16,39 @@ fn authenticated_loopback() -> Result<()> {
     assert_eq!(pa, Identity::load(&dir.join("a.key"))?.fingerprint());
     let local = "127.0.0.1:0".parse()?;
     let (at, ar) = async_channel::unbounded();
+    let restored = at.clone();
     let (bt, br) = async_channel::unbounded();
     let mut left = Chat::open(dir.join("a.db"))?;
     let mut right = Chat::open(dir.join("b.db"))?;
     let ca = left.channels()?[0].id;
     let cb = right.channels()?[0].id;
-    let first = left.send(ca, "before connect", None, &[])?;
-    let server = Node::bind(
-        local,
-        b,
-        vec![pa],
-        dir.join("b.db"),
-        rt.clone(),
-        move || bt.try_send(()).unwrap(),
+    let data: Vec<u8> = (0..4_000_000).map(|i| (i % 251) as u8).collect();
+    let source = dir.join("sample.bin");
+    fs::write(&source, &data)?;
+    let (hash, size) = left.files.import(&source)?;
+    fs::write(&source, b"changed since sharing")?;
+    let first = left.send(
+        ca,
+        "before connect",
+        None,
+        &[duplex_chat::Attachment {
+            name: "sample.bin".into(),
+            size,
+            hash,
+        }],
     )?;
+    let server = Node::bind(local, b, vec![pa], dir.join("b.db"), rt.clone(), move |u| {
+        if u == duplex_sync::Update::Chat {
+            bt.try_send(()).unwrap()
+        }
+    })?;
     let addr = server.address()?;
     let listen = executor.spawn(server.clone().listen());
-    let client = Node::bind(
-        local,
-        a,
-        vec![pb],
-        dir.join("a.db"),
-        rt.clone(),
-        move || at.try_send(()).unwrap(),
-    )?;
+    let client = Node::bind(local, a, vec![pb], dir.join("a.db"), rt.clone(), move |u| {
+        if u == duplex_sync::Update::Chat {
+            at.try_send(()).unwrap()
+        }
+    })?;
     let connect = |client: Arc<Node>| {
         executor.spawn(async move {
             let r = client.connect(addr, pb).await;
@@ -56,6 +65,59 @@ fn authenticated_loopback() -> Result<()> {
     let task = connect(client.clone());
     wait(&br);
     assert_eq!(right.history(cb, None, 10)?[0].id, first);
+    let remote = right.history(cb, None, 10)?.remove(0);
+    assert_eq!(remote.attachments[0].hash, hash);
+    assert!(!right.files.contains(hash, size));
+    let files = server.changes();
+    assert!(files.online(remote.author));
+    let (signal, events) = async_channel::unbounded();
+    let store = right.files.clone();
+    let source_node = client.clone();
+    let transfers = files.clone();
+    let download = executor.spawn(async move {
+        let mut stopped = false;
+        transfers
+            .fetch_with_progress(&store, remote.author, hash, size, |p| match p {
+                duplex_sync::Progress::Bytes(_) if !stopped => {
+                    stopped = true;
+                    source_node.close();
+                }
+                duplex_sync::Progress::Started(n) => {
+                    signal.try_send(n).unwrap();
+                }
+                _ => {}
+            })
+            .await
+    });
+    let start = || {
+        app.foreground_executor()
+            .block_with_timeout(Duration::from_secs(8), events.recv())
+            .unwrap_or_else(|_| panic!("No download request"))
+            .unwrap()
+    };
+    assert_eq!(start(), 0);
+    let _ = app.foreground_executor().block_on(task);
+    let client = Node::bind(
+        local,
+        Identity::load(&dir.join("a.key"))?,
+        vec![pb],
+        dir.join("a.db"),
+        rt.clone(),
+        move |u| {
+            if u == duplex_sync::Update::Chat {
+                restored.try_send(()).unwrap()
+            }
+        },
+    )?;
+    let task = connect(client.clone());
+    let offset = start();
+    assert!(offset > 0 && offset < size);
+    app.foreground_executor()
+        .block_with_timeout(Duration::from_secs(8), download)
+        .unwrap_or_else(|_| panic!("Transfer stalled"))?;
+    let dest = dir.join("saved.bin");
+    right.files.save(hash, size, &dest)?;
+    assert_eq!(fs::read(dest)?, data);
     assert!(right.edit(first, "spoof").is_err());
     right.send(cb, "reply", Some(first), &[])?;
     server.changes().wake();
@@ -67,16 +129,28 @@ fn authenticated_loopback() -> Result<()> {
     assert_eq!(right.history(cb, None, 10)?[1].body, "after connect");
     client.close();
     let _ = app.foreground_executor().block_on(task);
+    app.foreground_executor()
+        .block_on(duplex_sync::Changes::default().fetch(&right.files, remote.author, hash, size))?;
     left.delete(first)?;
     let a = Identity::load(&dir.join("a.key"))?;
-    let client = Node::bind(local, a, vec![pb], dir.join("a.db"), rt.clone(), || {})?;
+    let client = Node::bind(local, a, vec![pb], dir.join("a.db"), rt.clone(), |_| {})?;
     let reconnect = connect(client.clone());
     wait(&br);
     let rows = right.history(cb, None, 10)?;
     assert_eq!(rows.len(), 2);
     assert!(rows[1].deleted.is_some());
+    let fresh = duplex_files::Store::new(dir.join("empty"));
+    assert!(
+        app.foreground_executor()
+            .block_with_timeout(
+                Duration::from_secs(5),
+                files.fetch(&fresh, remote.author, hash, size)
+            )
+            .ok()
+            .is_some_and(|r| r.is_err())
+    );
     let outsider = Identity::load(&dir.join("c.key"))?;
-    let bad = Node::bind(local, outsider, vec![pb], dir.join("c.db"), rt, || {})?;
+    let bad = Node::bind(local, outsider, vec![pb], dir.join("c.db"), rt, |_| {})?;
     assert!(
         app.foreground_executor()
             .block_with_timeout(Duration::from_secs(5), bad.connect(addr, pb))

@@ -74,7 +74,7 @@ pub fn start(
         trusted.into_iter().collect(),
         dir.join(super::DATABASE),
         Arc::new(GpuiRuntime(executor.clone())),
-        move || {
+        move |_| {
             let _ = notify.try_send(());
         },
     )?;
