@@ -1,0 +1,610 @@
+use super::*;
+use crate::design::*;
+use duplex_files::Hash;
+use std::path::Path;
+
+const MAX_PREVIEW_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_TABLE_ROWS: usize = 500;
+const MAX_JSON_ITEMS: usize = 500;
+
+pub fn is_structured(name: &str) -> bool {
+    extension(name).is_some()
+}
+
+fn extension(name: &str) -> Option<&'static str> {
+    let ext = Path::new(name).extension()?.to_str()?;
+    if ext.eq_ignore_ascii_case("csv") {
+        Some("CSV")
+    } else if ext.eq_ignore_ascii_case("tsv") {
+        Some("TSV")
+    } else if ext.eq_ignore_ascii_case("json") {
+        Some("JSON")
+    } else if ext.eq_ignore_ascii_case("jsonl") || ext.eq_ignore_ascii_case("ndjson") {
+        Some("JSONL")
+    } else {
+        None
+    }
+}
+
+pub struct Table {
+    cols: usize,
+    data: String,
+    cells: Vec<std::ops::Range<usize>>,
+}
+
+impl Table {
+    pub fn row_count(&self) -> usize {
+        if self.cols == 0 {
+            0
+        } else {
+            (self.cells.len() / self.cols).saturating_sub(1)
+        }
+    }
+
+    pub fn header(&self, col: usize) -> &str {
+        self.cells
+            .get(col)
+            .map(|r| &self.data[r.clone()])
+            .unwrap_or("")
+    }
+
+    pub fn cell(&self, row: usize, col: usize) -> &str {
+        self.cells
+            .get((row + 1) * self.cols + col)
+            .map(|r| &self.data[r.clone()])
+            .unwrap_or("")
+    }
+}
+
+pub enum Data {
+    Table(Table),
+    Json(serde_json::Value),
+}
+
+pub enum State {
+    Loading { _job: Task<()> },
+    Ready(Data),
+    Error(String),
+}
+
+pub struct Inspector {
+    pub name: String,
+    pub format: &'static str,
+    pub state: State,
+}
+
+fn parse_delimited(input: &str, delim: u8) -> Data {
+    let mut data = String::with_capacity(input.len());
+    let mut cells: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut cols: Option<usize> = None;
+    let mut row_start = 0usize;
+    let mut row_has_content = false;
+    let mut field_start = 0usize;
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    let mut in_quotes = false;
+
+    let finish_row = |cols: &mut Option<usize>,
+                      cells: &mut Vec<std::ops::Range<usize>>,
+                      data: &mut String,
+                      row_start: &mut usize,
+                      row_has_content: &mut bool| {
+        if !*row_has_content {
+            cells.truncate(*row_start);
+            return;
+        }
+        let width = cells.len() - *row_start;
+        let target = *cols.get_or_insert(width);
+        if width < target {
+            let empty = data.len()..data.len();
+            cells.resize(*row_start + target, empty);
+        } else if width > target {
+            cells.truncate(*row_start + target);
+        }
+        *row_start = cells.len();
+        *row_has_content = false;
+    };
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_quotes {
+            if b == b'"' {
+                if i + 1 < bytes.len() && bytes[i + 1] == b'"' {
+                    data.push('"');
+                    i += 2;
+                } else {
+                    in_quotes = false;
+                    i += 1;
+                }
+            } else {
+                let ch = input[i..].chars().next().unwrap();
+                data.push(ch);
+                i += ch.len_utf8();
+            }
+        } else if b == b'"' && data.len() == field_start {
+            in_quotes = true;
+            i += 1;
+        } else if b == delim {
+            if data.len() > field_start {
+                row_has_content = true;
+            }
+            cells.push(field_start..data.len());
+            field_start = data.len();
+            i += 1;
+        } else if b == b'\r' || b == b'\n' {
+            if data.len() > field_start {
+                row_has_content = true;
+            }
+            cells.push(field_start..data.len());
+            field_start = data.len();
+            finish_row(
+                &mut cols,
+                &mut cells,
+                &mut data,
+                &mut row_start,
+                &mut row_has_content,
+            );
+            if b == b'\r' && i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+                i += 2;
+            } else {
+                i += 1;
+            }
+        } else {
+            let ch = input[i..].chars().next().unwrap();
+            data.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    if data.len() > field_start || cells.len() > row_start {
+        if data.len() > field_start {
+            row_has_content = true;
+        }
+        cells.push(field_start..data.len());
+        finish_row(
+            &mut cols,
+            &mut cells,
+            &mut data,
+            &mut row_start,
+            &mut row_has_content,
+        );
+    }
+
+    Data::Table(Table {
+        cols: cols.unwrap_or(0),
+        data,
+        cells,
+    })
+}
+
+fn push_scalar(out: &mut String, value: &serde_json::Value) {
+    use std::fmt::Write;
+    match value {
+        serde_json::Value::Null => out.push_str("null"),
+        serde_json::Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        serde_json::Value::Number(n) => {
+            let _ = write!(out, "{n}");
+        }
+        serde_json::Value::String(s) => out.push_str(s),
+        other => {
+            let _ = write!(out, "{other}");
+        }
+    }
+}
+
+fn format_scalar(value: &serde_json::Value) -> String {
+    let mut s = String::new();
+    push_scalar(&mut s, value);
+    s
+}
+
+fn objects_to_table(items: &[serde_json::Value]) -> Option<Data> {
+    if items.is_empty() || !items.iter().all(|v| v.is_object()) {
+        return None;
+    }
+    let mut headers: Vec<&str> = Vec::new();
+    for item in items {
+        if let Some(map) = item.as_object() {
+            for key in map.keys() {
+                if !headers.contains(&key.as_str()) {
+                    headers.push(key.as_str());
+                }
+            }
+        }
+    }
+    let cols = headers.len();
+    let mut data = String::new();
+    let mut cells = Vec::with_capacity((items.len() + 1) * cols);
+    for h in &headers {
+        let start = data.len();
+        data.push_str(h);
+        cells.push(start..data.len());
+    }
+    for item in items {
+        let map = item.as_object().unwrap();
+        for h in &headers {
+            let start = data.len();
+            if let Some(v) = map.get(*h) {
+                push_scalar(&mut data, v);
+            }
+            cells.push(start..data.len());
+        }
+    }
+    Some(Data::Table(Table { cols, data, cells }))
+}
+
+pub fn parse(name: &str, bytes: &[u8]) -> anyhow::Result<(&'static str, Data)> {
+    let fmt = extension(name).ok_or_else(|| anyhow::anyhow!("Unsupported format"))?;
+    let text = std::str::from_utf8(bytes)?;
+    let data = match fmt {
+        "CSV" => parse_delimited(text, b','),
+        "TSV" => parse_delimited(text, b'\t'),
+        "JSON" => {
+            let value: serde_json::Value = serde_json::from_str(text)?;
+            if let Some(items) = value.as_array()
+                && let Some(table) = objects_to_table(items)
+            {
+                table
+            } else {
+                Data::Json(value)
+            }
+        }
+        "JSONL" => {
+            let mut items = Vec::new();
+            for line in text.lines() {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() {
+                    items.push(serde_json::from_str::<serde_json::Value>(trimmed)?);
+                }
+            }
+            if let Some(table) = objects_to_table(&items) {
+                table
+            } else {
+                Data::Json(serde_json::Value::Array(items))
+            }
+        }
+        _ => anyhow::bail!("Unsupported format"),
+    };
+    Ok((fmt, data))
+}
+
+fn render_json_node(value: &serde_json::Value, depth: usize) -> AnyElement {
+    match value {
+        serde_json::Value::Object(map) => {
+            if map.is_empty() {
+                return div()
+                    .text_xs()
+                    .text_color(rgb(MUTED))
+                    .child("{}")
+                    .into_any_element();
+            }
+            let mut list = div().flex().flex_col().gap_1();
+            if depth > 0 {
+                list = list.pl_3().border_l_1().border_color(rgb(LINE));
+            }
+            for (k, v) in map.iter().take(MAX_JSON_ITEMS) {
+                let is_container = v.is_object() || v.is_array();
+                if is_container {
+                    list = list.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(ACCENT))
+                                    .child(k.clone()),
+                            )
+                            .child(render_json_node(v, depth + 1)),
+                    );
+                } else {
+                    list = list.child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .text_xs()
+                            .child(div().text_color(rgb(ACCENT)).child(format!("{k}:")))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_color(rgb(if v.is_null() { MUTED } else { TEXT }))
+                                    .child(format_scalar(v)),
+                            ),
+                    );
+                }
+            }
+            list.into_any_element()
+        }
+        serde_json::Value::Array(items) => {
+            if items.is_empty() {
+                return div()
+                    .text_xs()
+                    .text_color(rgb(MUTED))
+                    .child("[]")
+                    .into_any_element();
+            }
+            let mut list = div().flex().flex_col().gap_1();
+            if depth > 0 {
+                list = list.pl_3().border_l_1().border_color(rgb(LINE));
+            }
+            for (i, item) in items.iter().take(MAX_JSON_ITEMS).enumerate() {
+                list = list.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .text_xs()
+                        .child(div().text_color(rgb(MUTED)).child(format!("[{i}]")))
+                        .child(div().flex_1().min_w_0().child(render_json_node(item, depth + 1))),
+                );
+            }
+            list.into_any_element()
+        }
+        other => div()
+            .text_xs()
+            .text_color(rgb(if other.is_null() { MUTED } else { TEXT }))
+            .child(format_scalar(other))
+            .into_any_element(),
+    }
+}
+
+impl View {
+    pub fn inspect_file(
+        &mut self,
+        peer: PeerId,
+        hash: Hash,
+        size: u64,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(format) = extension(&name) else {
+            return;
+        };
+        if size > MAX_PREVIEW_BYTES {
+            self.inspector = Some(Inspector {
+                name,
+                format,
+                state: State::Error("File exceeds 4 MiB preview limit".into()),
+            });
+            cx.notify();
+            return;
+        }
+        let store = self.files.store.clone();
+        let changes = self.changes.clone();
+        let file_name = name.clone();
+        let work = cx.background_executor().spawn(async move {
+            if !store.contains(hash, size) {
+                changes.fetch(&store, peer, hash, size).await?;
+            }
+            let bytes = std::fs::read(store.path(hash))?;
+            let (_, data) = parse(&file_name, &bytes)?;
+            anyhow::Ok(data)
+        });
+        let task = cx.spawn(async move |weak, cx| {
+            let result = work.await;
+            weak.update(cx, |v, cx| {
+                if let Some(inspector) = v.inspector.as_mut() {
+                    inspector.state = match result {
+                        Ok(data) => State::Ready(data),
+                        Err(e) => State::Error(e.to_string()),
+                    };
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        self.inspector = Some(Inspector {
+            name,
+            format,
+            state: State::Loading { _job: task },
+        });
+        cx.notify();
+    }
+
+    pub fn inspector_panel(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let inspector = self.inspector.as_ref()?;
+        let subtitle = match &inspector.state {
+            State::Ready(Data::Table(t)) => {
+                format!("{} · {} rows", inspector.format, t.row_count())
+            }
+            _ => inspector.format.to_string(),
+        };
+        let header = line()
+            .flex_none()
+            .h(px(HEADER))
+            .px_4()
+            .border_b_1()
+            .border_color(rgb(LINE))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(bold().truncate().text_size(px(13.)).child(inspector.name.clone()))
+                    .child(div().text_xs().text_color(rgb(MUTED)).child(subtitle)),
+            )
+            .child(
+                div()
+                    .id("inspector-close")
+                    .size_7()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_md()
+                    .text_color(rgb(MUTED))
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(rgb(TEXT)).bg(rgb(FIELD)))
+                    .child(icon("\u{e711}"))
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.inspector = None;
+                        cx.notify();
+                    })),
+            );
+
+        let content: AnyElement = match &inspector.state {
+            State::Loading { .. } => div()
+                .text_xs()
+                .text_color(rgb(MUTED))
+                .child("Loading…")
+                .into_any_element(),
+            State::Error(err) => div()
+                .text_xs()
+                .text_color(rgb(DANGER))
+                .child(err.clone())
+                .into_any_element(),
+            State::Ready(Data::Table(t)) => {
+                if t.cols == 0 {
+                    div()
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .child("Empty table")
+                        .into_any_element()
+                } else {
+                    let row_count = t.row_count();
+                    let mut table = div()
+                        .flex()
+                        .flex_col()
+                        .border_1()
+                        .border_color(rgb(LINE))
+                        .rounded_md()
+                        .overflow_hidden();
+                    table = table.child(
+                        div()
+                            .flex()
+                            .bg(rgb(FIELD))
+                            .children((0..t.cols).map(|col| {
+                                div()
+                                    .flex_1()
+                                    .min_w(px(88.))
+                                    .px_2()
+                                    .py_1()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(TEXT))
+                                    .truncate()
+                                    .child(t.header(col).to_owned())
+                            })),
+                    );
+                    for row in 0..row_count.min(MAX_TABLE_ROWS) {
+                        table = table.child(
+                            div()
+                                .flex()
+                                .border_t_1()
+                                .border_color(rgb(LINE))
+                                .children((0..t.cols).map(|col| {
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(88.))
+                                        .px_2()
+                                        .py_1()
+                                        .text_xs()
+                                        .text_color(rgb(TEXT))
+                                        .truncate()
+                                        .child(t.cell(row, col).to_owned())
+                                })),
+                        );
+                    }
+                    let mut wrapper = div().flex().flex_col().gap_2().child(table);
+                    if row_count > MAX_TABLE_ROWS {
+                        wrapper = wrapper.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(MUTED))
+                                .child(format!("Showing first {MAX_TABLE_ROWS} of {row_count} rows")),
+                        );
+                    }
+                    wrapper.into_any_element()
+                }
+            }
+            State::Ready(Data::Json(value)) => render_json_node(value, 0),
+        };
+
+        Some(
+            div()
+                .w(px(460.))
+                .flex_none()
+                .flex()
+                .flex_col()
+                .bg(rgb(CANVAS))
+                .border_l_1()
+                .border_color(rgb(LINE))
+                .child(header)
+                .child(
+                    div()
+                        .id("inspector-body")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_scroll()
+                        .p_4()
+                        .child(content),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn parses_synthetic_benchmark_csv_tsv_json_and_jsonl() -> anyhow::Result<()> {
+        assert!(is_structured("bench.csv"));
+        assert!(is_structured("metrics.JSON"));
+        assert!(is_structured("run.tsv"));
+        assert!(is_structured("events.jsonl"));
+        assert!(!is_structured("archive.zip"));
+
+        let csv = concat!(
+            "benchmark,mean_ns,stddev_ns,notes\n",
+            "blake3_hash,412.5,3.2,\"simd, avx2\"\n",
+            "quic_handshake,18420.0,120.4,\"hybrid \"\"pq\"\"\"\n",
+        );
+        let (fmt, data) = parse("bench.csv", csv.as_bytes())?;
+        assert_eq!(fmt, "CSV");
+        match data {
+            Data::Table(t) => {
+                assert_eq!(t.cols, 4);
+                assert_eq!(t.header(0), "benchmark");
+                assert_eq!(t.header(3), "notes");
+                assert_eq!(t.row_count(), 2);
+                assert_eq!(t.cell(0, 3), "simd, avx2");
+                assert_eq!(t.cell(1, 3), "hybrid \"pq\"");
+            }
+            _ => panic!("Expected table for CSV"),
+        }
+
+        let tsv = "name\tops_per_sec\nsync\t95000\n";
+        let (fmt, data) = parse("bench.tsv", tsv.as_bytes())?;
+        assert_eq!(fmt, "TSV");
+        assert!(matches!(data, Data::Table(ref t) if t.row_count() == 1 && t.cell(0, 1) == "95000"));
+
+        let json_table = r#"[{"bench":"insert","us":12.4},{"bench":"query","us":3.1,"cached":true}]"#;
+        let (fmt, data) = parse("results.json", json_table.as_bytes())?;
+        assert_eq!(fmt, "JSON");
+        match data {
+            Data::Table(t) => {
+                assert_eq!(t.cols, 3);
+                assert_eq!(t.header(2), "cached");
+                assert_eq!(t.cell(0, 0), "insert");
+                assert_eq!(t.cell(0, 2), "");
+                assert_eq!(t.cell(1, 2), "true");
+            }
+            _ => panic!("Expected table for JSON object array"),
+        }
+
+        let json_obj = r#"{"suite":"duplex","version":3,"passed":true}"#;
+        let (_, data) = parse("summary.json", json_obj.as_bytes())?;
+        assert!(matches!(data, Data::Json(serde_json::Value::Object(_))));
+
+        let jsonl = "{\"step\":\"init\",\"ms\":4}\n{\"step\":\"sync\",\"ms\":18}\n";
+        let (fmt, data) = parse("trace.jsonl", jsonl.as_bytes())?;
+        assert_eq!(fmt, "JSONL");
+        assert!(matches!(data, Data::Table(ref t) if t.row_count() == 2));
+
+        Ok(())
+    }
+}

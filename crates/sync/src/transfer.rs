@@ -20,6 +20,7 @@ impl Drop for Online<'_> {
             }
         }
         drop(map);
+        self.0.changes.clear_typing(self.1);
         (self.0.received)(Update::Presence);
     }
 }

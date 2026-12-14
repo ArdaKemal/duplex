@@ -1,5 +1,6 @@
 mod creation;
 mod images;
+mod inspector;
 use creation::{Creation, Kind};
 use gpui_component::WindowExt;
 mod design;
@@ -36,6 +37,7 @@ enum Command {
 struct View {
     creation: Option<Creation>,
     images: images::Images,
+    inspector: Option<inspector::Inspector>,
     files: files::Files,
     db: Option<Chat>,
     channels: Vec<Channel>,
@@ -50,6 +52,9 @@ struct View {
 
     scroll: ScrollHandle,
     more: bool,
+    typing_sent: Option<(ChannelId, std::time::Instant)>,
+    typing_stop: Option<Task<()>>,
+    typing_tick: Option<Task<()>>,
 }
 
 impl View {
@@ -68,10 +73,10 @@ impl View {
             InputState::new(window, cx).placeholder(format!("Message #{}", channels[0].name))
         });
         window.focus(&input.focus_handle(cx), cx);
-        cx.subscribe_in(&input, window, |this, _, event, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                this.run(Command::Submit, window, cx)
-            }
+        cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
+            InputEvent::PressEnter { .. } => this.run(Command::Submit, window, cx),
+            InputEvent::Change => this.on_input_changed(cx),
+            _ => {}
         })
         .detach();
         cx.spawn_in(window, async move |weak, cx| {
@@ -89,6 +94,7 @@ impl View {
         .detach();
         let mut view = Self {
             images: images::Images::new(channels[0].id),
+            inspector: None,
             changes,
             pending_refresh: false,
             scroll,
@@ -104,9 +110,74 @@ impl View {
             input,
             mode: Mode::Send,
             error: None,
+            typing_sent: None,
+            typing_stop: None,
+            typing_tick: None,
         };
         view.load_images(cx);
         view
+    }
+
+    fn on_input_changed(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.mode, Mode::Send | Mode::Reply(_)) || self.db.is_none() {
+            return;
+        }
+        let empty = self.input.read(cx).value().trim().is_empty();
+        if empty {
+            self.stop_typing(cx);
+            return;
+        }
+        let channel = self.active;
+        let now = std::time::Instant::now();
+        let should_send = match self.typing_sent {
+            Some((ch, at)) => ch != channel || now.saturating_duration_since(at) >= std::time::Duration::from_secs(2),
+            None => true,
+        };
+        if should_send {
+            self.typing_sent = Some((channel, now));
+            let changes = self.changes.clone();
+            cx.background_executor()
+                .spawn(async move { changes.set_typing(channel, true).await })
+                .detach();
+        }
+        let changes = self.changes.clone();
+        let executor = cx.background_executor().clone();
+        self.typing_stop = Some(cx.spawn(async move |weak, cx| {
+            executor.timer(std::time::Duration::from_millis(3500)).await;
+            changes.set_typing(channel, false).await;
+            weak.update(cx, |v, _| {
+                if v.typing_sent.is_some_and(|(ch, _)| ch == channel) {
+                    v.typing_sent = None;
+                }
+            })
+            .ok();
+        }));
+    }
+
+    fn stop_typing(&mut self, cx: &mut Context<Self>) {
+        self.typing_stop = None;
+        if let Some((channel, _)) = self.typing_sent.take() {
+            let changes = self.changes.clone();
+            cx.background_executor()
+                .spawn(async move { changes.set_typing(channel, false).await })
+                .detach();
+        }
+    }
+
+    fn schedule_typing_tick(&mut self, cx: &mut Context<Self>) {
+        if self.changes.typing(self.active).is_empty() {
+            self.typing_tick = None;
+            return;
+        }
+        let executor = cx.background_executor().clone();
+        self.typing_tick = Some(cx.spawn(async move |weak, cx| {
+            executor.timer(std::time::Duration::from_secs(1)).await;
+            weak.update(cx, |v, cx| {
+                v.schedule_typing_tick(cx);
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     fn compose(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
@@ -167,6 +238,9 @@ impl View {
         } else {
             None
         };
+        if matches!(cmd, Command::Submit | Command::Select(_)) {
+            self.stop_typing(cx);
+        }
         let mut db = self.db.take().unwrap();
         let mut active = self.active;
         let project = self
@@ -282,6 +356,7 @@ impl View {
                     Err(e) => this.error = Some(e.to_string()),
                 }
                 this.load_images(cx);
+                this.schedule_typing_tick(cx);
                 if std::mem::take(&mut this.pending_refresh) {
                     this.run(Command::Refresh, window, cx);
                 }

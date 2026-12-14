@@ -141,6 +141,28 @@ fn authenticated_loopback() -> Result<()> {
         )
         .unwrap_or_else(|_| panic!("Image fetch timed out"))?;
     assert_eq!(fs::read(right.images(cb).path(img_hash))?, image_bytes);
+    app.foreground_executor()
+        .block_on(client.changes().set_typing(ca, true));
+    let mut saw_typing = false;
+    for _ in 0..50 {
+        if files.typing(ca).contains(&remote.author) {
+            saw_typing = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(saw_typing);
+    app.foreground_executor()
+        .block_on(client.changes().set_typing(ca, false));
+    let mut cleared = false;
+    for _ in 0..50 {
+        if files.typing(ca).is_empty() {
+            cleared = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(cleared);
     assert!(right.edit(first, "spoof").is_err());
     right.send(cb, "reply", Some(first), &[])?;
     server.changes().wake();

@@ -1267,6 +1267,7 @@ dependencies = [
  "gpui-component",
  "gpui_platform",
  "image",
+ "serde_json",
 ]
 
 [[package]]

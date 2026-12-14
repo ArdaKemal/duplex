@@ -15,7 +15,7 @@ use std::{
 };
 
 pub struct Files {
-    store: Store,
+    pub store: Store,
     pub pending: Vec<Draft>,
     transfers: HashMap<Hash, (String, Task<()>)>,
 }
@@ -77,6 +77,27 @@ pub fn prepare(
 }
 
 impl View {
+    pub fn drop_files(
+        &mut self,
+        paths: &ExternalPaths,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.db.is_none() || !matches!(self.mode, Mode::Send | Mode::Reply(_)) {
+            return;
+        }
+        let mut added = false;
+        for path in paths.paths() {
+            if path.is_file() {
+                self.files.pending.push(Draft::Path(path.clone()));
+                added = true;
+            }
+        }
+        if added {
+            cx.notify();
+        }
+    }
+
     pub fn paste_image(
         &mut self,
         _: &gpui_base::input::Paste,
@@ -201,6 +222,9 @@ impl View {
         } else {
             format!("{:.1} MB", size as f64 / 1048576.)
         };
+        let structured = inspector::is_structured(&filename);
+        let download_name = filename.clone();
+        let inspect_name = filename.clone();
         line()
             .id(("file", index))
             .text_sm()
@@ -223,9 +247,28 @@ impl View {
             )
             .child(div().text_xs().child(bytes))
             .when(label.is_empty(), |row| {
-                row.aria_label(format!("Download {filename}"))
-                    .tooltip(|w, cx| gpui_component::tooltip::Tooltip::new("Download").build(w, cx))
-                    .child(symbol(DOWNLOAD).text_color(rgb(ACCENT)))
+                row.child(
+                    div()
+                        .id(("download", index))
+                        .p_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .text_color(rgb(ACCENT))
+                        .aria_label(format!("Download {filename}"))
+                        .tooltip(|w, cx| {
+                            gpui_component::tooltip::Tooltip::new("Download").build(w, cx)
+                        })
+                        .child(symbol(DOWNLOAD).text_color(rgb(ACCENT)))
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            cx.stop_propagation();
+                            if view.files.transfers.remove(&hash).is_none() {
+                                view.save_file(peer, hash, size, &download_name, window, cx);
+                            } else {
+                                view.run(Command::Refresh, window, cx);
+                            }
+                            cx.notify();
+                        })),
+                )
             })
             .when(!label.is_empty(), |row| {
                 row.child(
@@ -238,7 +281,9 @@ impl View {
             .when(available || active.is_some(), |row| {
                 row.cursor_pointer()
                     .on_click(cx.listener(move |view, _, window, cx| {
-                        if view.files.transfers.remove(&hash).is_none() {
+                        if structured && !view.files.transfers.contains_key(&hash) {
+                            view.inspect_file(peer, hash, size, inspect_name.clone(), cx);
+                        } else if view.files.transfers.remove(&hash).is_none() {
                             view.save_file(peer, hash, size, &filename, window, cx);
                         } else {
                             view.run(Command::Refresh, window, cx);

@@ -371,9 +371,14 @@ impl Render for View {
             .text_color(rgb(TEXT))
             .font_family("Segoe UI Variable")
             .on_key_down(cx.listener(|v, e: &KeyDownEvent, _, cx| {
-                if e.keystroke.key == "escape" && v.images.lightbox.is_some() {
-                    v.images.lightbox = None;
-                    cx.notify();
+                if e.keystroke.key == "escape" {
+                    if v.images.lightbox.is_some() {
+                        v.images.lightbox = None;
+                        cx.notify();
+                    } else if v.inspector.is_some() {
+                        v.inspector = None;
+                        cx.notify();
+                    }
                 }
             }))
             .child(self.sidebar(cx))
@@ -382,26 +387,52 @@ impl Render for View {
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .flex_col()
                     .bg(rgb(CANVAS))
                     .rounded_lg()
                     .overflow_hidden()
                     .border_1()
                     .border_color(rgb(LINE))
-                    .child(header)
-                    .child(self.history(cx))
+                    .drag_over::<ExternalPaths>(|s, _, _, _| s.border_color(rgb(ACCENT)))
+                    .on_drop(cx.listener(Self::drop_files))
                     .child(
                         div()
-                            .flex_none()
-                            .px_5()
-                            .pb_5()
-                            .pt_2()
-                            .when_some(self.error.clone(), |d, e| {
-                                d.child(div().mb_2().text_color(rgb(DANGER)).child(e))
-                            })
-                            .child(self.pending_files(cx))
-                            .child(composer),
-                    ),
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(header)
+                            .child(self.history(cx))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .px_5()
+                                    .pb_5()
+                                    .pt_2()
+                                    .when_some(self.error.clone(), |d, e| {
+                                        d.child(div().mb_2().text_color(rgb(DANGER)).child(e))
+                                    })
+                                    .child(self.pending_files(cx))
+                                    .when_some(
+                                        match self.changes.typing(self.active).len() {
+                                            0 => None,
+                                            1 => Some("Peer is typing…".to_string()),
+                                            n => Some(format!("{n} peers are typing…")),
+                                        },
+                                        |d, label| {
+                                            d.child(
+                                                div()
+                                                    .mb_1()
+                                                    .px_1()
+                                                    .text_xs()
+                                                    .text_color(rgb(MUTED))
+                                                    .child(label),
+                                            )
+                                        },
+                                    )
+                                    .child(composer),
+                            ),
+                    )
+                    .when_some(self.inspector_panel(cx), |d, panel| d.child(panel)),
             )
             .when_some(self.image_lightbox(cx), |d, overlay| d.child(overlay))
     }

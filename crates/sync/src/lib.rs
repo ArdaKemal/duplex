@@ -1,6 +1,7 @@
 mod socket;
 mod tls;
 mod transfer;
+mod typing;
 pub use async_io::Timer;
 pub use quinn::{AsyncTimer, AsyncUdpSocket, Runtime};
 pub use socket::wrap_socket;
@@ -24,7 +25,12 @@ use std::{
 const MAX_FRAME: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, Default)]
-pub struct Changes(Arc<Event>, transfer::Connections, Arc<Event>);
+pub struct Changes(
+    Arc<Event>,
+    transfer::Connections,
+    Arc<Event>,
+    typing::TypingMap,
+);
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Update {
     Presence,
@@ -143,7 +149,10 @@ impl Node {
         .await?;
         let _online = self.register(peer, &connection);
         future::race(
-            self.serve_files(&connection),
+            future::race(
+                self.serve_files(&connection),
+                self.receive_typing(&connection, peer),
+            ),
             future::race(
                 self.send_loop(&mut writer, send, after),
                 self.receive_loop(&mut reader, recv, peer),
