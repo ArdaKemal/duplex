@@ -487,10 +487,8 @@ impl View {
         } else {
             status(Status::Synced, "Synced", 1.)
         };
-        let (folder, name) = match ed.path.rsplit_once('/') {
-            Some((folder, name)) => (Some(folder.to_owned()), name.to_owned()),
-            None => (None, ed.path.clone()),
-        };
+        let category = categorize_file(&ed.path);
+        let name = ed.path.rsplit('/').next().unwrap_or(&ed.path).to_owned();
 
         div()
             .flex_1()
@@ -500,37 +498,21 @@ impl View {
             .flex_col()
             .child(
                 self.l2_toolbar(active, cx)
-                    .child(icon(categorize_file(&ed.path).icon()).color(text::SECONDARY))
+                    .child(icon(category.icon()).color(category.color()))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .type_style(Type::Nav)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(if active {
-                                        text::PRIMARY
-                                    } else {
-                                        text::SECONDARY
-                                    })
-                                    .child(name),
-                            )
-                            .children(folder.map(|folder| {
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .type_style(Type::Meta)
-                                    .text_color(text::MUTED)
-                                    .child(folder)
-                            })),
+                            .truncate()
+                            .type_style(Type::Nav)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if active {
+                                text::PRIMARY
+                            } else {
+                                text::SECONDARY
+                            })
+                            .child(name),
                     )
-                    .child(state.mr_1())
                     .child(
                         button(
                             "save-editor",
@@ -547,12 +529,29 @@ impl View {
                     ),
             )
             .child(
-                div().flex_1().min_h_0().px_2().py_1().child(
+                div().flex_1().min_h_0().bg(surface::CANVAS).p_2().child(
                     Editor::new(&ed.state)
                         .h(relative(1.))
                         .appearance(false)
                         .bordered(false),
                 ),
+            )
+            .child(
+                line()
+                    .flex_none()
+                    .h(px(32.))
+                    .px_4()
+                    .border_t_1()
+                    .border_color(border::SUBTLE)
+                    .type_style(Type::Meta)
+                    .text_color(text::MUTED)
+                    .child(div().min_w_0().flex_1().truncate().child(
+                        ed.path.rsplit_once('/').map_or_else(
+                            || ed.project_name.clone(),
+                            |(folder, _)| format!("{}/{folder}", ed.project_name),
+                        ),
+                    ))
+                    .child(state),
             )
     }
 }

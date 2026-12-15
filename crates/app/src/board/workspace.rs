@@ -140,11 +140,11 @@ impl View {
             && self.current().project == Some(id);
         let agent_open = self.panes.detail == Some(Detail::AgentChat);
         let show_back = self.panes.layout.l0.is_none();
-        let wide = width >= 460.;
-        toolbar(metric::TOOLBAR)
+        let wide = width >= 480.;
+        let stacked = width < if show_back { 420. } else { 390. };
+        let title = toolbar(bg)
             .pl_4()
             .pr_3()
-            .bg(bg)
             .when(show_back, |bar| {
                 bar.child(
                     icon_button_small("l1-back", ICON_CHEVRON_LEFT, "Show board", Paint::QUIET)
@@ -154,7 +154,7 @@ impl View {
                         })),
                 )
             })
-            .child(project_badge(project_identity(&project.name), 22.))
+            .child(project_badge(project_identity(&project.name), 28.))
             .child(
                 div()
                     .min_w_0()
@@ -164,7 +164,7 @@ impl View {
                     .text_color(if active { text::PRIMARY } else { text::SECONDARY })
                     .child(project.name.clone()),
             )
-            .when(wide, |bar| {
+            .when(width >= 560., |bar| {
                 bar.child(
                     avatar_stack(
                         "project-members",
@@ -177,7 +177,9 @@ impl View {
                     .ml_1(),
                 )
             })
-            .child(div().flex_1())
+            .child(div().flex_1());
+        let actions = line()
+            .flex_none()
             .child(
                 div()
                     .flex()
@@ -215,6 +217,7 @@ impl View {
                     .selected(agent_open, Paint::SELECTED)
                     .on_click(cx.listener(|v, _, w, cx| v.open_agent_chat(w, cx))),
             )
+            .when(stacked, |row| row.child(div().flex_1()))
             .child(if wide {
                 button(
                     "new-project-file",
@@ -231,11 +234,31 @@ impl View {
                     if empty { Paint::GHOST } else { Paint::TONAL },
                 )
                 .on_click(cx.listener(move |v, _, w, cx| v.toggle_create_file(id, w, cx)))
-            })
-            .child(
-                icon_button_small("close-project-pane", ICON_CLOSE, "Close project", Paint::QUIET)
-                    .on_click(cx.listener(|v, _, _, cx| v.close_project_pane(cx))),
-            )
+            });
+        let close = icon_button_small(
+            "close-project-pane",
+            ICON_CLOSE,
+            "Close project",
+            Paint::QUIET,
+        )
+        .on_click(cx.listener(|v, _, _, cx| v.close_project_pane(cx)));
+        if stacked {
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .child(title.child(close))
+                .child(
+                    actions
+                        .h(px(metric::TOOLBAR_SECONDARY))
+                        .px_3()
+                        .gap_3()
+                        .border_b_1()
+                        .border_color(border::SUBTLE),
+                )
+        } else {
+            title.child(actions).child(close)
+        }
     }
 
     fn create_file_bar(&self, project: ProjectId, cx: &Context<Self>) -> Option<Div> {
@@ -329,8 +352,9 @@ impl View {
             .gap_1()
             // Chip padding sits outside the 20 px text margin, so labels line up with the title.
             .px_3()
-            .pt_2()
-            .pb_1()
+            .py_2()
+            .border_b_1()
+            .border_color(border::SUBTLE)
             .child(chip(0, None, counts.iter().sum()))
             .children(
                 FileCategory::ALL
@@ -371,7 +395,7 @@ impl View {
             .child(
                 div()
                     .mt_4()
-                    .type_style(Type::Section)
+                    .type_style(Type::Workspace)
                     .text_color(text::PRIMARY)
                     .child("This project is empty"),
             )
@@ -701,7 +725,8 @@ fn section_row(category: FileCategory) -> Div {
         .px_2()
         .gap_2()
         .type_style(Type::Label)
-        .text_color(text::MUTED)
+        .text_color(category.color())
+        .font_weight(FontWeight::SEMIBOLD)
         .child(category.label())
         .child(div().flex_1().mb(px(8.)).h(px(1.)).bg(border::SUBTLE))
 }

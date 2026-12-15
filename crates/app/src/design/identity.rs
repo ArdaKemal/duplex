@@ -16,16 +16,16 @@ const fn hue(r: u8, g: u8, b: u8) -> Rgba {
     }
 }
 
-/// Earthy hues, kept apart from the accent and from every semantic color.
+/// Stable project colors shared by the board and sidebar.
 const PALETTE: [Rgba; 8] = [
-    hue(0xc9, 0xb9, 0x5a), // Straw
-    hue(0xb0, 0x9b, 0xd6), // Heather
-    hue(0xd6, 0x8c, 0x60), // Terracotta
-    hue(0x8f, 0xb0, 0x8a), // Sage
-    hue(0xc9, 0x86, 0xb8), // Orchid
-    hue(0x6f, 0xb5, 0xb8), // Agave
-    hue(0xcf, 0xa4, 0x7c), // Clay
-    hue(0x8f, 0xa9, 0xc9), // Slate
+    hue(0xff, 0xd0, 0x74),
+    hue(0xab, 0xca, 0xdf),
+    hue(0xff, 0x9a, 0x76),
+    hue(0x91, 0xe6, 0xa3),
+    hue(0xff, 0x92, 0x86),
+    hue(0x69, 0xd7, 0xc1),
+    hue(0xff, 0xb4, 0x81),
+    hue(0x80, 0xba, 0xff),
 ];
 
 /// For names that say nothing about their subject, so only shapes without a strong meaning.
@@ -64,7 +64,7 @@ pub fn project_identity(name: &str) -> ProjectIdentity {
     };
     ProjectIdentity {
         icon,
-        color: PALETTE[h % PALETTE.len()],
+        color: mix(PALETTE[h % PALETTE.len()], text::MUTED, 0.22),
     }
 }
 
@@ -76,7 +76,12 @@ pub fn project_badge(identity: ProjectIdentity, size: f32) -> Div {
         .items_center()
         .justify_center()
         .size(px(size))
-        .rounded(px(size * 0.22))
-        .bg(fade(identity.color, 0.12))
+        .rounded(px(size * 0.29))
+        .bg(shade(
+            fade(identity.color, 0.13),
+            fade(identity.color, 0.06),
+        ))
+        .border_1()
+        .border_color(fade(identity.color, 0.08))
         .child(icon(identity.icon).sized(size * 0.62).color(identity.color))
 }

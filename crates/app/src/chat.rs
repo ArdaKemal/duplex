@@ -41,7 +41,9 @@ impl View {
         let channel = self.current();
         let project = channel.project.and_then(|id| self.sync.project(id));
         let (parent, glyph) = match project {
-            Some(project) if !channel.is_default => (project.name.clone(), icon(ICON_HASH)),
+            Some(project) if !channel.is_default => {
+                (project.name.clone(), icon(ICON_HASH).color(accent::BASE))
+            }
             Some(project) => {
                 let identity = project_identity(&project.name);
                 (
@@ -49,7 +51,10 @@ impl View {
                     icon(identity.icon).color(identity.color),
                 )
             }
-            None => (self.sync.workspace_name.clone(), icon(ICON_HASH)),
+            None => (
+                self.sync.workspace_name.clone(),
+                icon(ICON_HASH).color(accent::BASE),
+            ),
         };
         let mut members = match project {
             Some(project) => self.project_members(project),
@@ -66,7 +71,7 @@ impl View {
         let bar = if in_l2 {
             self.l2_toolbar(active, cx)
         } else {
-            toolbar(metric::TOOLBAR)
+            toolbar(surface::PANE_L0_BAR_ACTIVE)
         };
         bar.child(breadcrumb(parent, Some(glyph), channel.name.clone()))
             .child(div().flex_1())
@@ -111,13 +116,13 @@ impl View {
                     .flex_col()
                     .items_center()
                     .gap_1()
-                    .child(icon(ICON_CHAT).sized(24.).color(text::DISABLED))
+                    .child(symbol_tile(ICON_CHAT, semantic::INFO, 60.))
                     .child(
                         div()
                             .mt_2()
                             .max_w_full()
                             .truncate()
-                            .type_style(Type::Section)
+                            .type_style(Type::Workspace)
                             .text_color(text::PRIMARY)
                             .child(self.current().name.clone()),
                     )
@@ -176,13 +181,17 @@ impl View {
         line()
             .mt_4()
             .mb(px(2.))
-            .gap(px(12.))
-            .child(avatar(member, self.peer, 24.))
+            .gap_2()
+            .child(avatar(member, self.peer, 28.))
             .child(
                 div()
                     .type_style(Type::Nav)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(text::PRIMARY)
+                    .text_color(if author == self.peer {
+                        accent::HOVER
+                    } else {
+                        text::PRIMARY
+                    })
                     .child(self.member_display_name(author)),
             )
             .child(
@@ -303,19 +312,7 @@ impl View {
         let nothing_to_send =
             self.input.read(cx).value().trim().is_empty() && self.files.pending.is_empty();
         let submit = cx.listener(|v, _: &ClickEvent, w, cx| v.run(Command::Submit, w, cx));
-        div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .p(px(7.))
-            .rounded(radius::NODE)
-            .bg(surface::ELEVATED)
-            .border_1()
-            .border_color(if focused {
-                border::STRONG
-            } else {
-                border::DEFAULT
-            })
+        composer_frame(focused)
             .capture_action(cx.listener(Self::paste_image))
             .when(!editing, |d| {
                 d.child(

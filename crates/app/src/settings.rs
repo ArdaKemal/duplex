@@ -322,10 +322,9 @@ impl View {
                 })
         };
 
-        let header = toolbar(metric::TOOLBAR)
+        let header = toolbar(surface::PANE_L0_BAR_ACTIVE)
             .pl_4()
             .pr_3()
-            .bg(surface::PANE_L0_BAR_ACTIVE)
             .child(
                 div()
                     .flex()
@@ -347,6 +346,7 @@ impl View {
 
         let rail = div()
             .id("settings-rail")
+            .bg(surface::PANE_L1_INACTIVE)
             .w(px(200.))
             .flex_none()
             .border_r_1()
@@ -354,7 +354,7 @@ impl View {
             .p_2()
             .flex()
             .flex_col()
-            .gap(px(1.))
+            .gap_1()
             .children(SETTINGS_CATEGORIES.iter().map(|cat| {
                 let active = ui.category == *cat;
                 nav_item(cat.id(), active)
@@ -372,6 +372,14 @@ impl View {
                     .child(cat.label())
             }));
 
+        let font_sample = |sample: &'static str| {
+            div()
+                .mt_1()
+                .truncate()
+                .type_style(Type::Message)
+                .text_color(text::SECONDARY)
+                .child(sample)
+        };
         let content = match ui.category {
             SettingsCategory::Appearance => div()
                 .flex()
@@ -383,7 +391,8 @@ impl View {
                         .flex_col()
                         .gap_1()
                         .child(field_label("UI font"))
-                        .child(font_field(&ui.ui_font)),
+                        .child(font_field(&ui.ui_font))
+                        .child(font_sample("The quick brown fox jumps over the lazy dog.")),
                 )
                 .child(
                     div()
@@ -391,7 +400,8 @@ impl View {
                         .flex_col()
                         .gap_1()
                         .child(field_label("Monospace font"))
-                        .child(font_field(&ui.mono_font)),
+                        .child(font_field(&ui.mono_font))
+                        .child(font_sample("let scale = 1.0 / 256.0;").mono(cx)),
                 ),
             SettingsCategory::Network => div()
                 .flex()
@@ -458,43 +468,47 @@ impl View {
             .bg(surface::PANE_L0_ACTIVE)
             .child(header)
             .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .child(rail)
-                    .child(
-                        div()
-                            .id("settings-scroll")
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .px_6()
-                            .py_5()
-                            .child(
-                                div()
-                                    .max_w(px(480.))
-                                    .flex()
-                                    .flex_col()
-                                    .gap_4()
-                                    .child(
+                div().flex_1().min_h_0().flex().child(rail).child(
+                    div()
+                        .id("settings-scroll")
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .px_6()
+                        .py_5()
+                        .child(
+                            div()
+                                .max_w(px(540.))
+                                .flex()
+                                .flex_col()
+                                .gap_4()
+                                .child(
+                                    line()
+                                        .gap_3()
+                                        .type_style(Type::Workspace)
+                                        .text_color(text::PRIMARY)
+                                        .child(symbol_tile(ui.category.icon(), accent::BASE, 36.))
+                                        .child(ui.category.label()),
+                                )
+                                .child(
+                                    content
+                                        .p_5()
+                                        .rounded(radius::NODE)
+                                        .border_1()
+                                        .border_color(border::DEFAULT)
+                                        .bg(surface::WORKSPACE),
+                                )
+                                .when_some(ui.error.clone(), |d, e| {
+                                    d.child(
                                         div()
-                                            .type_style(Type::Section)
-                                            .text_color(text::PRIMARY)
-                                            .child(ui.category.label()),
+                                            .type_style(Type::Meta)
+                                            .text_color(semantic::ERROR)
+                                            .child(e),
                                     )
-                                    .child(content)
-                                    .when_some(ui.error.clone(), |d, e| {
-                                        d.child(
-                                            div()
-                                                .type_style(Type::Meta)
-                                                .text_color(semantic::ERROR)
-                                                .child(e),
-                                        )
-                                    }),
-                            ),
-                    ),
+                                }),
+                        ),
+                ),
             )
     }
 

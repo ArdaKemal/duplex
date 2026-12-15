@@ -418,7 +418,7 @@ impl View {
             }
             _ => inspector.format.to_string(),
         };
-        let header = toolbar(metric::TOOLBAR)
+        let header = toolbar(surface::PANE_L0_BAR_ACTIVE)
             .pl_4()
             .pr_2()
             .child(icon(categorize_file(&inspector.name).icon()).color(text::SECONDARY))
@@ -475,27 +475,25 @@ impl View {
                         .border_color(border::SUBTLE)
                         .rounded(radius::NAV)
                         .overflow_hidden();
-                    table = table.child(
-                        div()
-                            .flex()
-                            .bg(surface::ELEVATED)
-                            .children((0..t.cols).map(|col| {
-                                div()
-                                    .flex_1()
-                                    .min_w(px(88.))
-                                    .px_2()
-                                    .py_1()
-                                    .type_style(Type::Meta)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(text::PRIMARY)
-                                    .truncate()
-                                    .child(t.header(col).to_owned())
-                            })),
-                    );
+                    table = table.child(div().flex().bg(surface::HOVER).children((0..t.cols).map(
+                        |col| {
+                            div()
+                                .flex_1()
+                                .min_w(px(88.))
+                                .px_2()
+                                .py_1()
+                                .type_style(Type::Meta)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(text::PRIMARY)
+                                .truncate()
+                                .child(t.header(col).to_owned())
+                        },
+                    )));
                     for row in 0..row_count.min(MAX_TABLE_ROWS) {
                         table = table.child(
                             div()
                                 .flex()
+                                .when(row % 2 == 1, |d| d.bg(wash::REST))
                                 .border_t_1()
                                 .border_color(border::SUBTLE)
                                 .children((0..t.cols).map(|col| {
@@ -533,9 +531,9 @@ impl View {
                 .flex_none()
                 .flex()
                 .flex_col()
-                .bg(surface::WORKSPACE)
+                .bg(surface::PANE_L2_ACTIVE)
                 .border_l_1()
-                .border_color(border::SUBTLE)
+                .border_color(border::DEFAULT)
                 .child(header)
                 .child(
                     div()

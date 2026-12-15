@@ -294,33 +294,33 @@ impl View {
 
     pub(super) fn l2_toolbar(&self, active: bool, cx: &Context<Self>) -> Div {
         let show_back = self.panes.layout.l1.is_none() && self.panes.layout.l0.is_none();
-        toolbar(metric::TOOLBAR)
-            .pl_4()
-            .pr_3()
-            .bg(if active {
-                surface::PANE_L2_ACTIVE
-            } else {
-                surface::PANE_L2_INACTIVE
-            })
-            .when(show_back, |bar| {
-                bar.child(
-                    icon_button_small("l2-back", ICON_CHEVRON_LEFT, "Back", Paint::QUIET).on_click(
-                        cx.listener(|v, _, _, cx| {
-                            v.panes.active = if v.sync.selected.is_some() {
-                                Pane::L1
-                            } else {
-                                Pane::L0
-                            };
-                            cx.notify();
-                        }),
-                    ),
-                )
-            })
+        toolbar(if active {
+            surface::PANE_L2_ACTIVE
+        } else {
+            surface::PANE_L2_INACTIVE
+        })
+        .pl_4()
+        .pr_3()
+        .when(show_back, |bar| {
+            bar.child(
+                icon_button_small("l2-back", ICON_CHEVRON_LEFT, "Back", Paint::QUIET).on_click(
+                    cx.listener(|v, _, _, cx| {
+                        v.panes.active = if v.sync.selected.is_some() {
+                            Pane::L1
+                        } else {
+                            Pane::L0
+                        };
+                        cx.notify();
+                    }),
+                ),
+            )
+        })
     }
 
     pub(super) fn l2_mode_switcher(&self, cx: &Context<Self>) -> Div {
         let current = self.panes.detail;
         let has_file = self.editor.is_some();
+        let compact = self.panes.layout.l2.is_some_and(|w| w < 490.);
         let selected_project = self.sync.selected_project().map(|p| p.id);
         let tab = |id: &'static str, glyph: Glyph, label: &'static str, selected: bool| {
             control(id, Paint::QUIET)
@@ -331,12 +331,13 @@ impl View {
                 .gap(px(5.))
                 .rounded(radius::CONTROL)
                 .type_style(Type::Label)
-                .child(icon(glyph).small().color(if selected {
-                    accent::BASE
-                } else {
-                    text::MUTED
-                }))
-                .child(label)
+                .child(
+                    icon(glyph)
+                        .small()
+                        .color(if selected { accent::BASE } else { text::MUTED }),
+                )
+                .when(compact, |tab| tab.tip(label).aria_label(label))
+                .when(!compact, |tab| tab.child(label))
         };
         div()
             .flex()
@@ -433,10 +434,9 @@ impl View {
         } else {
             surface::PANE_L0_BAR
         };
-        let header = toolbar(metric::TOOLBAR)
+        let header = toolbar(bar_bg)
             .pl_4()
             .pr_3()
-            .bg(bar_bg)
             .child(
                 div()
                     .flex()
@@ -450,10 +450,14 @@ impl View {
                     } else {
                         text::SECONDARY
                     })
-                    .child(div().min_w_0().truncate().child(self.sync.workspace_name.clone())),
+                    .child(icon(ICON_BOARD).color(accent::BASE))
+                    .when(width >= 300., |d| d.child("Board")),
             )
+            .when(!self.sync.projects.is_empty(), |bar| {
+                bar.child(self.canvas_controls(cx))
+            })
             .child(div().flex_1())
-            .when(width >= 360., |bar| {
+            .when(width >= 530., |bar| {
                 bar.child(avatar_stack(
                     "board-members",
                     online,
@@ -463,21 +467,24 @@ impl View {
                     bar_bg,
                 ))
             })
-            .child(
-                if width >= 340. {
-                    button("board-new-project", Paint::PRIMARY)
-                        .on_click(cx.listener(|v, _, w, cx| {
-                            v.run(Command::Open(Kind::Project), w, cx);
-                        }))
-                        .child(icon(ICON_PLUS).small())
-                        .child("New project")
-                } else {
-                    icon_button_with("board-new-project", ICON_PLUS, "New project", Paint::PRIMARY)
-                        .on_click(cx.listener(|v, _, w, cx| {
-                            v.run(Command::Open(Kind::Project), w, cx);
-                        }))
-                },
-            );
+            .child(if width >= 390. {
+                button("board-new-project", Paint::PRIMARY)
+                    .on_click(cx.listener(|v, _, w, cx| {
+                        v.run(Command::Open(Kind::Project), w, cx);
+                    }))
+                    .child(icon(ICON_PLUS).small())
+                    .child("New project")
+            } else {
+                icon_button_with(
+                    "board-new-project",
+                    ICON_PLUS,
+                    "New project",
+                    Paint::PRIMARY,
+                )
+                .on_click(cx.listener(|v, _, w, cx| {
+                    v.run(Command::Open(Kind::Project), w, cx);
+                }))
+            });
 
         div()
             .relative()

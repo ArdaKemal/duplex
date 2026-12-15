@@ -68,7 +68,7 @@ pub fn apply_theme(ui_font: Option<&str>, mono_font: Option<&str>, cx: &mut App)
         // Opaque, because long lines scroll underneath it.
         Arc::make_mut(&mut theme.highlight_theme)
             .style
-            .editor_gutter_background = Some(surface::WORKSPACE.into());
+            .editor_gutter_background = Some(surface::CANVAS.into());
 
         let c = &mut theme.colors;
         c.background = surface::MODAL.into();
@@ -77,10 +77,10 @@ pub fn apply_theme(ui_font: Option<&str>, mono_font: Option<&str>, cx: &mut App)
         c.input = border::STRONG.into();
         c.popover = surface::POPOVER.into();
         c.popover_foreground = text::PRIMARY.into();
-        c.primary = accent::BASE.into();
-        c.primary_hover = accent::HOVER.into();
-        c.primary_active = accent::PRESSED.into();
-        c.primary_foreground = accent::FOREGROUND.into();
+        c.primary = accent::ACTION.into();
+        c.primary_hover = accent::ACTION_HOVER.into();
+        c.primary_active = accent::ACTION_PRESSED.into();
+        c.primary_foreground = text::PRIMARY.into();
         c.secondary = surface::NODE.into();
         c.secondary_hover = surface::HOVER.into();
         c.secondary_active = surface::PRESSED.into();

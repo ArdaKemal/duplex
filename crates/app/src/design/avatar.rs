@@ -15,9 +15,9 @@ const HUES: [Rgba; 6] = [
     semantic::COLLABORATION,
     semantic::WARNING,
     Rgba {
-        r: 0.788,
-        g: 0.525,
-        b: 0.722,
+        r: 1.,
+        g: 0.62,
+        b: 0.56,
         a: 1.,
     },
     Rgba {
@@ -53,7 +53,10 @@ pub fn avatar(member: Member, local: PeerId, size: f32) -> Div {
     } else {
         (surface::PRESSED, text::SECONDARY)
     };
-    disc(size).bg(fill).text_color(label_color).child(label)
+    disc(size)
+        .bg(shade(mix(fill, text::PRIMARY, 0.07), fill))
+        .text_color(label_color)
+        .child(label)
 }
 
 fn disc(size: f32) -> Div {

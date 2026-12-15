@@ -134,8 +134,8 @@ impl View {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px_5()
-                    .py_4()
+                    .px_6()
+                    .py_5()
                     .flex()
                     .flex_col()
                     .gap_5()
@@ -174,16 +174,9 @@ impl View {
         _window: &mut Window,
         cx: &Context<Self>,
     ) -> Div {
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
+        toolbar(surface::PANE_L0_BAR_ACTIVE)
             .gap_3()
-            .h(px(metric::TOOLBAR))
-            .px_5()
-            .border_b_1()
-            .border_color(border::SUBTLE)
-            .child(icon(ICON_MEMBERS).color(text::SECONDARY))
+            .child(symbol_tile(ICON_MEMBERS, accent::BASE, 32.))
             .child(
                 div()
                     .type_style(Type::Section)
@@ -307,9 +300,9 @@ impl View {
                     .flex()
                     .flex_col()
                     .rounded(radius::NODE)
-                    .bg(surface::ELEVATED)
+                    .bg(shade(surface::ELEVATED, surface::PANE_L2_ACTIVE))
                     .border_1()
-                    .border_color(border::SUBTLE)
+                    .border_color(border::DEFAULT)
                     .children(pending.iter().enumerate().map(|(i, req)| {
                         let dev = req.device;
                         let key = dev.peer_id().0.as_u128() as u64;
@@ -392,9 +385,9 @@ impl View {
                     .flex()
                     .flex_col()
                     .rounded(radius::NODE)
-                    .bg(surface::ELEVATED)
+                    .bg(shade(surface::ELEVATED, surface::PANE_L2_ACTIVE))
                     .border_1()
-                    .border_color(border::SUBTLE)
+                    .border_color(border::DEFAULT)
                     .children(pending.iter().enumerate().map(|(i, req)| {
                         let pk = req.pubkey;
                         let key = pk.peer_id().0.as_u128() as u64;
@@ -474,8 +467,8 @@ impl View {
                     .flex()
                     .items_center()
                     .h(px(24.))
-                    .type_style(Type::Label)
-                    .text_color(text::MUTED)
+                    .type_style(Type::Section)
+                    .text_color(text::PRIMARY)
                     .child("Members"),
             )
             .child(
@@ -483,9 +476,9 @@ impl View {
                     .flex()
                     .flex_col()
                     .rounded(radius::NODE)
-                    .bg(surface::ELEVATED)
+                    .bg(shade(surface::ELEVATED, surface::PANE_L2_ACTIVE))
                     .border_1()
-                    .border_color(border::SUBTLE)
+                    .border_color(border::DEFAULT)
                     .children(members.iter().enumerate().map(|(i, member)| {
                         self.member_row(i, member, local_uid, online_set, is_owner, cx)
                     })),
@@ -725,8 +718,8 @@ impl View {
                     .child(
                         div()
                             .flex_1()
-                            .type_style(Type::Label)
-                            .text_color(text::MUTED)
+                            .type_style(Type::Section)
+                            .text_color(text::PRIMARY)
                             .child("Your devices"),
                     )
                     .child(
@@ -741,9 +734,9 @@ impl View {
                     .flex()
                     .flex_col()
                     .rounded(radius::NODE)
-                    .bg(surface::ELEVATED)
+                    .bg(shade(surface::ELEVATED, surface::PANE_L2_ACTIVE))
                     .border_1()
-                    .border_color(border::SUBTLE)
+                    .border_color(border::DEFAULT)
                     .children(devices.iter().enumerate().map(|(i, dev)| {
                         let pk = dev.public_key;
                         let is_this = local_pk == Some(pk);
@@ -845,9 +838,9 @@ impl View {
                     .flex()
                     .flex_col()
                     .rounded(radius::NODE)
-                    .bg(surface::ELEVATED)
+                    .bg(shade(surface::ELEVATED, surface::PANE_L2_ACTIVE))
                     .border_1()
-                    .border_color(border::SUBTLE)
+                    .border_color(border::DEFAULT)
                     .children(invites.iter().enumerate().map(|(i, inv)| {
                         let id = inv.invite_id;
                         let key = u64::from_be_bytes([
@@ -1326,7 +1319,7 @@ impl View {
     }
 }
 
-/// Crisp, device-pixel-snapped QR code rendered with Cactus semantic high-contrast tokens.
+/// Crisp, device-pixel-snapped QR code rendered with high-contrast theme tokens.
 fn qr_card(width: usize, modules: Vec<bool>) -> Div {
     let quiet = 3usize;
     let total = width + quiet * 2;

@@ -7,6 +7,21 @@ use gpui_component::{
 };
 use std::rc::Rc;
 
+/// Tinted icon well for section headings and empty states.
+pub fn symbol_tile(glyph: Glyph, color: Rgba, size: f32) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(size))
+        .rounded(px(size * 0.3))
+        .bg(shade(fade(color, 0.1), fade(color, 0.04)))
+        .border_1()
+        .border_color(fade(color, 0.12))
+        .child(icon(glyph).sized(size * 0.52).color(color))
+}
+
 pub fn line() -> Div {
     div().flex().items_center().gap_2()
 }
@@ -54,19 +69,19 @@ pub struct Paint {
 
 impl Paint {
     pub const PRIMARY: Self = Self {
-        rest: Look::new(accent::BASE, accent::FOREGROUND),
-        hover: Look::new(accent::HOVER, accent::FOREGROUND),
-        pressed: accent::PRESSED,
+        rest: Look::new(accent::ACTION, text::PRIMARY).bordered(border::STRONG),
+        hover: Look::new(accent::ACTION_HOVER, text::PRIMARY).bordered(border::SELECTED),
+        pressed: accent::ACTION_PRESSED,
     };
-    /// Creation inside a panel: green, but a step below the one primary button.
+    /// Secondary creation actions inside panels.
     pub const TONAL: Self = Self {
-        rest: Look::new(accent::SUBTLE, accent::BASE),
+        rest: Look::new(accent::SUBTLE, accent::BASE).bordered(accent::SELECTED_HOVER),
         hover: Look::new(accent::SELECTED_HOVER, accent::HOVER),
         pressed: accent::SUBTLE,
     };
     pub const SECONDARY: Self = Self {
-        rest: Look::new(wash::REST, text::PRIMARY),
-        hover: Look::new(wash::PRESSED, text::PRIMARY),
+        rest: Look::new(wash::REST, text::PRIMARY).bordered(wash::PRESSED),
+        hover: Look::new(wash::PRESSED, text::PRIMARY).bordered(wash::STRONG),
         pressed: wash::STRONG,
     };
     /// One of several equal answers, such as the sides of a conflict.
@@ -96,13 +111,13 @@ impl Paint {
     };
     /// A file inside a message.
     pub const ATTACHMENT: Self = Self {
-        rest: Look::new(surface::ELEVATED, text::PRIMARY).bordered(border::SUBTLE),
-        hover: Look::new(surface::NODE, text::PRIMARY).bordered(border::DEFAULT),
+        rest: Look::new(surface::ELEVATED, text::PRIMARY).bordered(border::DEFAULT),
+        hover: Look::new(surface::HOVER, text::PRIMARY).bordered(border::STRONG),
         pressed: surface::ELEVATED,
     };
     /// The frame around a picture.
     pub const PHOTO: Self = Self {
-        rest: Look::new(surface::ELEVATED, text::PRIMARY).bordered(border::SUBTLE),
+        rest: Look::new(surface::ELEVATED, text::PRIMARY).bordered(border::DEFAULT),
         hover: Look::new(surface::ELEVATED, text::PRIMARY).bordered(border::STRONG),
         pressed: surface::ELEVATED,
     };
@@ -342,15 +357,15 @@ pub fn icon_button_small(
         .child(icon(glyph).small())
 }
 
-/// A 32 px navigation row with a 16 px leading icon.
+/// A navigation row with a 16 px leading icon.
 pub fn nav_item(id: impl Into<ElementId>, selected: bool) -> Control {
     control(id, Paint::GHOST)
         .selected(selected, Paint::SELECTED)
         .flex_none()
         .h(px(metric::ROW))
-        .pl(px(7.))
-        .pr(px(5.))
-        .gap_2()
+        .pl(px(10.))
+        .pr(px(8.))
+        .gap(px(10.))
         .rounded(radius::NAV)
         .type_style(Type::Nav)
 }
@@ -440,6 +455,22 @@ pub fn drop_overlay(group: &'static str, label: impl Into<SharedString>) -> Div 
         .child(label.into())
 }
 
+/// Shared message and agent input surface.
+pub fn composer_frame(focused: bool) -> Div {
+    line()
+        .gap_2()
+        .p_2()
+        .rounded(radius::NODE)
+        .bg(surface::ELEVATED)
+        .border_1()
+        .border_color(if focused {
+            border::SELECTED
+        } else {
+            border::DEFAULT
+        })
+        .shadow(node_shadow())
+}
+
 /// A labelled field in a panel: the frame around an unstyled input.
 pub fn field() -> Div {
     div()
@@ -455,14 +486,15 @@ pub fn field() -> Div {
         .border_color(border::STRONG)
 }
 
-/// The bar at the top of a region: 48 px for the window, 44 px inside it.
-pub fn toolbar(height: f32) -> Div {
+/// The bar at the top of a region.
+pub fn toolbar(base: Rgba) -> Div {
     div()
         .flex()
         .flex_none()
         .items_center()
         .gap_2()
-        .h(px(height))
+        .h(px(metric::TOOLBAR))
+        .bg(base)
         .px_5()
         .border_b_1()
         .border_color(border::SUBTLE)

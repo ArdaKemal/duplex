@@ -264,6 +264,7 @@ impl View {
         } else {
             (ICON_DOWNLOAD, "Download")
         };
+        let category = categorize_file(&filename);
         let structured = inspector::is_structured(&filename);
         let download_name = filename.clone();
         let label = filename.clone();
@@ -271,8 +272,8 @@ impl View {
             .disabled(!usable)
             .max_w(px(400.))
             .my_1()
-            .h(px(40.))
-            .pl_3()
+            .h(px(46.))
+            .pl_2()
             .pr(px(7.))
             .gap_2()
             .rounded(radius::NAV)
@@ -288,7 +289,7 @@ impl View {
                     cx.notify();
                 }))
             })
-            .child(icon(categorize_file(&label).icon()).color(text::SECONDARY))
+            .child(symbol_tile(category.icon(), category.color(), 28.))
             .child(div().min_w_0().flex_1().truncate().child(label))
             .child(
                 div()

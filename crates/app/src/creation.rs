@@ -54,8 +54,20 @@ impl View {
             let cancel = owner.clone();
             let confirm = owner.clone();
             dialog
-                .w(px(392.))
-                .title(title.clone())
+                .w(px(416.))
+                .title(
+                    line()
+                        .type_style(Type::Workspace)
+                        .child(symbol_tile(
+                            match kind {
+                                Kind::Project => ICON_FOLDER,
+                                Kind::Channel(_) => ICON_HASH,
+                            },
+                            accent::BASE,
+                            32.,
+                        ))
+                        .child(div().min_w_0().truncate().child(title.clone())),
+                )
                 .close_button(false)
                 .keyboard(!saving)
                 .overlay_closable(!saving)
@@ -68,7 +80,7 @@ impl View {
                 })
                 .child(
                     Input::new(&field)
-                        .mt_1()
+                        .mt_2()
                         .rounded(radius::BUTTON)
                         .disabled(saving),
                 )

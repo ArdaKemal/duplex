@@ -56,7 +56,8 @@ pub struct AgentChatUi {
 
 impl AgentChatUi {
     pub fn new(window: &mut Window, cx: &mut Context<View>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Ask about project files…"));
+        let input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Ask about project files…"));
         let sub = cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
             InputEvent::PressEnter { .. } => this.submit_agent_prompt(window, cx),
             InputEvent::Change => cx.notify(),
@@ -370,7 +371,7 @@ impl View {
 
         let header = self
             .l2_toolbar(active, cx)
-            .child(icon(ICON_SPARKLES).small().color(accent::BASE))
+            .child(icon(ICON_SPARKLES).color(semantic::COLLABORATION))
             .child(
                 div()
                     .min_w_0()
@@ -420,22 +421,12 @@ impl View {
                 .justify_center()
                 .px_6()
                 .pb_5()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(40.))
-                        .rounded(radius::NODE)
-                        .bg(surface::ELEVATED)
-                        .border_1()
-                        .border_color(border::SUBTLE)
-                        .child(icon(ICON_SPARKLES).sized(20.).color(accent::BASE)),
-                )
+                .child(symbol_tile(ICON_SPARKLES, semantic::COLLABORATION, 60.))
                 .child(
                     div()
                         .mt_3()
-                        .type_style(Type::Section)
+                        .type_style(Type::Workspace)
+                        .text_center()
                         .text_color(text::PRIMARY)
                         .child(format!("Ask about {scope_name}")),
                 )
@@ -551,34 +542,17 @@ impl View {
                 .on_click(cx.listener(|v, _, w, cx| v.submit_agent_prompt(w, cx)))
         };
 
-        let composer = div()
-            .flex_none()
-            .px_4()
-            .pb_4()
-            .pt_2()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .p(px(7.))
-                    .rounded(radius::NODE)
-                    .bg(surface::ELEVATED)
-                    .border_1()
-                    .border_color(if focused {
-                        border::STRONG
-                    } else {
-                        border::DEFAULT
-                    })
-                    .child(
-                        div().flex_1().min_w_0().pl_1().child(
-                            Input::new(&self.agent_chat.input)
-                                .appearance(false)
-                                .type_style(Type::Message),
-                        ),
-                    )
-                    .child(action_btn),
-            );
+        let composer = div().flex_none().px_4().pb_4().pt_2().child(
+            composer_frame(focused)
+                .child(
+                    div().flex_1().min_w_0().pl_1().child(
+                        Input::new(&self.agent_chat.input)
+                            .appearance(false)
+                            .type_style(Type::Message),
+                    ),
+                )
+                .child(action_btn),
+        );
 
         div()
             .flex_1()

@@ -78,7 +78,7 @@ impl View {
             .flex_col()
             .flex_none()
             .w(px(metric::SIDEBAR))
-            .bg(surface::SIDEBAR)
+            .bg(shade(surface::SIDEBAR, surface::APP))
             .child(
                 div()
                     .id("workspace-root-header")
@@ -93,7 +93,7 @@ impl View {
                     .child(logo())
                     .child(
                         div()
-                            .type_style(Type::Section)
+                            .type_style(Type::Workspace)
                             .text_color(text::PRIMARY)
                             .child("Duplex"),
                     ),
@@ -106,8 +106,9 @@ impl View {
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .gap(px(1.))
-                    .px_2()
+                    .gap(px(2.))
+                    .px(px(10.))
+                    .pt_2()
                     .pb_3()
                     .child(section_label(
                         "Workspace",
@@ -144,7 +145,7 @@ impl View {
                     )
                     .child(
                         section_label("Projects", add("add-project", "New project", Kind::Project))
-                            .mt_3(),
+                            .mt_5(),
                     )
                     .children(projects.iter().map(|(place, c)| {
                         let project = place.and_then(|i| self.sync.projects.get(i));
@@ -200,7 +201,7 @@ impl View {
             .group(group.clone())
             .relative()
             .on_click(cx.listener(move |v, _, _, cx| v.select_board_project(project_id, cx)))
-            .child(icon(identity.icon).color(identity.color))
+            .child(icon(identity.icon).color(mix(identity.color, text::MUTED, 0.4)))
             .child(
                 div()
                     .flex_1()
@@ -260,21 +261,34 @@ impl View {
             .flex_none()
             .items_center()
             .gap_2()
-            .h(px(metric::TOOLBAR_SECONDARY))
+            .h(px(60.))
+            .bg(surface::PANE_L0_BAR)
             .pl(px(14.))
             .pr_2()
             .border_t_1()
             .border_color(border::SUBTLE)
             .cursor_pointer()
             .on_click(cx.listener(|v, _, w, cx| v.run(Command::ShowUsers, w, cx)))
-            .child(avatar(local, self.peer, metric::AVATAR))
+            .child(
+                div().relative().child(avatar(local, self.peer, 32.)).child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .right_0()
+                        .size(px(10.))
+                        .rounded_full()
+                        .border_2()
+                        .border_color(surface::PANE_L0_BAR)
+                        .bg(semantic::SUCCESS),
+                ),
+            )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     .type_style(Type::Nav)
-                    .text_color(text::SECONDARY)
+                    .text_color(text::PRIMARY)
                     .child(own_name),
             )
             .child({
@@ -297,14 +311,14 @@ impl View {
     }
 }
 
-/// Two offset lanes on a green tile.
+/// Two offset lanes on a graphite tile.
 fn logo() -> Div {
     let lane = || {
         div()
             .w(px(3.))
-            .h(px(12.))
+            .h(px(16.))
             .rounded_full()
-            .bg(accent::FOREGROUND)
+            .bg(text::PRIMARY)
     };
     div()
         .flex()
@@ -312,9 +326,11 @@ fn logo() -> Div {
         .items_center()
         .justify_center()
         .gap(px(2.))
-        .size(px(20.))
+        .size(px(28.))
         .rounded(radius::BUTTON)
-        .bg(accent::BASE)
+        .bg(surface::ELEVATED)
+        .border_1()
+        .border_color(border::DEFAULT)
         .child(lane().mb(px(2.)))
         .child(lane().mt(px(2.)))
 }
@@ -328,7 +344,7 @@ fn section_label(label: &'static str, action: Control) -> Div {
         .flex()
         .flex_none()
         .items_center()
-        .h(px(28.))
+        .h(px(30.))
         .pl_2()
         .pr(px(4.))
         .type_style(Type::Label)

@@ -2,17 +2,17 @@
 //! connections are routed. Everything here is in graph units, which are logical pixels at
 //! 100% zoom, with the origin at the top center of the root node.
 
-pub const ROOT_HEIGHT: f32 = 64.;
+pub const ROOT_HEIGHT: f32 = 72.;
 pub const ROOT_MAX_WIDTH: f32 = 360.;
-pub const NODE_WIDTH: f32 = 216.;
-pub const NODE_HEIGHT: f32 = 108.;
+pub const NODE_WIDTH: f32 = 228.;
+pub const NODE_HEIGHT: f32 = 112.;
 pub const GAP: f32 = 24.;
 /// Vertical spacing between stacked nodes in 1-column spine mode.
 pub const VERTICAL_GAP: f32 = 16.;
 /// Horizontal offset from the left spine to each node in 1-column mode.
 pub const SPINE_INSET: f32 = 24.;
 /// Between the root and the first row, and between rows. Connections run through the middle.
-pub const DROP: f32 = 44.;
+pub const DROP: f32 = 48.;
 pub const CORNER: f32 = 8.;
 
 /// Names are unreadable below this, so fitting stops here too and larger graphs are panned.
@@ -149,10 +149,6 @@ impl Layout {
             .min((height - 2. * MARGIN) / self.height)
             .min(1.)
     }
-
-    fn fit_width(&self, width: f32) -> f32 {
-        ((width - 2. * MARGIN) / self.width).min(1.)
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -165,17 +161,7 @@ pub struct Camera {
 
 impl Camera {
     pub fn fitted(layout: &Layout, width: f32, height: f32) -> Self {
-        let raw = if layout.is_vertical() {
-            let full = layout.fit(width, height);
-            if full < DETAIL_ZOOM {
-                // Keep vertical cards readable and let the user pan/scroll downward.
-                layout.fit_width(width)
-            } else {
-                full
-            }
-        } else {
-            layout.fit(width, height)
-        };
+        let raw = layout.fit(width, height);
         // Whole percentages keep glyph sizes, and so the glyph atlas, bounded.
         let zoom = (raw.clamp(MIN_ZOOM, 1.) * 100.).floor() / 100.;
         Self::at(layout, width, height, zoom)
@@ -389,6 +375,15 @@ mod tests {
             assert!(spots[i].y >= spots[i - 1].y + NODE_HEIGHT + VERTICAL_GAP - 0.01);
         }
         assert!(layout.spine_x() < spots[0].x);
+    }
+
+    #[test]
+    fn compact_spine_fits_all_projects_when_details_would_overflow() {
+        let layout = Layout::choose(5, 288., 532.);
+        let camera = Camera::fitted(&layout, 288., 532.);
+        assert!(layout.is_vertical());
+        assert!(camera.zoom >= MIN_ZOOM && camera.zoom < DETAIL_ZOOM);
+        assert!(camera.y + layout.height * camera.zoom <= 532.);
     }
 
     #[test]

@@ -34,37 +34,46 @@ pub mod surface {
     use super::*;
 
     /// Recessed tray behind everything.
-    pub const APP: Rgba = hex(0x0b0d0c);
+    pub const APP: Rgba = hex(0x000000);
     /// Quiet left rail seated on the tray.
-    pub const SIDEBAR: Rgba = hex(0x0e110f);
+    pub const SIDEBAR: Rgba = hex(0x0c0c0c);
     /// Default graph canvas / recessed input well.
-    pub const CANVAS: Rgba = hex(0x101411);
+    pub const CANVAS: Rgba = hex(0x070707);
     /// Full-screen sheets (Users, workspace chat).
-    pub const WORKSPACE: Rgba = hex(0x171c19);
+    pub const WORKSPACE: Rgba = hex(0x111111);
     /// Vertical pane surfaces: stepped tonal elevation from recessed L0 to elevated L2,
     /// where inactive panes recede and the active layer lifts off the tray.
-    pub const PANE_L0_INACTIVE: Rgba = hex(0x101411);
-    pub const PANE_L0_ACTIVE: Rgba = hex(0x131815);
-    pub const PANE_L0_BAR: Rgba = hex(0x131714);
-    pub const PANE_L0_BAR_ACTIVE: Rgba = hex(0x171c19);
-    pub const PANE_L1_INACTIVE: Rgba = hex(0x141815);
-    pub const PANE_L1_ACTIVE: Rgba = hex(0x191f1b);
-    pub const PANE_L2_INACTIVE: Rgba = hex(0x171c18);
-    pub const PANE_L2_ACTIVE: Rgba = hex(0x1e2420);
+    pub const PANE_L0_INACTIVE: Rgba = hex(0x070707);
+    pub const PANE_L0_ACTIVE: Rgba = hex(0x0a0a0a);
+    pub const PANE_L0_BAR: Rgba = hex(0x101010);
+    pub const PANE_L0_BAR_ACTIVE: Rgba = hex(0x121212);
+    pub const PANE_L1_INACTIVE: Rgba = hex(0x0e0e0e);
+    pub const PANE_L1_ACTIVE: Rgba = hex(0x121212);
+    pub const PANE_L2_INACTIVE: Rgba = hex(0x101010);
+    pub const PANE_L2_ACTIVE: Rgba = hex(0x141414);
     /// Layer 2, fields, composers and attached panels.
-    pub const ELEVATED: Rgba = hex(0x232925);
+    pub const ELEVATED: Rgba = hex(0x1b1b1b);
     /// Layer 3, objects that can be picked up or selected.
-    pub const NODE: Rgba = hex(0x202521);
-    pub const HOVER: Rgba = hex(0x272d28);
-    pub const PRESSED: Rgba = hex(0x303731);
-    pub const NODE_SELECTED: Rgba = mix(NODE, accent::BASE, 0.08);
-    pub const NODE_SELECTED_HOVER: Rgba = mix(NODE, accent::BASE, 0.12);
+    pub const NODE: Rgba = hex(0x191919);
+    pub const HOVER: Rgba = hex(0x2b2b2b);
+    pub const PRESSED: Rgba = hex(0x353535);
+    pub const NODE_SELECTED: Rgba = mix(NODE, accent::BASE, 0.025);
+    pub const NODE_SELECTED_HOVER: Rgba = mix(NODE, accent::BASE, 0.055);
     /// Layer 4, menus and tooltips. Layer 5, dialogs.
-    pub const POPOVER: Rgba = hex(0x232824);
-    pub const MODAL: Rgba = hex(0x1e231f);
-    pub const SCRIM: Rgba = fade(hex(0x080a09), 0.62);
+    pub const POPOVER: Rgba = hex(0x232323);
+    pub const MODAL: Rgba = hex(0x1b1b1b);
+    pub const SCRIM: Rgba = fade(hex(0x000000), 0.62);
     /// Denser, so nothing competes with the picture.
-    pub const LIGHTBOX: Rgba = fade(hex(0x080a09), 0.9);
+    pub const LIGHTBOX: Rgba = fade(hex(0x000000), 0.9);
+}
+
+/// A restrained shift in light across larger surfaces.
+pub fn shade(top: Rgba, bottom: Rgba) -> gpui::Background {
+    gpui::linear_gradient(
+        180.,
+        gpui::linear_color_stop(top, 0.),
+        gpui::linear_color_stop(bottom, 1.),
+    )
 }
 
 /// Neutral washes for controls that sit on more than one surface.
@@ -81,53 +90,55 @@ pub mod wash {
 pub mod border {
     use super::*;
 
-    pub const SUBTLE: Rgba = hex(0x232824);
-    pub const DEFAULT: Rgba = hex(0x2b312d);
+    pub const SUBTLE: Rgba = hex(0x222222);
+    pub const DEFAULT: Rgba = hex(0x303030);
     /// Muted 1 px hairline around an inactive floating pane sheet.
-    pub const PANE_INACTIVE: Rgba = hex(0x202622);
+    pub const PANE_INACTIVE: Rgba = hex(0x242424);
     /// Crisp 1 px hairline around the active floating pane sheet.
-    pub const PANE_ACTIVE: Rgba = hex(0x343e37);
-    pub const STRONG: Rgba = hex(0x3b443e);
-    pub const CONNECTION: Rgba = hex(0x39443c);
+    pub const PANE_ACTIVE: Rgba = hex(0x2b2b2b);
+    pub const STRONG: Rgba = hex(0x414141);
+    pub const CONNECTION: Rgba = hex(0x383838);
     /// The selected branch of the graph, quieter than the node it leads to.
-    pub const CONNECTION_ACTIVE: Rgba = mix(surface::CANVAS, accent::BASE, 0.62);
-    pub const GRID: Rgba = hex(0x222823);
+    pub const CONNECTION_ACTIVE: Rgba = mix(surface::CANVAS, accent::BASE, 0.37);
+    pub const SELECTED: Rgba = hex(0x505050);
+    pub const GRID: Rgba = hex(0x272727);
+    pub const GRID_MAJOR: Rgba = hex(0x2b2b2b);
     /// Lighter than the accent, so focus never reads as selection.
-    pub const FOCUS: Rgba = hex(0xd5f0b3);
+    pub const FOCUS: Rgba = hex(0xffffff);
 }
 
 pub mod text {
     use super::*;
 
-    pub const PRIMARY: Rgba = hex(0xeff2ef);
-    pub const SECONDARY: Rgba = hex(0xa4ada6);
-    /// Lifted from `#7F8981` so metadata keeps 4.5:1 on nodes and hovered rows.
-    pub const MUTED: Rgba = hex(0x8b958d);
+    pub const PRIMARY: Rgba = hex(0xe1e1e1);
+    pub const SECONDARY: Rgba = hex(0xb4b4b4);
+    pub const MUTED: Rgba = hex(0x999999);
     /// Decorative or unavailable content only. It does not meet text contrast.
-    pub const DISABLED: Rgba = hex(0x59625c);
+    pub const DISABLED: Rgba = hex(0x707070);
 }
 
 pub mod accent {
     use super::*;
 
-    pub const BASE: Rgba = hex(0xa3d65c);
-    pub const HOVER: Rgba = hex(0xb1e36b);
-    pub const PRESSED: Rgba = hex(0x8fbe4d);
-    pub const FOREGROUND: Rgba = hex(0x15200e);
-    pub const SUBTLE: Rgba = fade(BASE, 0.1);
-    pub const SELECTED: Rgba = fade(BASE, 0.15);
-    pub const SELECTED_HOVER: Rgba = fade(BASE, 0.2);
-    pub const TEXT_SELECTION: Rgba = fade(BASE, 0.28);
+    pub const BASE: Rgba = hex(0xcecece);
+    pub const HOVER: Rgba = hex(0xffffff);
+    pub const ACTION: Rgba = hex(0x303030);
+    pub const ACTION_HOVER: Rgba = hex(0x383838);
+    pub const ACTION_PRESSED: Rgba = hex(0x272727);
+    pub const SUBTLE: Rgba = fade(BASE, 0.055);
+    pub const SELECTED: Rgba = fade(BASE, 0.075);
+    pub const SELECTED_HOVER: Rgba = fade(BASE, 0.105);
+    pub const TEXT_SELECTION: Rgba = fade(BASE, 0.18);
 }
 
 pub mod semantic {
     use super::*;
 
-    pub const SUCCESS: Rgba = hex(0x42c9a0);
-    pub const WARNING: Rgba = hex(0xe3ab55);
-    pub const ERROR: Rgba = hex(0xef796f);
-    pub const INFO: Rgba = hex(0x77a9eb);
-    pub const COLLABORATION: Rgba = hex(0xa894e8);
+    pub const SUCCESS: Rgba = hex(0x6bbd9d);
+    pub const WARNING: Rgba = hex(0xdbb679);
+    pub const ERROR: Rgba = hex(0xe68e8e);
+    pub const INFO: Rgba = hex(0x87b5dc);
+    pub const COLLABORATION: Rgba = hex(0x80bdc4);
     pub const ERROR_SUBTLE: Rgba = fade(ERROR, 0.1);
     pub const ERROR_BORDER: Rgba = mix(surface::NODE, ERROR, 0.5);
 }
@@ -135,22 +146,22 @@ pub mod semantic {
 pub mod radius {
     use super::*;
 
-    pub const CONTROL: Pixels = px(4.);
-    pub const BUTTON: Pixels = px(5.);
+    pub const CONTROL: Pixels = px(6.);
+    pub const BUTTON: Pixels = px(6.);
     pub const NAV: Pixels = px(6.);
-    pub const NODE: Pixels = px(8.);
+    pub const NODE: Pixels = px(10.);
     pub const POPOVER: Pixels = px(8.);
     pub const PANE: Pixels = px(10.);
-    pub const MODAL: Pixels = px(12.);
+    pub const MODAL: Pixels = px(16.);
 }
 
 pub mod metric {
     pub const SIDEBAR: f32 = 232.;
-    pub const TOOLBAR: f32 = 48.;
+    pub const TOOLBAR: f32 = 50.;
     pub const TOOLBAR_SECONDARY: f32 = 44.;
     /// Navigation and file rows.
     pub const ROW: f32 = 32.;
-    pub const CONTROL: f32 = 28.;
+    pub const CONTROL: f32 = 30.;
     pub const CONTROL_SMALL: f32 = 24.;
     pub const ICON: f32 = 16.;
     pub const ICON_SMALL: f32 = 14.;
@@ -170,7 +181,7 @@ pub mod motion {
 }
 
 pub fn node_shadow() -> Vec<BoxShadow> {
-    vec![shadow(1., 3., 0.35)]
+    vec![shadow(10., 20., 0.38), shadow(2., 4., 0.32)]
 }
 
 pub fn floating_shadow() -> Vec<BoxShadow> {
@@ -192,7 +203,7 @@ pub fn pane_inactive_shadow() -> Vec<BoxShadow> {
 pub fn pane_active_shadow() -> Vec<BoxShadow> {
     vec![
         BoxShadow {
-            color: fade(text::PRIMARY, 0.07).into(),
+            color: fade(text::PRIMARY, 0.04).into(),
             offset: point(px(0.), px(1.)),
             blur_radius: px(0.),
             spread_radius: px(0.),
@@ -250,6 +261,18 @@ mod tests {
     }
 
     #[test]
+    fn selection_stays_subtle_without_dimmed_labels() {
+        for base in [surface::SIDEBAR, surface::WORKSPACE, surface::PANE_L2_ACTIVE] {
+            let selected = over(base, accent::SELECTED);
+            let hover = over(base, accent::SELECTED_HOVER);
+            assert!(luminance(base) < luminance(selected));
+            assert!(luminance(selected) < luminance(hover));
+            assert!(contrast(hover, base) < 1.4);
+            assert!(contrast(text::PRIMARY, hover) >= 7.);
+        }
+    }
+
+    #[test]
     fn text_keeps_wcag_aa_contrast_on_the_surfaces_it_sits_on() {
         use surface::*;
         let resting = [
@@ -288,7 +311,9 @@ mod tests {
         let selected = [
             NODE_SELECTED,
             NODE_SELECTED_HOVER,
+            over(NODE_SELECTED_HOVER, wash::REST),
             over(SIDEBAR, accent::SELECTED),
+            over(PANE_L2_ACTIVE, accent::SELECTED_HOVER),
             over(WORKSPACE, accent::SELECTED_HOVER),
         ];
         for s in selected {
@@ -296,8 +321,8 @@ mod tests {
                 assert!(contrast(t, s) >= 4.5, "{t:?} on {s:?}: {}", contrast(t, s));
             }
         }
-        for s in [accent::BASE, accent::HOVER, accent::PRESSED] {
-            assert!(contrast(accent::FOREGROUND, s) >= 7.);
+        for s in [accent::ACTION, accent::ACTION_HOVER, accent::ACTION_PRESSED] {
+            assert!(contrast(text::PRIMARY, s) >= 7.);
         }
     }
 }

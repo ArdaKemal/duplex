@@ -124,14 +124,14 @@ impl Paint {
         pressed: surface::ELEVATED,
     };
     const NODE_SELECTED: Self = Self {
-        rest: Look::new(surface::NODE_SELECTED, text::PRIMARY).bordered(accent::BASE),
-        hover: Look::new(surface::NODE_SELECTED_HOVER, text::PRIMARY).bordered(accent::HOVER),
+        rest: Look::new(surface::NODE_SELECTED, text::PRIMARY).bordered(border::SELECTED),
+        hover: Look::new(surface::NODE_SELECTED_HOVER, text::PRIMARY).bordered(border::CONNECTION_ACTIVE),
         pressed: surface::NODE,
     };
     /// The empty slot that becomes the first project.
     const NODE_GHOST: Self = Self {
         rest: Look::new(surface::CANVAS, text::SECONDARY).bordered(border::STRONG),
-        hover: Look::new(surface::SIDEBAR, text::PRIMARY).bordered(accent::PRESSED),
+        hover: Look::new(surface::SIDEBAR, text::PRIMARY).bordered(border::SELECTED),
         pressed: surface::CANVAS,
     };
 }
@@ -142,9 +142,9 @@ fn port(size: f32, color: Rgba) -> Div {
         .absolute()
         .size(px(size))
         .rounded_full()
-        .bg(surface::CANVAS)
+        .bg(color)
         .border_1()
-        .border_color(color)
+        .border_color(surface::CANVAS)
 }
 
 fn port_top(size: f32, color: Rgba) -> Div {
@@ -200,7 +200,7 @@ impl View {
             .w_full()
             .min_h_0()
             .overflow_hidden()
-            .bg(bg)
+            .bg(shade(mix(bg, accent::BASE, 0.012), bg))
             .on_scroll(cx.listener(|v, e: &ScrollEvent, _, cx| {
                 v.board_ui.graph.scroll(e);
                 cx.stop_propagation();
@@ -260,7 +260,6 @@ impl View {
                         )
                     }),
             )
-            .when(count > 0, |d| d.child(self.canvas_controls(cx)))
             .into_any_element()
     }
 
@@ -332,20 +331,27 @@ impl View {
                     .pl(s(14.))
                     .pr(s(18.))
                     .rounded(radius::NODE * z)
-                    .bg(surface::HOVER)
+                    .bg(shade(
+                        mix(surface::NODE, accent::BASE, 0.035),
+                        surface::NODE,
+                    ))
                     .border_1()
                     .border_color(border::STRONG)
-                    .shadow(node_shadow())
+                    .shadow(floating_shadow())
                     .child(
                         div()
                             .flex()
                             .flex_none()
                             .items_center()
                             .justify_center()
-                            .size(s(34.))
-                            .rounded(s(7.))
-                            .bg(surface::CANVAS)
-                            .child(icon(ICON_WORKSPACE).sized(18. * z).color(accent::BASE)),
+                            .size(s(42.))
+                            .rounded(s(12.))
+                            .bg(wash::REST)
+                            .child(
+                                icon(ICON_WORKSPACE)
+                                    .sized(22. * z)
+                                    .color(text::SECONDARY),
+                            ),
                     )
                     .child(
                         div()
@@ -357,10 +363,10 @@ impl View {
                             .child(
                                 div()
                                     .flex()
-                                    .when(z < DETAIL_ZOOM, |d| d.hidden())
                                     .items_center()
                                     .gap(s(8.))
                                     .h(s(18.))
+                                    .when(z < DETAIL_ZOOM, |d| d.hidden().h_0())
                                     .type_scaled(Type::Meta, z)
                                     .text_color(text::SECONDARY)
                                     .child(match count {
@@ -377,7 +383,7 @@ impl View {
                                     )),
                             ),
                     )
-                    .child(port_bottom(7. * z, border::CONNECTION)),
+                    .child(port_bottom(9. * z, border::CONNECTION)),
             )
     }
 
@@ -396,8 +402,13 @@ impl View {
                 .on_click(cx.listener(|v, _, w, cx| {
                     v.run(Command::Open(Kind::Project), w, cx);
                 }))
-                .child(icon(ICON_PLUS).color(accent::BASE))
-                .child("New project"),
+                .when(camera.zoom >= DETAIL_ZOOM, |d| {
+                    d.child(symbol_tile(ICON_PLUS, accent::BASE, 36. * camera.zoom))
+                        .child("Create first project")
+                })
+                .when(camera.zoom < DETAIL_ZOOM, |d| {
+                    d.type_style(Type::Label).child("New project")
+                }),
         )
     }
 
@@ -423,7 +434,7 @@ impl View {
             surface::NODE
         };
         let anchor = if selected {
-            accent::BASE
+            border::SELECTED
         } else {
             border::CONNECTION
         };
@@ -507,69 +518,72 @@ impl View {
             let bottom = match stats.summary(transferring) {
                 Some((state, label)) => status(state, label, z),
                 None => div()
+                    .flex()
+                    .items_center()
+                    .gap(s(6.))
                     .type_scaled(Type::Meta, z)
                     .text_color(meta)
-                    .child("Empty"),
+                    .child(icon(ICON_FOLDER).sized(14. * z))
+                    .child("No files"),
+            };
+            let files = match stats.files {
+                0 => String::new(),
+                1 => format!("1 file · {}", format_bytes(stats.bytes)),
+                n => format!("{n} files · {}", format_bytes(stats.bytes)),
             };
             node.flex_col()
                 .items_stretch()
-                .px(s(14.))
-                .py(s(12.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(s(10.))
-                        .type_scaled(Type::Project, z)
-                        .child(project_badge(identity, 24. * z))
-                        .child(name)
-                        .child(chat),
-                )
+                .overflow_hidden()
                 .child(
                     div()
                         .flex()
                         .flex_1()
                         .items_center()
-                        .justify_between()
-                        .type_scaled(Type::Meta, z)
-                        .text_color(meta)
-                        .child(if members.is_empty() {
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(s(6.))
-                                .child(icon(ICON_MEMBERS).sized(14. * z))
-                                .child("0")
-                                .into_any_element()
-                        } else {
-                            avatar_stack(
-                                ("node-members", key),
-                                members,
-                                self.peer,
-                                4,
-                                20. * z,
-                                ring,
-                            )
-                            .into_any_element()
-                        })
+                        .gap(s(10.))
+                        .px(s(14.))
+                        .bg(shade(fade(text::PRIMARY, 0.023), wash::NONE))
+                        .child(project_badge(identity, 36. * z))
                         .child(
                             div()
                                 .flex()
-                                .items_center()
-                                .gap(s(6.))
-                                .child(icon(ICON_FILE).sized(13. * z))
-                                .child(stats.files.to_string()),
-                        ),
+                                .flex_col()
+                                .min_w_0()
+                                .flex_1()
+                                .gap(s(2.))
+                                .type_scaled(Type::Project, z)
+                                .child(name.flex_none())
+                                .when(!files.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .truncate()
+                                            .type_scaled(Type::Meta, z)
+                                            .text_color(text::SECONDARY)
+                                            .child(files),
+                                    )
+                                }),
+                        )
+                        .child(chat),
                 )
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .justify_between()
-                        .type_scaled(Type::Meta, z)
-                        .text_color(meta)
+                        .h(s(40.))
+                        .px(s(14.))
+                        .border_t_1()
+                        .border_color(wash::PRESSED)
                         .child(bottom)
-                        .when(stats.files > 0, |d| d.child(format_bytes(stats.bytes))),
+                        .when(!members.is_empty(), |d| {
+                            d.child(avatar_stack(
+                                ("node-members", key),
+                                members,
+                                self.peer,
+                                3,
+                                20. * z,
+                                ring,
+                            ))
+                        }),
                 )
         };
 
@@ -577,23 +591,17 @@ impl View {
             .child(node.context_menu(move |menu, _, _| project_menu(menu, pid, &view)))
     }
 
-    fn canvas_controls(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn canvas_controls(&self, cx: &Context<Self>) -> Div {
         let zoom = self.board_ui.graph.frame.camera.zoom;
         let fitted = self.board_ui.graph.camera.is_none();
         let small = |id, glyph, label| icon_button_small(id, glyph, label, Paint::GHOST);
         div()
-            .absolute()
-            // Beside the root, where no node can end up underneath when the graph is framed.
-            .right_3()
-            .top_3()
+            .flex_none()
             .flex()
             .items_center()
-            .p(px(1.))
+            .p(px(3.))
             .rounded(radius::NAV)
-            .bg(surface::ELEVATED)
-            .border_1()
-            .border_color(border::DEFAULT)
-            .shadow(node_shadow())
+            .bg(wash::NONE)
             .occlude()
             .child(
                 small("zoom-out", ICON_MINUS, "Zoom out")
@@ -655,9 +663,9 @@ fn node_frame(spot: Spot, camera: Camera, vertical: bool, anchor: Rgba) -> Div {
         .w(px((NODE_WIDTH * z).round()))
         .h(px((NODE_HEIGHT * z).round()))
         .child(if vertical {
-            port_left(7. * z, anchor)
+            port_left(9. * z, anchor)
         } else {
-            port_top(7. * z, anchor)
+            port_top(9. * z, anchor)
         })
 }
 
@@ -725,12 +733,27 @@ fn paint_grid(bounds: Bounds<Pixels>, camera: Camera, window: &mut Window) {
     let columns = (f32::from(bounds.size.width) / step).ceil() as i32;
     let rows = (f32::from(bounds.size.height) / step).ceil() as i32;
     let (x0, y0) = (camera.x.rem_euclid(step), camera.y.rem_euclid(step));
+    // Keep the larger registration marks attached to the same grid points while panning.
+    let major =
+        |origin: f32, index: i32| (index - (origin / step).floor() as i32).rem_euclid(4) == 0;
     for row in 0..=rows {
         let y = snap(top + y0 + row as f32 * step);
         for column in 0..=columns {
             let x = snap(left + x0 + column as f32 * step);
             let at = point(px(x), px(y));
-            window.paint_quad(fill(Bounds::new(at, size(dot, dot)), border::GRID));
+            if major(camera.y, row) && major(camera.x, column) {
+                let span = dot * 5.;
+                window.paint_quad(fill(
+                    Bounds::new(point(at.x - dot * 2., at.y), size(span, dot)),
+                    border::GRID_MAJOR,
+                ));
+                window.paint_quad(fill(
+                    Bounds::new(point(at.x, at.y - dot * 2.), size(dot, span)),
+                    border::GRID_MAJOR,
+                ));
+            } else {
+                window.paint_quad(fill(Bounds::new(at, size(dot, dot)), border::GRID));
+            }
         }
     }
 }
@@ -745,7 +768,7 @@ fn paint_connections(
 ) {
     let scale = window.scale_factor();
     // A whole number of device pixels, centered so both edges land on the pixel grid.
-    let device = (1.25 * scale).round().max(1.);
+    let device = (1.65 * scale).round().max(1.);
     let half = if device as i32 % 2 == 1 { 0.5 } else { 0. };
     let snap = |v: f32| ((v * scale).floor() + half) / scale;
     let z = camera.zoom;

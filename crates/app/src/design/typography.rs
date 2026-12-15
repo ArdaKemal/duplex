@@ -21,12 +21,13 @@ impl Type {
     /// Size, line height and weight at 100% zoom.
     pub const fn spec(self) -> (f32, f32, FontWeight) {
         match self {
-            Self::Workspace => (16., 22., FontWeight::SEMIBOLD),
-            Self::Section => (14., 20., FontWeight::SEMIBOLD),
-            Self::Project => (14., 20., FontWeight::MEDIUM),
+            Self::Workspace => (18., 24., FontWeight::SEMIBOLD),
+            Self::Section => (15., 21., FontWeight::SEMIBOLD),
+            Self::Project => (14., 20., FontWeight::SEMIBOLD),
             Self::Message => (14., 21., FontWeight::NORMAL),
             Self::Body => (13., 19., FontWeight::NORMAL),
-            Self::Nav | Self::Button => (13., 18., FontWeight::MEDIUM),
+            Self::Nav => (13., 18., FontWeight::MEDIUM),
+            Self::Button => (13., 18., FontWeight::SEMIBOLD),
             Self::Meta => (12., 16., FontWeight::NORMAL),
             Self::Label => (12., 16., FontWeight::MEDIUM),
             Self::Status => (11., 16., FontWeight::MEDIUM),
