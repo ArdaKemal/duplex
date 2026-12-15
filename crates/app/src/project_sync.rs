@@ -102,7 +102,6 @@ impl ProjectSync {
             scan_tx,
         };
         sync.apply(snapshot);
-        sync.selected = sync.projects.first().map(|p| p.id);
         sync
     }
 

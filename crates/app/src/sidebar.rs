@@ -4,8 +4,45 @@ use super::*;
 use crate::design::*;
 use std::collections::HashMap;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SidebarActive {
+    Board,
+    Users,
+    Project(ProjectId),
+    Channel(ChannelId),
+}
+
 impl View {
+    fn sidebar_active(&self) -> SidebarActive {
+        if self.screen == Screen::Users {
+            return SidebarActive::Users;
+        }
+        if self.screen == Screen::Chat {
+            return SidebarActive::Channel(self.target());
+        }
+        if self.panes.active == panes::Pane::L2
+            && self.panes.detail == Some(panes::Detail::Chat)
+        {
+            let target = self.target();
+            if let Some(ch) = self.channels.iter().find(|c| c.id == target)
+                && let Some(pid) = ch.project
+                && ch.is_default
+            {
+                return SidebarActive::Project(pid);
+            }
+            return SidebarActive::Channel(target);
+        }
+        if self.panes.active == panes::Pane::L0 {
+            return SidebarActive::Board;
+        }
+        if let Some(pid) = self.sync.selected {
+            return SidebarActive::Project(pid);
+        }
+        SidebarActive::Board
+    }
+
     pub(super) fn sidebar(&self, cx: &Context<Self>) -> Div {
+        let active_item = self.sidebar_active();
         // Projects appear in the same order here and on the board.
         let order: HashMap<ProjectId, usize> = self
             .sync
@@ -38,8 +75,6 @@ impl View {
             .flex_none()
             .w(px(metric::SIDEBAR))
             .bg(surface::SIDEBAR)
-            .border_r_1()
-            .border_color(border::SUBTLE)
             .child(
                 div()
                     .id("workspace-root-header")
@@ -75,14 +110,14 @@ impl View {
                         add("add-channel", "New channel", Kind::Channel(None)),
                     ))
                     .child({
-                        let active = self.screen == Screen::Board;
+                        let active = active_item == SidebarActive::Board;
                         nav_item("nav-board", active)
                             .on_click(cx.listener(|v, _, w, cx| v.run(Command::ShowBoard, w, cx)))
                             .child(nav_icon(ICON_BOARD, active))
                             .child("Board")
                     })
                     .child({
-                        let active = self.screen == Screen::Users;
+                        let active = active_item == SidebarActive::Users;
                         let pending = self.changes.pending_requests().len()
                             + self.changes.pending_link_requests().len();
                         nav_item("nav-users", active)
@@ -101,7 +136,7 @@ impl View {
                     .children(
                         workspace
                             .iter()
-                            .map(|(_, c)| self.channel_row(c, false, cx)),
+                            .map(|(_, c)| self.channel_row(c, false, active_item, cx)),
                     )
                     .child(
                         section_label("Projects", add("add-project", "New project", Kind::Project))
@@ -110,17 +145,23 @@ impl View {
                     .children(projects.iter().map(|(place, c)| {
                         let project = place.and_then(|i| self.sync.projects.get(i));
                         match project.filter(|_| c.is_default) {
-                            Some(project) => self.project_row(project, c, cx),
-                            None => self.channel_row(c, true, cx),
+                            Some(project) => self.project_row(project, c, active_item, cx),
+                            None => self.channel_row(c, true, active_item, cx),
                         }
                     })),
             )
             .child(self.presence_footer(cx))
     }
 
-    fn channel_row(&self, channel: &Channel, nested: bool, cx: &Context<Self>) -> Control {
+    fn channel_row(
+        &self,
+        channel: &Channel,
+        nested: bool,
+        active_item: SidebarActive,
+        cx: &Context<Self>,
+    ) -> Control {
         let id = channel.id;
-        let active = self.screen == Screen::Chat && id == self.target();
+        let active = active_item == SidebarActive::Channel(id);
         nav_item(("channel", id.0.as_u128() as u64), active)
             .when(nested, |row| row.ml_4())
             .on_click(cx.listener(move |v, _, w, cx| v.run(Command::Select(id), w, cx)))
@@ -134,11 +175,16 @@ impl View {
             )
     }
 
-    fn project_row(&self, project: &Project, channel: &Channel, cx: &Context<Self>) -> Control {
-        let id = channel.id;
+    fn project_row(
+        &self,
+        project: &Project,
+        channel: &Channel,
+        active_item: SidebarActive,
+        cx: &Context<Self>,
+    ) -> Control {
         let project_id = project.id;
         let key = project_id.0.as_u128() as u64;
-        let active = self.screen == Screen::Chat && id == self.target();
+        let active = active_item == SidebarActive::Project(project_id);
         let identity = project_identity(&project.name);
         let group = SharedString::from(format!("project-row-{key}"));
         let others: Vec<Member> = self
@@ -149,7 +195,7 @@ impl View {
         nav_item(("project", key), active)
             .group(group.clone())
             .relative()
-            .on_click(cx.listener(move |v, _, w, cx| v.run(Command::Select(id), w, cx)))
+            .on_click(cx.listener(move |v, _, _, cx| v.select_board_project(project_id, cx)))
             .child(icon(identity.icon).color(identity.color))
             .child(
                 div()

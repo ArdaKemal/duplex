@@ -9,14 +9,20 @@ use std::collections::HashMap;
 const ACTIONS_WIDTH: f32 = 124.;
 
 impl View {
-    pub(super) fn chat_view(&self, window: &Window, cx: &Context<Self>) -> Div {
+    pub(super) fn chat_view(
+        &self,
+        active: bool,
+        in_l2: bool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
         div()
             .relative()
             .flex_1()
             .min_w_0()
             .flex()
             .flex_col()
-            .child(self.chat_header())
+            .child(self.chat_header(active, in_l2, cx))
             .child(self.history(cx))
             .child(
                 div()
@@ -31,7 +37,7 @@ impl View {
             .child(drop_overlay("drop-zone", "Attach files"))
     }
 
-    fn chat_header(&self) -> Div {
+    fn chat_header(&self, active: bool, in_l2: bool, cx: &Context<Self>) -> Div {
         let channel = self.current();
         let project = channel.project.and_then(|id| self.sync.project(id));
         let (parent, glyph) = match project {
@@ -50,17 +56,34 @@ impl View {
             None => self.workspace_members(),
         };
         members.retain(|m| m.active);
-        toolbar(metric::TOOLBAR)
-            .child(breadcrumb(parent, Some(glyph), channel.name.clone()))
+        let bg = if !in_l2 {
+            surface::WORKSPACE
+        } else if active {
+            surface::PANE_L2_ACTIVE
+        } else {
+            surface::PANE_L2_INACTIVE
+        };
+        let bar = if in_l2 {
+            self.l2_toolbar(active, cx)
+        } else {
+            toolbar(metric::TOOLBAR)
+        };
+        bar.child(breadcrumb(parent, Some(glyph), channel.name.clone()))
             .child(div().flex_1())
             .child(avatar_stack(
                 "channel-members",
                 members,
                 self.peer,
-                5,
+                if in_l2 { 4 } else { 5 },
                 metric::AVATAR,
-                surface::WORKSPACE,
+                bg,
             ))
+            .when(in_l2, |bar| {
+                bar.child(self.l2_mode_switcher(cx)).child(
+                    icon_button("close-chat", ICON_CLOSE, "Close detail")
+                        .on_click(cx.listener(|v, _, _, cx| v.close_detail(cx))),
+                )
+            })
     }
 
     fn history(&self, cx: &Context<Self>) -> Stateful<Div> {

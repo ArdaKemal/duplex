@@ -93,7 +93,10 @@ impl View {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.screen == Screen::Board {
+        let dropping_to_chat = self.screen == Screen::Board
+            && self.panes.detail == Some(panes::Detail::Chat)
+            && self.panes.active == panes::Pane::L2;
+        if self.screen == Screen::Board && !dropping_to_chat {
             if let Some(pid) = self.sync.selected_project().map(|p| p.id) {
                 let files: Vec<PathBuf> = paths
                     .paths()

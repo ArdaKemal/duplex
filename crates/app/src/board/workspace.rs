@@ -8,8 +8,8 @@ use gpui_component::{
 };
 use std::{ops::Range, path::Path};
 
-/// Below this width an open file takes the place of the list.
-const SPLIT_WIDTH: f32 = 720.;
+/// Below this pane width, rows hide size and hash columns to keep names readable.
+const COMPACT_WIDTH: f32 = 480.;
 const SIZE_WIDTH: f32 = 72.;
 const HASH_WIDTH: f32 = 72.;
 const STATUS_WIDTH: f32 = 84.;
@@ -81,51 +81,38 @@ impl View {
         ui.rows.key = Some((self.sync.revision, project, ui.active_category));
     }
 
-    pub(super) fn project_workspace(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn project_workspace(&self, active: bool, width: f32, cx: &Context<Self>) -> Div {
         let Some(project) = self.sync.selected_project() else {
             return div();
         };
         let empty = self.sync.stats(project.id).files == 0;
-        let editor = self.editor_pane(cx);
-        let editing = editor.is_some();
-        let show_list = !editing || self.board_ui.graph.width() >= SPLIT_WIDTH;
+        let compact = width < COMPACT_WIDTH;
+        let bg = if active {
+            surface::PANE_L1_ACTIVE
+        } else {
+            surface::PANE_L1_INACTIVE
+        };
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
-            .child(self.file_toolbar(project, empty, cx))
+            .child(self.file_toolbar(project, active, width, empty, bg, cx))
             .children(self.create_file_bar(project.id, cx))
             .children(self.exclusions_bar(project.id, cx))
-            .when(!empty && show_list, |d| d.child(self.category_filters(cx)))
+            .when(!empty, |d| d.child(self.category_filters(cx)))
             .child(
                 div()
                     .relative()
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .when(show_list, |d| {
-                        d.child(
-                            div()
-                                .min_w_0()
-                                .min_h_0()
-                                .flex()
-                                .flex_col()
-                                .map(|d| {
-                                    if editing {
-                                        d.flex_none().w(relative(0.4)).max_w(px(440.))
-                                    } else {
-                                        d.flex_1()
-                                    }
-                                })
-                                .child(if empty {
-                                    self.empty_project(project.id, cx).into_any_element()
-                                } else {
-                                    self.file_list(cx)
-                                }),
-                        )
+                    .flex_col()
+                    .child(if empty {
+                        self.empty_project(project.id, cx).into_any_element()
+                    } else {
+                        self.file_list(compact, bg, cx)
                     })
-                    .children(editor)
                     .child(drop_overlay(
                         "drop-zone",
                         format!("Add to {}", project.name),
@@ -133,7 +120,15 @@ impl View {
             )
     }
 
-    fn file_toolbar(&self, project: &Project, empty: bool, cx: &Context<Self>) -> Div {
+    fn file_toolbar(
+        &self,
+        project: &Project,
+        active: bool,
+        width: f32,
+        empty: bool,
+        bg: Rgba,
+        cx: &Context<Self>,
+    ) -> Div {
         let id = project.id;
         let exclusions = project.exclusions.clone();
         let ignoring = self
@@ -141,28 +136,47 @@ impl View {
             .editing_exclusions
             .as_ref()
             .is_some_and(|(p, _, _)| *p == id);
-        toolbar(metric::TOOLBAR_SECONDARY)
-            .child(project_badge(project_identity(&project.name), 24.))
+        let chat_open = self.panes.detail == Some(Detail::Chat)
+            && self.current().project == Some(id);
+        let agent_open = self.panes.detail == Some(Detail::AgentChat);
+        let show_back = self.panes.layout.l0.is_none();
+        let wide = width >= 460.;
+        toolbar(metric::TOOLBAR)
+            .pl_4()
+            .pr_3()
+            .bg(bg)
+            .when(show_back, |bar| {
+                bar.child(
+                    icon_button_small("l1-back", ICON_CHEVRON_LEFT, "Show board", Paint::QUIET)
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.panes.active = Pane::L0;
+                            cx.notify();
+                        })),
+                )
+            })
+            .child(project_badge(project_identity(&project.name), 22.))
             .child(
                 div()
                     .min_w_0()
                     .truncate()
-                    .ml_1()
-                    .type_style(Type::Section)
-                    .text_color(text::PRIMARY)
+                    .type_style(Type::Nav)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if active { text::PRIMARY } else { text::SECONDARY })
                     .child(project.name.clone()),
             )
-            .child(
-                avatar_stack(
-                    "project-members",
-                    self.project_members(project),
-                    self.peer,
-                    5,
-                    metric::AVATAR,
-                    surface::WORKSPACE,
+            .when(wide, |bar| {
+                bar.child(
+                    avatar_stack(
+                        "project-members",
+                        self.project_members(project),
+                        self.peer,
+                        4,
+                        metric::AVATAR,
+                        bg,
+                    )
+                    .ml_1(),
                 )
-                .ml_1(),
-            )
+            })
             .child(div().flex_1())
             .child(
                 div()
@@ -170,38 +184,57 @@ impl View {
                     .flex_none()
                     .gap(px(2.))
                     .child(
-                        icon_button("open-folder", ICON_FOLDER, "Open folder").on_click(
-                            cx.listener(move |v, _, _, cx| v.open_project_folder(id, cx)),
-                        ),
+                        icon_button_small("open-folder", ICON_FOLDER, "Open folder", Paint::QUIET)
+                            .on_click(cx.listener(move |v, _, _, cx| v.open_project_folder(id, cx))),
                     )
                     .child(
-                        icon_button("rescan-folder", ICON_REFRESH, "Rescan files")
+                        icon_button_small("rescan-folder", ICON_REFRESH, "Rescan files", Paint::QUIET)
                             .on_click(cx.listener(move |v, _, _, _| v.sync.request_scan(id, true))),
                     )
                     .child(
-                        icon_button("toggle-exclusions", ICON_IGNORE, "Ignored files")
-                            .selected(ignoring, Paint::SELECTED)
-                            .on_click(cx.listener(move |v, _, w, cx| {
-                                v.toggle_edit_exclusions(id, exclusions.clone(), w, cx);
-                            })),
+                        icon_button_small(
+                            "toggle-exclusions",
+                            ICON_IGNORE,
+                            "Ignored files",
+                            Paint::QUIET,
+                        )
+                        .selected(ignoring, Paint::SELECTED)
+                        .on_click(cx.listener(move |v, _, w, cx| {
+                            v.toggle_edit_exclusions(id, exclusions.clone(), w, cx);
+                        })),
                     ),
             )
             .child(divider_vertical())
             .child(
-                button("open-proj-chat", Paint::GHOST)
-                    .on_click(cx.listener(move |v, _, w, cx| v.jump_project_chat(id, w, cx)))
-                    .child(icon(ICON_CHAT).small())
-                    .child("Chat"),
+                icon_button_small("open-proj-chat", ICON_CHAT, "Project chat", Paint::GHOST)
+                    .selected(chat_open, Paint::SELECTED)
+                    .on_click(cx.listener(move |v, _, w, cx| v.jump_project_chat(id, w, cx))),
             )
             .child(
-                // An empty project offers the same action in its empty state.
+                icon_button_small("open-agent-chat", ICON_SPARKLES, "Agent chat", Paint::GHOST)
+                    .selected(agent_open, Paint::SELECTED)
+                    .on_click(cx.listener(|v, _, w, cx| v.open_agent_chat(w, cx))),
+            )
+            .child(if wide {
                 button(
                     "new-project-file",
                     if empty { Paint::GHOST } else { Paint::TONAL },
                 )
                 .on_click(cx.listener(move |v, _, w, cx| v.toggle_create_file(id, w, cx)))
                 .child(icon(ICON_PLUS).small())
-                .child("New file"),
+                .child("New file")
+            } else {
+                icon_button_with(
+                    "new-project-file",
+                    ICON_PLUS,
+                    "New file",
+                    if empty { Paint::GHOST } else { Paint::TONAL },
+                )
+                .on_click(cx.listener(move |v, _, w, cx| v.toggle_create_file(id, w, cx)))
+            })
+            .child(
+                icon_button_small("close-project-pane", ICON_CLOSE, "Close project", Paint::QUIET)
+                    .on_click(cx.listener(|v, _, _, cx| v.close_project_pane(cx))),
             )
     }
 
@@ -376,13 +409,15 @@ impl View {
             )
     }
 
-    fn file_list(&self, cx: &Context<Self>) -> AnyElement {
+    fn file_list(&self, compact: bool, bg: Rgba, cx: &Context<Self>) -> AnyElement {
         let cache = &self.board_ui.rows;
         let rows = uniform_list(
             "project-files",
             cache.rows.len(),
-            cx.processor(|v, range: Range<usize>, _, cx| {
-                range.map(|i| v.file_list_row(i, cx)).collect::<Vec<_>>()
+            cx.processor(move |v, range: Range<usize>, _, cx| {
+                range
+                    .map(|i| v.file_list_row(i, compact, bg, cx))
+                    .collect::<Vec<_>>()
             }),
         )
         .track_scroll(&cache.scroll)
@@ -398,7 +433,7 @@ impl View {
             .into_any_element()
     }
 
-    fn file_list_row(&self, index: usize, cx: &Context<Self>) -> AnyElement {
+    fn file_list_row(&self, index: usize, compact: bool, bg: Rgba, cx: &Context<Self>) -> AnyElement {
         let Some(project) = self.sync.selected_project() else {
             return Empty.into_any_element();
         };
@@ -409,7 +444,7 @@ impl View {
                 .files
                 .get(&project.id)
                 .and_then(|files| files.get(file))
-                .map(|file| self.project_file_row(index, project, file, category, cx))
+                .map(|file| self.project_file_row(index, project, file, category, compact, bg, cx))
                 .unwrap_or_else(|| Empty.into_any_element()),
             None => Empty.into_any_element(),
         }
@@ -421,6 +456,8 @@ impl View {
         project: &Project,
         file: &ProjectFile,
         category: FileCategory,
+        compact: bool,
+        bg: Rgba,
         cx: &Context<Self>,
     ) -> AnyElement {
         let id = project.id;
@@ -435,11 +472,11 @@ impl View {
             .and_then(|s| s.to_str())
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
-        let open = self
-            .editor
-            .as_ref()
-            .is_some_and(|e| e.project_id == id && e.path == file.path);
-        let compact = self.editor.is_some();
+        let open = self.panes.detail == Some(Detail::File)
+            && self
+                .editor
+                .as_ref()
+                .is_some_and(|e| e.project_id == id && e.path == file.path);
         let conflict = file.conflict.is_some();
         let meta = if open { text::SECONDARY } else { text::MUTED };
         let column = |width: f32| {
@@ -509,7 +546,7 @@ impl View {
                     .flex()
                     .items_center()
                     .justify_end()
-                    .child(self.file_status(index, project, file, cx))
+                    .child(self.file_status(index, project, file, bg, cx))
             });
 
         let view = cx.weak_entity();
@@ -577,6 +614,7 @@ impl View {
         index: usize,
         project: &Project,
         file: &ProjectFile,
+        bg: Rgba,
         cx: &Context<Self>,
     ) -> AnyElement {
         let id = project.id;
@@ -624,7 +662,7 @@ impl View {
                     self.peer,
                     3,
                     metric::AVATAR_SMALL,
-                    surface::WORKSPACE,
+                    bg,
                 ))
                 .child("Live")
                 .into_any_element();

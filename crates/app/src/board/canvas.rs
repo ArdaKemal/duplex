@@ -6,11 +6,6 @@ use crate::project_sync::ProjectStats;
 use gpui_component::menu::ContextMenuExt;
 use std::{cell::Cell, rc::Rc};
 
-const MIN_HEIGHT: f32 = 136.;
-/// Dragging the divider above this height puts the graph away.
-const COLLAPSE_BELOW: f32 = 88.;
-/// Room always left for the files below the graph.
-const FILES_MIN_HEIGHT: f32 = 200.;
 const GRID: f32 = 24.;
 
 /// What the last render put on the canvas. Pointer handlers work from this.
@@ -25,13 +20,6 @@ struct Frame {
 pub struct GraphUi {
     /// `None` keeps the whole graph framed as the window and project list change.
     camera: Option<Camera>,
-    /// `None` sizes the canvas to its content.
-    height: Option<f32>,
-    /// The height before the divider was grabbed, kept for when the drag folds the graph away.
-    height_before: Option<f32>,
-    pub collapsed: bool,
-    /// Share of the canvas that is open, eased while it collapses.
-    open: f32,
     frame: Frame,
     /// Window position of the canvas, recorded when it paints.
     origin: Rc<Cell<Point<Pixels>>>,
@@ -45,10 +33,6 @@ impl Default for GraphUi {
         let layout = Layout::choose(0, 0., 0.);
         Self {
             camera: None,
-            height: None,
-            height_before: None,
-            collapsed: false,
-            open: 1.,
             frame: Frame {
                 width: 0.,
                 height: 0.,
@@ -63,25 +47,11 @@ impl Default for GraphUi {
 }
 
 impl GraphUi {
-    /// Resolves size, arrangement and camera for this frame.
-    pub fn prepare(&mut self, projects: usize, window: &mut Window, cx: &mut App) {
-        let viewport = window.viewport_size();
-        let width = (f32::from(viewport.width) - metric::SIDEBAR).max(1.);
-        let available = (f32::from(viewport.height) - metric::TOOLBAR).max(1.);
-        let limit = (available - FILES_MIN_HEIGHT).max(MIN_HEIGHT);
-        let (layout, height) = if projects == 0 {
-            (Layout::choose(0, width, available), available)
-        } else if let Some(height) = self.height {
-            let height = height.clamp(MIN_HEIGHT, limit);
-            (Layout::choose(projects, width, height), height)
-        } else {
-            let cap = (available * 0.46).clamp(MIN_HEIGHT, limit);
-            let layout = Layout::choose(projects, width, cap);
-            (
-                layout,
-                layout.natural_height(width).clamp(MIN_HEIGHT, cap).round(),
-            )
-        };
+    /// Resolves arrangement and camera for the L0 pane's current dimensions.
+    pub fn prepare(&mut self, projects: usize, width: f32, height: f32) {
+        let width = width.max(1.);
+        let height = height.max(1.);
+        let layout = Layout::choose(projects, width, height);
         let camera = match self.camera {
             Some(camera) => {
                 let camera = camera.clamped(&layout, width, height);
@@ -96,21 +66,6 @@ impl GraphUi {
             layout,
             camera,
         };
-        self.open = gpui_base::transition(
-            "graph-open",
-            if self.collapsed && projects > 0 {
-                0.
-            } else {
-                1.
-            },
-            gpui_base::Transition::new(motion::PANEL),
-            window,
-            cx,
-        );
-    }
-
-    pub fn width(&self) -> f32 {
-        self.frame.width
     }
 
     fn local(&self, position: Point<Pixels>) -> (f32, f32) {
@@ -153,26 +108,9 @@ impl GraphUi {
             self.panned = true;
         }
     }
-
-    /// Follows the divider, folding the graph away when it is dragged nearly shut.
-    pub fn resize_to(&mut self, position: Point<Pixels>) {
-        let height = f32::from(position.y - self.origin.get().y);
-        self.collapsed = height < COLLAPSE_BELOW;
-        self.height = if self.collapsed {
-            self.height_before
-        } else {
-            Some(height)
-        };
-    }
-
-    pub fn reset_height(&mut self) {
-        self.height = None;
-        self.collapsed = false;
-    }
 }
 
 struct Pan;
-struct Resize;
 
 impl Paint {
     const NODE: Self = Self {
@@ -203,29 +141,36 @@ fn port(size: f32, color: Rgba) -> Div {
     div()
         .absolute()
         .size(px(size))
-        .left(relative(0.5))
-        .ml(px(-size / 2.))
         .rounded_full()
         .bg(surface::CANVAS)
         .border_1()
         .border_color(color)
 }
 
+fn port_top(size: f32, color: Rgba) -> Div {
+    port(size, color)
+        .left(relative(0.5))
+        .ml(px(-size / 2.))
+        .top(px(-size / 2. - 0.5))
+}
+
+fn port_bottom(size: f32, color: Rgba) -> Div {
+    port(size, color)
+        .left(relative(0.5))
+        .ml(px(-size / 2.))
+        .bottom(px(-size / 2. - 0.5))
+}
+
+fn port_left(size: f32, color: Rgba) -> Div {
+    port(size, color)
+        .top(relative(0.5))
+        .mt(px(-size / 2.))
+        .left(px(-size / 2. - 0.5))
+}
+
 impl View {
-    pub(super) fn graph_canvas(&self, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn graph_canvas(&self, active: bool, cx: &Context<Self>) -> AnyElement {
         let ui = &self.board_ui.graph;
-        if ui.open == 0. {
-            // Keeps the origin current, so the divider can pull the graph back open.
-            let origin = ui.origin.clone();
-            return canvas(
-                move |bounds, _, _| origin.set(bounds.origin),
-                |_, _, _, _| {},
-            )
-            .flex_none()
-            .h(px(0.))
-            .w_full()
-            .into_any_element();
-        }
         let Frame {
             width,
             height,
@@ -242,20 +187,20 @@ impl View {
         };
         let origin = ui.origin.clone();
         let count = projects.len();
+        let bg = if active {
+            surface::PANE_L0_ACTIVE
+        } else {
+            surface::PANE_L0_INACTIVE
+        };
 
         div()
             .id("graph")
             .relative()
+            .flex_1()
             .w_full()
+            .min_h_0()
             .overflow_hidden()
-            .bg(surface::CANVAS)
-            .map(|d| {
-                if count == 0 {
-                    d.flex_1().min_h_0()
-                } else {
-                    d.flex_none().h(px(height * ui.open))
-                }
-            })
+            .bg(bg)
             .on_scroll(cx.listener(|v, e: &ScrollEvent, _, cx| {
                 v.board_ui.graph.scroll(e);
                 cx.stop_propagation();
@@ -294,7 +239,7 @@ impl View {
                 .absolute()
                 .inset_0(),
             )
-            .child(self.root_node(camera, cx))
+            .child(self.root_node(camera, &layout, cx))
             .when(count == 0, |d| {
                 d.child(self.first_project_node(camera, &layout, cx))
             })
@@ -305,53 +250,24 @@ impl View {
                     .map(|(i, p)| (layout.spot(i), p))
                     .filter(|(spot, _)| on_screen(*spot))
                     .map(|(spot, p)| {
-                        self.project_node(p, spot, camera, selected == Some(p.id), cx)
+                        self.project_node(
+                            p,
+                            spot,
+                            camera,
+                            layout.is_vertical(),
+                            selected == Some(p.id),
+                            cx,
+                        )
                     }),
             )
             .when(count > 0, |d| d.child(self.canvas_controls(cx)))
             .into_any_element()
     }
 
-    /// A hairline with a wider grip. Double-click returns the graph to its natural height.
-    pub(super) fn graph_divider(&self, cx: &Context<Self>) -> Div {
-        div()
-            .group("graph-divider")
-            .relative()
-            .flex_none()
-            .w_full()
-            .h(px(1.))
-            .bg(border::DEFAULT)
-            .group_hover("graph-divider", |s| s.bg(border::STRONG))
-            .child(
-                div()
-                    .id("graph-resize")
-                    .absolute()
-                    .top(px(-4.))
-                    .h(px(9.))
-                    .w_full()
-                    .occlude()
-                    .cursor_row_resize()
-                    .on_any_mouse_down(cx.listener(|v, _, _, _| {
-                        let graph = &mut v.board_ui.graph;
-                        graph.height_before = graph.height;
-                    }))
-                    .on_drag(Resize, |_, _, _, cx| cx.new(|_| Empty))
-                    .on_drag_move(cx.listener(|v, e: &DragMoveEvent<Resize>, _, cx| {
-                        v.board_ui.graph.resize_to(e.event.position);
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(|v, e: &ClickEvent, _, cx| {
-                        if e.click_count() == 2 {
-                            v.board_ui.graph.reset_height();
-                            cx.notify();
-                        }
-                    })),
-            )
-    }
-
-    fn root_node(&self, camera: Camera, cx: &Context<Self>) -> Div {
+    fn root_node(&self, camera: Camera, layout: &Layout, cx: &Context<Self>) -> Div {
         let z = camera.zoom;
         let s = |v: f32| px(v * z);
+        let root_w = layout.root_max_width();
         let count = self.sync.projects.len();
         let name = match &self.board_ui.editing_root {
             Some((input, _)) => div()
@@ -399,9 +315,9 @@ impl View {
         };
         div()
             .absolute()
-            .left(px(camera.x - ROOT_MAX_WIDTH / 2. * z))
+            .left(px(camera.x - root_w / 2. * z))
             .top(px(camera.y))
-            .w(s(ROOT_MAX_WIDTH))
+            .w(s(root_w))
             .h(s(ROOT_HEIGHT))
             .flex()
             .justify_center()
@@ -461,13 +377,13 @@ impl View {
                                     )),
                             ),
                     )
-                    .child(port(7. * z, border::CONNECTION).bottom(px(-4. * z))),
+                    .child(port_bottom(7. * z, border::CONNECTION)),
             )
     }
 
     fn first_project_node(&self, camera: Camera, layout: &Layout, cx: &Context<Self>) -> Div {
         let spot = layout.spot(0);
-        node_frame(spot, camera, border::CONNECTION).child(
+        node_frame(spot, camera, false, border::CONNECTION).child(
             control("first-project", Paint::NODE_GHOST)
                 .role(Role::Button)
                 .size_full()
@@ -490,6 +406,7 @@ impl View {
         project: &Project,
         spot: Spot,
         camera: Camera,
+        vertical: bool,
         selected: bool,
         cx: &Context<Self>,
     ) -> Div {
@@ -533,6 +450,7 @@ impl View {
             .size_full()
             .rounded(radius::NODE * z)
             .shadow(node_shadow())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |v, _, _, cx| {
                 if !v.board_ui.graph.panned {
                     v.select_board_project(pid, cx);
@@ -655,7 +573,7 @@ impl View {
                 )
         };
 
-        node_frame(spot, camera, anchor)
+        node_frame(spot, camera, vertical, anchor)
             .child(node.context_menu(move |menu, _, _| project_menu(menu, pid, &view)))
     }
 
@@ -727,7 +645,7 @@ impl View {
     }
 }
 
-fn node_frame(spot: Spot, camera: Camera, anchor: Rgba) -> Div {
+fn node_frame(spot: Spot, camera: Camera, vertical: bool, anchor: Rgba) -> Div {
     let z = camera.zoom;
     // Whole pixels keep node edges and the text inside them crisp.
     div()
@@ -736,7 +654,11 @@ fn node_frame(spot: Spot, camera: Camera, anchor: Rgba) -> Div {
         .top(px((camera.y + spot.y * z).round()))
         .w(px((NODE_WIDTH * z).round()))
         .h(px((NODE_HEIGHT * z).round()))
-        .child(port(7. * z, anchor).top(px(-4. * z)))
+        .child(if vertical {
+            port_left(7. * z, anchor)
+        } else {
+            port_top(7. * z, anchor)
+        })
 }
 
 fn project_menu(
@@ -829,16 +751,27 @@ fn paint_connections(
     let z = camera.zoom;
     let x = |v: f32| snap(f32::from(bounds.origin.x) + camera.x + v * z);
     let y = |v: f32| snap(f32::from(bounds.origin.y) + camera.y + v * z);
+    let vertical = layout.is_vertical();
+    let spine = x(layout.spine_x());
     let trace = |path: &mut PathBuilder, spot: Spot| {
         let from = (x(0.), y(ROOT_HEIGHT));
         path.move_to(point(px(from.0), px(from.1)));
-        let to = (x(spot.center()), y(spot.y));
-        for segment in route(from, y(spot.bus()), to, CORNER * z) {
-            match segment {
-                Segment::Line(x, y) => path.line_to(point(px(x), px(y))),
-                Segment::Curve(to, corner) => {
-                    path.curve_to(point(px(to.0), px(to.1)), point(px(corner.0), px(corner.1)))
-                }
+        let apply = |path: &mut PathBuilder, segment: Segment| match segment {
+            Segment::Line(x, y) => path.line_to(point(px(x), px(y))),
+            Segment::Curve(to, corner) => {
+                path.curve_to(point(px(to.0), px(to.1)), point(px(corner.0), px(corner.1)))
+            }
+        };
+        if vertical {
+            let bus = y(ROOT_HEIGHT + DROP / 2.);
+            let to = (x(spot.x), y(spot.y + NODE_HEIGHT / 2.));
+            for segment in route_vertical(from, bus, spine, to, CORNER * z) {
+                apply(path, segment);
+            }
+        } else {
+            let to = (x(spot.center()), y(spot.y));
+            for segment in route(from, y(spot.bus()), to, CORNER * z) {
+                apply(path, segment);
             }
         }
     };

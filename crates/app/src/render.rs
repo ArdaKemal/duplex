@@ -45,6 +45,10 @@ impl View {
                 self.board_ui.editing_exclusions = None;
                 self.board_ui.creating_file = None;
                 cx.notify();
+            } else if self.panes.detail.is_some() {
+                self.close_detail(cx);
+            } else if self.sync.selected.is_some() {
+                self.close_project_pane(cx);
             }
         }
     }
@@ -71,15 +75,42 @@ impl Render for View {
                     .group("drop-zone")
                     .flex_1()
                     .min_w_0()
+                    .min_h_0()
+                    .p(px(panes::TRAY_INSET))
                     .flex()
-                    .bg(surface::WORKSPACE)
+                    .bg(surface::APP)
                     .on_drop(cx.listener(Self::drop_files))
                     .map(|main| match self.screen {
-                        Screen::Board => main.child(self.board_view(cx)),
-                        Screen::Users => main.child(self.users_view(window, cx)),
-                        Screen::Chat => main
-                            .child(self.chat_view(window, cx))
-                            .children(self.inspector_panel(cx)),
+                        Screen::Board => main.child(self.board_view(window, cx)),
+                        Screen::Users => main.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .min_h_0()
+                                .flex()
+                                .overflow_hidden()
+                                .rounded(radius::PANE)
+                                .bg(surface::WORKSPACE)
+                                .border_1()
+                                .border_color(border::PANE_ACTIVE)
+                                .shadow(pane_active_shadow())
+                                .child(self.users_view(window, cx)),
+                        ),
+                        Screen::Chat => main.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .min_h_0()
+                                .flex()
+                                .overflow_hidden()
+                                .rounded(radius::PANE)
+                                .bg(surface::WORKSPACE)
+                                .border_1()
+                                .border_color(border::PANE_ACTIVE)
+                                .shadow(pane_active_shadow())
+                                .child(self.chat_view(true, false, window, cx))
+                                .children(self.inspector_panel(cx)),
+                        ),
                     }),
             )
             .children(self.image_lightbox(cx))

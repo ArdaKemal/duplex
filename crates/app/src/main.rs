@@ -1,3 +1,4 @@
+mod agent_chat;
 mod board;
 mod chat;
 mod commands;
@@ -6,6 +7,7 @@ mod editor;
 mod images;
 mod inspector;
 mod jobs;
+mod panes;
 mod project_sync;
 use commands::{Command, Mode};
 use creation::{Creation, Kind};
@@ -36,6 +38,8 @@ pub enum Screen {
 
 struct View {
     screen: Screen,
+    panes: panes::PaneState,
+    agent_chat: agent_chat::AgentChatUi,
     creation: Option<Creation>,
     images: images::Images,
     inspector: Option<inspector::Inspector>,
@@ -130,8 +134,11 @@ impl View {
         let (scan_tx, scan_rx) = async_channel::unbounded();
         let mut sync = project_sync::ProjectSync::new(snapshot, watch_tx, scan_tx);
         let watch_err = sync.sync_watchers();
+        let agent_chat = agent_chat::AgentChatUi::new(window, cx);
         let mut view = Self {
             screen: Screen::Board,
+            panes: panes::PaneState::default(),
+            agent_chat,
             images: images::Images::new(channels[0].id),
             inspector: None,
             changes,

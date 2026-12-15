@@ -6,10 +6,17 @@ mod graph;
 mod workspace;
 
 use super::*;
-use crate::{design::*, files::format_bytes};
+use crate::{
+    design::*,
+    files::format_bytes,
+    panes::{Detail, Pane},
+};
 use canvas::GraphUi;
 pub use category::{FileCategory, categorize_file};
 use workspace::RowCache;
+
+struct ResizeL0;
+struct ResizeL1;
 
 #[derive(Default)]
 pub struct BoardUi {
@@ -30,10 +37,13 @@ impl View {
             .as_ref()
             .is_some_and(|e| e.project_id == project.id)
             || match self.screen {
-                Screen::Board => self
-                    .sync
-                    .selected_project()
-                    .is_some_and(|p| p.id == project.id),
+                Screen::Board => {
+                    self.sync
+                        .selected_project()
+                        .is_some_and(|p| p.id == project.id)
+                        || (self.panes.detail == Some(Detail::Chat)
+                            && self.current().project == Some(project.id))
+                }
                 Screen::Users => false,
                 Screen::Chat => self.current().project == Some(project.id),
             };
@@ -193,18 +203,63 @@ impl View {
         cx.notify();
     }
 
-    fn select_board_project(&mut self, project: ProjectId, cx: &mut Context<Self>) {
-        if self.sync.selected != Some(project) {
+    pub fn select_board_project(&mut self, project: ProjectId, cx: &mut Context<Self>) {
+        self.screen = Screen::Board;
+        let changed = self.sync.selected != Some(project);
+        if changed {
             self.sync.selected = Some(project);
             self.board_ui.editing_exclusions = None;
             self.board_ui.creating_file = None;
             self.board_ui.active_category = None;
-            self.broadcast_activity(cx);
-            cx.notify();
+            if self.panes.detail == Some(Detail::File)
+                && self.editor.as_ref().is_some_and(|e| e.project_id != project)
+            {
+                self.panes.detail = None;
+            }
         }
+        self.panes.active = Pane::L1;
+        if changed {
+            self.broadcast_activity(cx);
+        }
+        cx.notify();
     }
 
-    fn jump_project_chat(
+    pub fn close_project_pane(&mut self, cx: &mut Context<Self>) {
+        let closing = self.sync.selected.take();
+        self.board_ui.editing_exclusions = None;
+        self.board_ui.creating_file = None;
+        self.board_ui.active_category = None;
+        if let Some(pid) = closing {
+            match self.panes.detail {
+                Some(Detail::File) => {
+                    self.panes.detail = None;
+                }
+                Some(Detail::Chat) if self.current().project == Some(pid) => {
+                    self.panes.detail = None;
+                    self.inspector = None;
+                }
+                _ => {}
+            }
+        }
+        self.panes.active = Pane::L0;
+        self.broadcast_activity(cx);
+        cx.notify();
+    }
+
+    pub fn close_detail(&mut self, cx: &mut Context<Self>) {
+        self.stop_typing(cx);
+        self.panes.detail = None;
+        self.inspector = None;
+        self.panes.active = if self.sync.selected.is_some() {
+            Pane::L1
+        } else {
+            Pane::L0
+        };
+        self.broadcast_activity(cx);
+        cx.notify();
+    }
+
+    pub fn jump_project_chat(
         &mut self,
         project: ProjectId,
         window: &mut Window,
@@ -216,76 +271,402 @@ impl View {
             .find(|c| c.project == Some(project) && c.is_default)
             .map(|c| c.id)
         {
-            self.screen = Screen::Chat;
             self.run(Command::Select(ch), window, cx);
         }
     }
 
-    /// Settles layout that depends on the window before the board is built.
-    pub fn prepare_board(&mut self, window: &mut Window, cx: &mut App) {
+    /// Settles pane and graph layout that depend on the window before the frame is built.
+    pub fn prepare_board(&mut self, window: &mut Window, _cx: &mut App) {
+        let viewport = window.viewport_size();
+        let tray = 2. * panes::TRAY_INSET;
+        let main_width = (f32::from(viewport.width) - metric::SIDEBAR - tray).max(1.);
+        let maximized = window.is_maximized();
+        let l1_open = self.sync.selected.is_some();
+        self.panes.prepare(main_width, maximized, l1_open);
+        let l0_width = self.panes.layout.l0.unwrap_or(main_width);
+        let l0_height = (f32::from(viewport.height) - metric::TOOLBAR - tray).max(1.);
         self.board_ui
             .graph
-            .prepare(self.sync.projects.len(), window, cx);
+            .prepare(self.sync.projects.len(), l0_width, l0_height);
         self.prepare_rows();
     }
 
-    pub fn board_view(&self, cx: &Context<Self>) -> Div {
-        let has_projects = !self.sync.projects.is_empty();
-        let collapsed = self.board_ui.graph.collapsed;
+    pub(super) fn l2_toolbar(&self, active: bool, cx: &Context<Self>) -> Div {
+        let show_back = self.panes.layout.l1.is_none() && self.panes.layout.l0.is_none();
+        toolbar(metric::TOOLBAR)
+            .pl_4()
+            .pr_3()
+            .bg(if active {
+                surface::PANE_L2_ACTIVE
+            } else {
+                surface::PANE_L2_INACTIVE
+            })
+            .when(show_back, |bar| {
+                bar.child(
+                    icon_button_small("l2-back", ICON_CHEVRON_LEFT, "Back", Paint::QUIET).on_click(
+                        cx.listener(|v, _, _, cx| {
+                            v.panes.active = if v.sync.selected.is_some() {
+                                Pane::L1
+                            } else {
+                                Pane::L0
+                            };
+                            cx.notify();
+                        }),
+                    ),
+                )
+            })
+    }
+
+    pub(super) fn l2_mode_switcher(&self, cx: &Context<Self>) -> Div {
+        let current = self.panes.detail;
+        let has_file = self.editor.is_some();
+        let selected_project = self.sync.selected_project().map(|p| p.id);
+        let tab = |id: &'static str, glyph: Glyph, label: &'static str, selected: bool| {
+            control(id, Paint::QUIET)
+                .selected(selected, Paint::SELECTED)
+                .role(Role::Button)
+                .h(px(metric::CONTROL_SMALL))
+                .px(px(7.))
+                .gap(px(5.))
+                .rounded(radius::CONTROL)
+                .type_style(Type::Label)
+                .child(icon(glyph).small().color(if selected {
+                    accent::BASE
+                } else {
+                    text::MUTED
+                }))
+                .child(label)
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(2.))
+            .p(px(2.))
+            .rounded(radius::BUTTON)
+            .bg(surface::PANE_L1_INACTIVE)
+            .border_1()
+            .border_color(border::SUBTLE)
+            .when(has_file, |d| {
+                d.child(
+                    tab("l2-tab-file", ICON_FILE_CODE, "File", current == Some(Detail::File))
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.panes.detail = Some(Detail::File);
+                            v.panes.active = Pane::L2;
+                            cx.notify();
+                        })),
+                )
+            })
+            .child(
+                tab("l2-tab-chat", ICON_CHAT, "Chat", current == Some(Detail::Chat)).on_click(
+                    cx.listener(move |v, _, w, cx| {
+                        if let Some(pid) = selected_project {
+                            if v.current().project != Some(pid) {
+                                v.jump_project_chat(pid, w, cx);
+                                return;
+                            }
+                        }
+                        v.panes.detail = Some(Detail::Chat);
+                        v.panes.active = Pane::L2;
+                        cx.notify();
+                    }),
+                ),
+            )
+            .child(
+                tab(
+                    "l2-tab-agent-chat",
+                    ICON_SPARKLES,
+                    "Agent",
+                    current == Some(Detail::AgentChat),
+                )
+                .on_click(cx.listener(|v, _, w, cx| v.open_agent_chat(w, cx))),
+            )
+    }
+
+    pub fn board_view(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let layout = self.panes.layout;
+        let origin = self.panes.main_origin.clone();
+
+        div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .bg(surface::APP)
+            .child(
+                canvas(
+                    move |bounds, _, _| origin.set(bounds.origin),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .when_some(layout.l0, |d, w| {
+                let is_last = layout.l1.is_none() && layout.l2.is_none();
+                d.child(self.l0_pane(w, is_last, cx))
+            })
+            .when(
+                layout.l0.is_some() && (layout.l1.is_some() || layout.l2.is_some()),
+                |d| d.child(self.pane_divider_l0(cx)),
+            )
+            .when_some(layout.l1, |d, w| {
+                let is_last = layout.l2.is_none();
+                d.child(self.l1_pane(w, is_last, cx))
+            })
+            .when(layout.l1.is_some() && layout.l2.is_some(), |d| {
+                d.child(self.pane_divider_l1(cx))
+            })
+            .when_some(layout.l2, |d, _| d.child(self.l2_pane(window, cx)))
+    }
+
+    fn l0_pane(&self, width: f32, fill: bool, cx: &Context<Self>) -> Div {
+        let active = self.panes.active == Pane::L0;
         let online: Vec<Member> = self
             .workspace_members()
             .into_iter()
             .filter(|m| m.active)
             .collect();
-        let header =
-            toolbar(metric::TOOLBAR)
-                .child(breadcrumb(self.sync.workspace_name.clone(), None, "Board"))
-                .child(div().flex_1())
-                .child(avatar_stack(
+        let bar_bg = if active {
+            surface::PANE_L0_BAR_ACTIVE
+        } else {
+            surface::PANE_L0_BAR
+        };
+        let header = toolbar(metric::TOOLBAR)
+            .pl_4()
+            .pr_3()
+            .bg(bar_bg)
+            .child(
+                div()
+                    .flex()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(6.))
+                    .type_style(Type::Nav)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if active {
+                        text::PRIMARY
+                    } else {
+                        text::SECONDARY
+                    })
+                    .child(div().min_w_0().truncate().child(self.sync.workspace_name.clone())),
+            )
+            .child(div().flex_1())
+            .when(width >= 360., |bar| {
+                bar.child(avatar_stack(
                     "board-members",
                     online,
                     self.peer,
-                    5,
+                    4,
                     metric::AVATAR,
-                    surface::WORKSPACE,
+                    bar_bg,
                 ))
-                .when(has_projects, |bar| {
-                    let (glyph, label) = if collapsed {
-                        (ICON_PANEL_OPEN, "Show graph")
-                    } else {
-                        (ICON_PANEL_CLOSE, "Hide graph")
-                    };
-                    bar.child(icon_button("toggle-graph", glyph, label).ml_1().on_click(
-                        cx.listener(|v, _, _, cx| {
-                            v.board_ui.graph.collapsed ^= true;
-                            cx.notify();
-                        }),
-                    ))
-                })
-                .child(
+            })
+            .child(
+                if width >= 340. {
                     button("board-new-project", Paint::PRIMARY)
                         .on_click(cx.listener(|v, _, w, cx| {
                             v.run(Command::Open(Kind::Project), w, cx);
                         }))
                         .child(icon(ICON_PLUS).small())
-                        .child("New project"),
-                );
+                        .child("New project")
+                } else {
+                    icon_button_with("board-new-project", ICON_PLUS, "New project", Paint::PRIMARY)
+                        .on_click(cx.listener(|v, _, w, cx| {
+                            v.run(Command::Open(Kind::Project), w, cx);
+                        }))
+                },
+            );
 
         div()
+            .relative()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .rounded(radius::PANE)
+            .border_1()
+            .border_color(if active {
+                border::PANE_ACTIVE
+            } else {
+                border::PANE_INACTIVE
+            })
+            .shadow(if active {
+                pane_active_shadow()
+            } else {
+                pane_inactive_shadow()
+            })
+            .bg(if active {
+                surface::PANE_L0_ACTIVE
+            } else {
+                surface::PANE_L0_INACTIVE
+            })
+            .map(|d| if fill { d.flex_1() } else { d.flex_none().w(px(width)) })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|v, _, _, cx| {
+                    if v.panes.active != Pane::L0 {
+                        v.panes.active = Pane::L0;
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(header)
+            .when_some(self.error_bar(cx), |d, bar| {
+                d.child(div().flex_none().px_3().py_2().child(bar))
+            })
+            .child(self.graph_canvas(active, cx))
+    }
+
+    fn l1_pane(&self, width: f32, fill: bool, cx: &Context<Self>) -> Div {
+        let active = self.panes.active == Pane::L1;
+        let bg = if active {
+            surface::PANE_L1_ACTIVE
+        } else {
+            surface::PANE_L1_INACTIVE
+        };
+        div()
+            .relative()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .rounded(radius::PANE)
+            .border_1()
+            .border_color(if active {
+                border::PANE_ACTIVE
+            } else {
+                border::PANE_INACTIVE
+            })
+            .shadow(if active {
+                pane_active_shadow()
+            } else {
+                pane_inactive_shadow()
+            })
+            .bg(bg)
+            .map(|d| if fill { d.flex_1() } else { d.flex_none().w(px(width)) })
+            .on_any_mouse_down(cx.listener(|v, _, _, cx| {
+                if v.panes.active != Pane::L1 {
+                    v.panes.active = Pane::L1;
+                    cx.notify();
+                }
+            }))
+            .child(self.project_workspace(active, width, cx))
+    }
+
+    fn l2_pane(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let active = self.panes.active == Pane::L2;
+        let bg = if active {
+            surface::PANE_L2_ACTIVE
+        } else {
+            surface::PANE_L2_INACTIVE
+        };
+        let content = match self.panes.detail {
+            Some(Detail::File) => self.editor_pane(active, cx),
+            Some(Detail::Chat) => div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .flex()
+                .child(self.chat_view(active, true, window, cx))
+                .children(self.inspector_panel(cx)),
+            Some(Detail::AgentChat) => self.agent_chat_view(window, cx),
+            None => div(),
+        };
+        div()
+            .relative()
             .flex_1()
             .min_w_0()
             .min_h_0()
             .flex()
             .flex_col()
-            .child(header)
-            .when_some(self.error_bar(cx), |d, bar| {
-                d.child(div().flex_none().px_3().py_2().child(bar))
+            .overflow_hidden()
+            .rounded(radius::PANE)
+            .border_1()
+            .border_color(if active {
+                border::PANE_ACTIVE
+            } else {
+                border::PANE_INACTIVE
             })
-            .child(self.graph_canvas(cx))
-            .when(has_projects, |d| {
-                d.child(self.graph_divider(cx))
-                    .child(self.project_workspace(cx))
+            .shadow(if active {
+                pane_active_shadow()
+            } else {
+                pane_inactive_shadow()
             })
+            .bg(bg)
+            .on_any_mouse_down(cx.listener(|v, _, _, cx| {
+                if v.panes.active != Pane::L2 {
+                    v.panes.active = Pane::L2;
+                    cx.notify();
+                }
+            }))
+            .child(content)
+    }
+
+    fn pane_divider_l0(&self, cx: &Context<Self>) -> Stateful<Div> {
+        div()
+            .id("resize-l0")
+            .group("pane-div-l0")
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .w(px(panes::PANE_GAP))
+            .h_full()
+            .cursor_col_resize()
+            .on_drag(ResizeL0, |_, _, _, cx| cx.new(|_| Empty))
+            .on_drag_move(cx.listener(|v, e: &DragMoveEvent<ResizeL0>, _, cx| {
+                v.panes.resize_l0(e.event.position);
+                cx.notify();
+            }))
+            .on_click(cx.listener(|v, e: &ClickEvent, _, cx| {
+                if e.click_count() == 2 {
+                    v.panes.l0_width = None;
+                    cx.notify();
+                }
+            }))
+            .child(
+                div()
+                    .w(px(2.))
+                    .h(px(36.))
+                    .rounded_full()
+                    .bg(wash::NONE)
+                    .group_hover("pane-div-l0", |s| s.bg(border::STRONG)),
+            )
+    }
+
+    fn pane_divider_l1(&self, cx: &Context<Self>) -> Stateful<Div> {
+        div()
+            .id("resize-l1")
+            .group("pane-div-l1")
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .w(px(panes::PANE_GAP))
+            .h_full()
+            .cursor_col_resize()
+            .on_drag(ResizeL1, |_, _, _, cx| cx.new(|_| Empty))
+            .on_drag_move(cx.listener(|v, e: &DragMoveEvent<ResizeL1>, _, cx| {
+                v.panes.resize_l1(e.event.position);
+                cx.notify();
+            }))
+            .on_click(cx.listener(|v, e: &ClickEvent, _, cx| {
+                if e.click_count() == 2 {
+                    v.panes.l1_width = None;
+                    cx.notify();
+                }
+            }))
+            .child(
+                div()
+                    .w(px(2.))
+                    .h(px(36.))
+                    .rounded_full()
+                    .bg(wash::NONE)
+                    .group_hover("pane-div-l1", |s| s.bg(border::STRONG)),
+            )
     }
 }
 

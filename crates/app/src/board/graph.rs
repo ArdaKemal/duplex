@@ -7,6 +7,10 @@ pub const ROOT_MAX_WIDTH: f32 = 360.;
 pub const NODE_WIDTH: f32 = 216.;
 pub const NODE_HEIGHT: f32 = 108.;
 pub const GAP: f32 = 24.;
+/// Vertical spacing between stacked nodes in 1-column spine mode.
+pub const VERTICAL_GAP: f32 = 16.;
+/// Horizontal offset from the left spine to each node in 1-column mode.
+pub const SPINE_INSET: f32 = 24.;
 /// Between the root and the first row, and between rows. Connections run through the middle.
 pub const DROP: f32 = 44.;
 pub const CORNER: f32 = 8.;
@@ -47,9 +51,9 @@ pub struct Layout {
 }
 
 impl Layout {
-    /// Picks the arrangement that stays largest inside the available area. Wrapped rows use an
-    /// even number of columns, which leaves a gutter in the middle for the trunk to pass
-    /// through without touching a node.
+    /// Picks the arrangement that stays largest inside the available area. Wrapped multi-column
+    /// rows use an even number of columns so the trunk passes through a middle gutter without
+    /// touching a node. When horizontal space is tight, falls back to a 1-column vertical spine.
     pub fn choose(count: usize, width: f32, height: f32) -> Self {
         let mut best = Self::new(count, count.max(1));
         let mut columns = count.saturating_sub(1) & !1;
@@ -59,6 +63,17 @@ impl Layout {
                 best = next;
             }
             columns -= 2;
+        }
+        if count > 1 {
+            let vertical = Self::new(count, 1);
+            let two_col_width = 2. * NODE_WIDTH + GAP + 2. * MARGIN;
+            let narrow_for_two = width < two_col_width * 0.92 && height >= width;
+            if narrow_for_two
+                || vertical.fit(width, height) > best.fit(width, height) + 0.001
+                || ((width - 2. * MARGIN) / (2. * NODE_WIDTH + GAP) < DETAIL_ZOOM)
+            {
+                return vertical;
+            }
         }
         if best.fit(width, height) < MIN_ZOOM && best.columns > 2 {
             // Nothing fits whole. Fill the width, so there is only one direction to pan in.
@@ -71,7 +86,37 @@ impl Layout {
         best
     }
 
+    pub fn is_vertical(&self) -> bool {
+        self.columns == 1 && self.count > 1
+    }
+
+    pub fn root_max_width(&self) -> f32 {
+        if self.is_vertical() {
+            SPINE_INSET + NODE_WIDTH
+        } else {
+            ROOT_MAX_WIDTH
+        }
+    }
+
+    /// X coordinate of the left vertical trunk in 1-column spine mode.
+    pub fn spine_x(&self) -> f32 {
+        -(SPINE_INSET + NODE_WIDTH) / 2.
+    }
+
     fn new(count: usize, columns: usize) -> Self {
+        if columns == 1 && count > 1 {
+            let width = SPINE_INSET + NODE_WIDTH;
+            let height = ROOT_HEIGHT
+                + DROP
+                + count as f32 * NODE_HEIGHT
+                + count.saturating_sub(1) as f32 * VERTICAL_GAP;
+            return Self {
+                count,
+                columns: 1,
+                width,
+                height,
+            };
+        }
         // The slot below the root also holds the "new project" node of an empty workspace.
         let rows = count.max(1).div_ceil(columns);
         let across = columns as f32 * (NODE_WIDTH + GAP) - GAP;
@@ -84,6 +129,12 @@ impl Layout {
     }
 
     pub fn spot(&self, index: usize) -> Spot {
+        if self.is_vertical() {
+            return Spot {
+                x: self.spine_x() + SPINE_INSET,
+                y: ROOT_HEIGHT + DROP + index as f32 * (NODE_HEIGHT + VERTICAL_GAP),
+            };
+        }
         let row = index / self.columns;
         let in_row = (self.count.max(1) - row * self.columns).min(self.columns);
         let span = in_row as f32 * (NODE_WIDTH + GAP) - GAP;
@@ -99,10 +150,8 @@ impl Layout {
             .min(1.)
     }
 
-    /// Canvas height that shows the whole graph at the largest zoom `width` allows.
-    pub fn natural_height(&self, width: f32) -> f32 {
-        let zoom = self.fit(width, f32::INFINITY).max(MIN_ZOOM);
-        self.height * zoom + 2. * MARGIN
+    fn fit_width(&self, width: f32) -> f32 {
+        ((width - 2. * MARGIN) / self.width).min(1.)
     }
 }
 
@@ -116,8 +165,19 @@ pub struct Camera {
 
 impl Camera {
     pub fn fitted(layout: &Layout, width: f32, height: f32) -> Self {
+        let raw = if layout.is_vertical() {
+            let full = layout.fit(width, height);
+            if full < DETAIL_ZOOM {
+                // Keep vertical cards readable and let the user pan/scroll downward.
+                layout.fit_width(width)
+            } else {
+                full
+            }
+        } else {
+            layout.fit(width, height)
+        };
         // Whole percentages keep glyph sizes, and so the glyph atlas, bounded.
-        let zoom = (layout.fit(width, height).clamp(MIN_ZOOM, 1.) * 100.).floor() / 100.;
+        let zoom = (raw.clamp(MIN_ZOOM, 1.) * 100.).floor() / 100.;
         Self::at(layout, width, height, zoom)
     }
 
@@ -184,6 +244,39 @@ pub fn route(from: (f32, f32), bus: f32, to: (f32, f32), corner: f32) -> [Segmen
         Segment::Curve((from.0 + side, bus), (from.0, bus)),
         Segment::Line(to.0 - side, bus),
         Segment::Curve((to.0, bus + r), (to.0, bus)),
+        Segment::Line(to.0, to.1),
+    ]
+}
+
+/// Down from `from`, left to `spine`, down to `to.1`, then right into `to`, with rounded corners.
+pub fn route_vertical(
+    from: (f32, f32),
+    bus: f32,
+    spine: f32,
+    to: (f32, f32),
+    corner: f32,
+) -> [Segment; 7] {
+    let left_run = (from.0 - spine).max(0.);
+    let right_run = (to.0 - spine).max(0.);
+    let r1 = corner
+        .min(left_run / 2.)
+        .min((bus - from.1).max(0.))
+        .max(0.);
+    let r2 = corner
+        .min(left_run / 2.)
+        .min(((to.1 - bus) / 2.).max(0.))
+        .max(0.);
+    let r3 = corner
+        .min(right_run)
+        .min(((to.1 - bus) / 2.).max(0.))
+        .max(0.);
+    [
+        Segment::Line(from.0, bus - r1),
+        Segment::Curve((from.0 - r1, bus), (from.0, bus)),
+        Segment::Line(spine + r2, bus),
+        Segment::Curve((spine, bus + r2), (spine, bus)),
+        Segment::Line(spine, to.1 - r3),
+        Segment::Curve((spine + r3, to.1), (spine, to.1)),
         Segment::Line(to.0, to.1),
     ]
 }
@@ -282,6 +375,20 @@ mod tests {
         let lost = camera.panned(9000., -9000.).clamped(&layout, 1208., 280.);
         assert!(lost.x - layout.width / 2. < 1208.);
         assert!(lost.y + layout.height > 0.);
+    }
+
+    #[test]
+    fn narrow_vertical_pane_uses_single_column_spine_at_readable_scale() {
+        let layout = Layout::choose(4, 320., 700.);
+        assert!(layout.is_vertical());
+        let camera = Camera::fitted(&layout, 320., 700.);
+        assert!(camera.zoom >= DETAIL_ZOOM, "zoom was {}", camera.zoom);
+        let spots = spots(&layout);
+        for i in 1..spots.len() {
+            assert_eq!(spots[i].x, spots[0].x);
+            assert!(spots[i].y >= spots[i - 1].y + NODE_HEIGHT + VERTICAL_GAP - 0.01);
+        }
+        assert!(layout.spine_x() < spots[0].x);
     }
 
     #[test]

@@ -24,10 +24,13 @@ Depth comes from luminance first. Each layer is slightly lighter than the one be
 | Token | Value | Use |
 | --- | --- | --- |
 | `surface::CANVAS` | `#0E110F` | The project graph, recessed below the workspace |
-| `surface::APP` | `#101211` | Window background |
-| `surface::SIDEBAR` | `#131614` | Navigation |
-| `surface::WORKSPACE` | `#161917` | Main content |
-| `surface::ELEVATED` | `#1C201D` | Composer, inline forms, attachments |
+| `surface::APP` | `#0B0D0C` | Recessed outer tray behind floating pane sheets |
+| `surface::SIDEBAR` | `#0E110F` | Quiet left rail seated on the tray |
+| `surface::PANE_L0_INACTIVE` / `PANE_L0_ACTIVE` | `#101411` / `#131815` | Node canvas (L0), receded vs active |
+| `surface::PANE_L1_INACTIVE` / `PANE_L1_ACTIVE` | `#141815` / `#191F1B` | Project workspace sheet (L1), receded vs active |
+| `surface::PANE_L2_INACTIVE` / `PANE_L2_ACTIVE` | `#171C18` / `#1E2420` | Detail sheet (L2: files, chat, agent chat), receded vs active |
+| `surface::WORKSPACE` | `#171C19` | Full-screen sheets (Users, workspace chat) |
+| `surface::ELEVATED` | `#232925` | Composer, inline forms, attachments |
 | `surface::NODE` | `#202521` | Project nodes |
 | `surface::HOVER` / `PRESSED` | `#272D28` / `#303731` | Their states |
 | `surface::MODAL` / `POPOVER` | `#1E231F` / `#232824` | Dialogs; menus and tooltips |
@@ -36,9 +39,11 @@ Controls that sit on several surfaces use the translucent `wash` tokens instead.
 
 ### Borders
 
-- Subtle `#232824`: hairlines between regions
+- Subtle `#232824`: hairlines between inactive regions
 - Default `#2B312D`: node and field edges
-- Strong `#3B443E`: hovered nodes, inputs, the root node
+- Pane inactive `#202622`: muted 1 px rim around inactive floating pane sheets
+- Pane active `#343E37`: crisp 1 px rim around the active floating pane sheet
+- Strong `#3B443E`: hovered nodes, resized dividers, inputs, the root node
 - Connection `#39443C`, and the accent mixed into the canvas at 62% for the selected branch
 - Focus `#D5F0B3`: keyboard focus only, lighter than the accent so it never reads as selection
 
@@ -101,17 +106,24 @@ Build hierarchy with weight and color before size.
 - Status is a colored icon with plain text. Settled states recede, and only states that want attention color their label. No badges behind them.
 - Members are avatars, active people first. People who are away are gray. Overflow folds into `+N`, and the tooltip lists everyone.
 - Project identity colors are independent of selection and of semantic colors.
-- Shadows belong to nodes and to things that float: menus, dialogs, the lightbox.
+- Shadows belong to nodes, active vertical panes (`pane_active_shadow()`, soft leftward ambient depth), and things that float: menus, dialogs, the lightbox.
 - No gradients, glass, glow, large pills or nested outlines.
 
-## Project graph
+## Vertical panes & project graph
 
-- [`graph.rs`](crates/app/src/board/graph.rs) holds layout, camera and connection routing as plain geometry with tests. [`canvas.rs`](crates/app/src/board/canvas.rs) draws it.
+- The workspace is layered horizontally as `Sidebar | L0 | L1 | L2`:
+  - **L0** is the project node graph (`board/graph.rs` + `board/canvas.rs`).
+  - **L1** opens when a project is selected and shows its files, filters, and actions.
+  - **L2** is the detail layer for files (live editor), channel chat, or Agent Chat.
+- [`panes.rs`](crates/app/src/panes.rs) resolves pane visibility and widths as plain geometry with tests:
+  - When maximized (or wide enough), all three content panes (`L0 | L1 | L2`) sit side by side whenever L2 is open.
+  - At standard unmaximized widths, two panes sit side by side (`L1 | L2` when viewing detail, or `L0 | L1` when L0 is focused).
+  - Vertical 1 px hairlines resize `L0` and `L1`; double-clicking resets their width.
+- Inactive pane sheets sit recessed with a muted `#202622` 1 px rim; the active sheet lifts in luminance with a `#343E37` 1 px rim, a 1 px top inner catchlight, and soft ambient depth onto the `#0B0D0C` tray.
 - The graph frames itself until someone zooms or pans. "Fit to view" returns to that.
 - Wrapped rows use an even number of columns, which leaves a middle gutter for the trunk. A connection never crosses a node.
 - Connections and grid dots snap to device pixels.
 - Below 68% zoom a node shows its name and state only, at a size that can still be read. Zoom stops at 50%.
-- The canvas takes the height its content needs, up to 46% of the window. The divider resizes it, a double-click resets it, and dragging it shut hides it.
 - The wheel zooms at the pointer. Trackpads pan, and pinch or Ctrl-scroll zooms.
 
 ## Files
@@ -119,7 +131,7 @@ Build hierarchy with weight and color before size.
 - Files are grouped by category: Code, Benchmarks & Data, Docs & Notes, Config & Build, Media & Assets, Other.
 - The list is virtualized, and its rows are rebuilt only when the files or the filter change.
 - Size, hash and state sit in fixed columns. A conflict replaces them with its choices.
-- With a file open, the list narrows to name and state. In a narrow window the file takes its place.
+- When L1 narrows below 480 px, the list drops size and hash columns to keep names and states readable.
 - Every created or synced project gets a watched local folder automatically. Avoid manual folder linking.
 
 ## Motion

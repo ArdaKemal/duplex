@@ -60,6 +60,7 @@ impl View {
             Command::ShowBoard => {
                 self.stop_typing(cx);
                 self.screen = Screen::Board;
+                self.panes.active = panes::Pane::L0;
                 self.broadcast_activity(cx);
             }
             Command::ShowUsers => {
@@ -74,7 +75,24 @@ impl View {
             }
             Command::Select(channel) => {
                 self.error = None;
-                self.screen = Screen::Chat;
+                let project = self
+                    .channels
+                    .iter()
+                    .find(|c| c.id == channel)
+                    .and_then(|c| c.project);
+                if let Some(pid) = project {
+                    self.screen = Screen::Board;
+                    if self.sync.selected != Some(pid) {
+                        self.sync.selected = Some(pid);
+                        self.board_ui.editing_exclusions = None;
+                        self.board_ui.creating_file = None;
+                        self.board_ui.active_category = None;
+                    }
+                    self.panes.detail = Some(panes::Detail::Chat);
+                    self.panes.active = panes::Pane::L2;
+                } else {
+                    self.screen = Screen::Chat;
+                }
                 self.open_channel(channel, window, cx);
             }
             Command::Submit => self.submit(window, cx),
@@ -140,9 +158,9 @@ impl View {
         if self
             .sync
             .selected
-            .is_none_or(|id| self.sync.project(id).is_none())
+            .is_some_and(|id| self.sync.project(id).is_none())
         {
-            self.sync.selected = self.sync.projects.first().map(|p| p.id);
+            self.sync.selected = None;
         }
         if let Some(error) = self.sync.sync_watchers() {
             self.error = Some(error);
@@ -184,7 +202,9 @@ impl View {
         self.stop_typing(cx);
         self.opening = Some(channel);
         self.reset_composer(Mode::Send, window, cx);
-        if self.screen == Screen::Chat {
+        if self.screen == Screen::Chat
+            || (self.screen == Screen::Board && self.panes.detail == Some(panes::Detail::Chat))
+        {
             window.focus(&self.input.focus_handle(cx), cx);
         }
         self.with_db(
@@ -372,6 +392,7 @@ impl View {
                             let mut channels = this.channels.iter();
                             let created = channels.find(|c| c.id == channel);
                             this.sync.selected = created.and_then(|c| c.project);
+                            this.panes.active = panes::Pane::L1;
                         }
                         // Nobody's draft moves to another channel.
                         if this.opening.is_none() && this.is_composer_empty(cx) {

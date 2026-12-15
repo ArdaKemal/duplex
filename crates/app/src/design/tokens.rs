@@ -33,14 +33,26 @@ pub const fn mix(from: Rgba, to: Rgba, amount: f32) -> Rgba {
 pub mod surface {
     use super::*;
 
-    /// Layer 0, behind everything.
-    pub const APP: Rgba = hex(0x101211);
-    /// Layer 1, recessed below the workspace it belongs to.
-    pub const CANVAS: Rgba = hex(0x0e110f);
-    pub const SIDEBAR: Rgba = hex(0x131614);
-    pub const WORKSPACE: Rgba = hex(0x161917);
+    /// Recessed tray behind everything.
+    pub const APP: Rgba = hex(0x0b0d0c);
+    /// Quiet left rail seated on the tray.
+    pub const SIDEBAR: Rgba = hex(0x0e110f);
+    /// Default graph canvas / recessed input well.
+    pub const CANVAS: Rgba = hex(0x101411);
+    /// Full-screen sheets (Users, workspace chat).
+    pub const WORKSPACE: Rgba = hex(0x171c19);
+    /// Vertical pane surfaces: stepped tonal elevation from recessed L0 to elevated L2,
+    /// where inactive panes recede and the active layer lifts off the tray.
+    pub const PANE_L0_INACTIVE: Rgba = hex(0x101411);
+    pub const PANE_L0_ACTIVE: Rgba = hex(0x131815);
+    pub const PANE_L0_BAR: Rgba = hex(0x131714);
+    pub const PANE_L0_BAR_ACTIVE: Rgba = hex(0x171c19);
+    pub const PANE_L1_INACTIVE: Rgba = hex(0x141815);
+    pub const PANE_L1_ACTIVE: Rgba = hex(0x191f1b);
+    pub const PANE_L2_INACTIVE: Rgba = hex(0x171c18);
+    pub const PANE_L2_ACTIVE: Rgba = hex(0x1e2420);
     /// Layer 2, fields, composers and attached panels.
-    pub const ELEVATED: Rgba = hex(0x1c201d);
+    pub const ELEVATED: Rgba = hex(0x232925);
     /// Layer 3, objects that can be picked up or selected.
     pub const NODE: Rgba = hex(0x202521);
     pub const HOVER: Rgba = hex(0x272d28);
@@ -71,6 +83,10 @@ pub mod border {
 
     pub const SUBTLE: Rgba = hex(0x232824);
     pub const DEFAULT: Rgba = hex(0x2b312d);
+    /// Muted 1 px hairline around an inactive floating pane sheet.
+    pub const PANE_INACTIVE: Rgba = hex(0x202622);
+    /// Crisp 1 px hairline around the active floating pane sheet.
+    pub const PANE_ACTIVE: Rgba = hex(0x343e37);
     pub const STRONG: Rgba = hex(0x3b443e);
     pub const CONNECTION: Rgba = hex(0x39443c);
     /// The selected branch of the graph, quieter than the node it leads to.
@@ -124,6 +140,7 @@ pub mod radius {
     pub const NAV: Pixels = px(6.);
     pub const NODE: Pixels = px(8.);
     pub const POPOVER: Pixels = px(8.);
+    pub const PANE: Pixels = px(10.);
     pub const MODAL: Pixels = px(12.);
 }
 
@@ -148,6 +165,7 @@ pub mod motion {
 
     pub const HOVER: Duration = Duration::from_millis(110);
     pub const SELECT: Duration = Duration::from_millis(140);
+    #[allow(dead_code)]
     pub const PANEL: Duration = Duration::from_millis(180);
 }
 
@@ -157,6 +175,44 @@ pub fn node_shadow() -> Vec<BoxShadow> {
 
 pub fn floating_shadow() -> Vec<BoxShadow> {
     vec![shadow(8., 24., 0.4), shadow(1., 3., 0.3)]
+}
+
+/// Subtle resting shadow for an inactive pane sheet on the recessed tray.
+pub fn pane_inactive_shadow() -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: hsla(0., 0., 0., 0.32),
+        offset: point(px(0.), px(1.)),
+        blur_radius: px(3.),
+        spread_radius: px(0.),
+        inset: false,
+    }]
+}
+
+/// Top 1 px inner catchlight + soft ambient depth for the active floating pane sheet.
+pub fn pane_active_shadow() -> Vec<BoxShadow> {
+    vec![
+        BoxShadow {
+            color: fade(text::PRIMARY, 0.07).into(),
+            offset: point(px(0.), px(1.)),
+            blur_radius: px(0.),
+            spread_radius: px(0.),
+            inset: true,
+        },
+        BoxShadow {
+            color: hsla(0., 0., 0., 0.36),
+            offset: point(px(0.), px(2.)),
+            blur_radius: px(6.),
+            spread_radius: px(0.),
+            inset: false,
+        },
+        BoxShadow {
+            color: hsla(0., 0., 0., 0.42),
+            offset: point(px(0.), px(10.)),
+            blur_radius: px(28.),
+            spread_radius: px(0.),
+            inset: false,
+        },
+    ]
 }
 
 fn shadow(drop: f32, blur: f32, alpha: f32) -> BoxShadow {
@@ -197,7 +253,22 @@ mod tests {
     fn text_keeps_wcag_aa_contrast_on_the_surfaces_it_sits_on() {
         use surface::*;
         let resting = [
-            CANVAS, SIDEBAR, WORKSPACE, ELEVATED, NODE, HOVER, POPOVER, MODAL,
+            CANVAS,
+            PANE_L0_INACTIVE,
+            PANE_L0_ACTIVE,
+            PANE_L0_BAR,
+            PANE_L0_BAR_ACTIVE,
+            SIDEBAR,
+            PANE_L1_INACTIVE,
+            WORKSPACE,
+            PANE_L1_ACTIVE,
+            PANE_L2_INACTIVE,
+            PANE_L2_ACTIVE,
+            ELEVATED,
+            NODE,
+            HOVER,
+            POPOVER,
+            MODAL,
         ];
         for s in resting {
             for t in [text::PRIMARY, text::SECONDARY, text::MUTED] {

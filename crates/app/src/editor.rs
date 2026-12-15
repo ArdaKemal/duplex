@@ -176,13 +176,25 @@ impl View {
             known_peers,
             _sub: sub,
         });
+        self.screen = Screen::Board;
+        self.panes.detail = Some(panes::Detail::File);
+        self.panes.active = panes::Pane::L2;
         self.error = None;
         self.broadcast_activity(cx);
         cx.notify();
     }
 
     pub fn close_editor(&mut self, cx: &mut Context<Self>) {
-        if self.editor.take().is_some() {
+        let had = self.editor.take().is_some();
+        if self.panes.detail == Some(panes::Detail::File) {
+            self.panes.detail = None;
+            self.panes.active = if self.sync.selected.is_some() {
+                panes::Pane::L1
+            } else {
+                panes::Pane::L0
+            };
+        }
+        if had {
             self.broadcast_activity(cx);
             cx.notify();
         }
@@ -386,10 +398,17 @@ impl View {
             Some(ed.project_name.clone())
         } else {
             match self.screen {
-                Screen::Board => self
-                    .sync
-                    .selected_project()
-                    .map(|p| p.name.clone()),
+                Screen::Board => {
+                    if self.panes.detail == Some(panes::Detail::Chat) {
+                        self.current()
+                            .project
+                            .and_then(|pid| self.sync.project(pid))
+                            .map(|p| p.name.clone())
+                            .or_else(|| self.sync.selected_project().map(|p| p.name.clone()))
+                    } else {
+                        self.sync.selected_project().map(|p| p.name.clone())
+                    }
+                }
                 Screen::Users => None,
                 Screen::Chat => self
                     .current()
@@ -411,8 +430,39 @@ impl View {
             .detach();
     }
 
-    pub fn editor_pane(&self, cx: &Context<Self>) -> Option<Div> {
-        let ed = self.editor.as_ref()?;
+    pub fn editor_pane(&self, active: bool, cx: &Context<Self>) -> Div {
+        let Some(ed) = self.editor.as_ref() else {
+            return div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(
+                    self.l2_toolbar(active, cx)
+                        .child(div().flex_1())
+                        .child(self.l2_mode_switcher(cx))
+                        .child(
+                            icon_button("close-editor", ICON_CLOSE, "Close detail")
+                                .on_click(cx.listener(|v, _, _, cx| v.close_detail(cx))),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .type_style(Type::Body)
+                        .text_color(text::MUTED)
+                        .child("Select a file to open"),
+                );
+        };
+        let bg = if active {
+            surface::PANE_L2_ACTIVE
+        } else {
+            surface::PANE_L2_INACTIVE
+        };
         let live = self.changes.file_peers(&ed.project_name, &ed.path);
         let state = if !live.is_empty() {
             let count = live.len() + 1;
@@ -428,7 +478,7 @@ impl View {
                     self.peer,
                     3,
                     metric::AVATAR_SMALL,
-                    surface::WORKSPACE,
+                    bg,
                 ))
                 .child(status(Status::Live, format!("{count} live"), 1.))
         } else if ed.dirty {
@@ -441,67 +491,67 @@ impl View {
             None => (None, ed.path.clone()),
         };
 
-        Some(
-            div()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .border_l_1()
-                .border_color(border::SUBTLE)
-                .child(
-                    toolbar(metric::TOOLBAR_SECONDARY)
-                        .pl_4()
-                        .pr_2()
-                        .child(icon(categorize_file(&ed.path).icon()).color(text::SECONDARY))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .type_style(Type::Nav)
-                                        .text_color(text::PRIMARY)
-                                        .child(name),
-                                )
-                                .children(folder.map(|folder| {
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .type_style(Type::Meta)
-                                        .text_color(text::MUTED)
-                                        .child(folder)
-                                })),
-                        )
-                        .child(state.mr_1())
-                        .child(
-                            button(
-                                "save-editor",
-                                if ed.dirty { Paint::TONAL } else { Paint::GHOST },
+        div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(
+                self.l2_toolbar(active, cx)
+                    .child(icon(categorize_file(&ed.path).icon()).color(text::SECONDARY))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .type_style(Type::Nav)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(if active {
+                                        text::PRIMARY
+                                    } else {
+                                        text::SECONDARY
+                                    })
+                                    .child(name),
                             )
-                            .tip("Save  Ctrl+S")
-                            .on_click(cx.listener(|v, _, w, cx| v.save_editor(w, cx)))
-                            .child("Save"),
+                            .children(folder.map(|folder| {
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .type_style(Type::Meta)
+                                    .text_color(text::MUTED)
+                                    .child(folder)
+                            })),
+                    )
+                    .child(state.mr_1())
+                    .child(
+                        button(
+                            "save-editor",
+                            if ed.dirty { Paint::TONAL } else { Paint::GHOST },
                         )
-                        .child(
-                            icon_button("close-editor", ICON_CLOSE, "Close file")
-                                .on_click(cx.listener(|v, _, _, cx| v.close_editor(cx))),
-                        ),
-                )
-                .child(
-                    div().flex_1().min_h_0().px_2().py_1().child(
-                        Editor::new(&ed.state)
-                            .h(relative(1.))
-                            .appearance(false)
-                            .bordered(false),
+                        .tip("Save  Ctrl+S")
+                        .on_click(cx.listener(|v, _, w, cx| v.save_editor(w, cx)))
+                        .child("Save"),
+                    )
+                    .child(self.l2_mode_switcher(cx))
+                    .child(
+                        icon_button("close-editor", ICON_CLOSE, "Close file")
+                            .on_click(cx.listener(|v, _, _, cx| v.close_editor(cx))),
                     ),
+            )
+            .child(
+                div().flex_1().min_h_0().px_2().py_1().child(
+                    Editor::new(&ed.state)
+                        .h(relative(1.))
+                        .appearance(false)
+                        .bordered(false),
                 ),
-        )
+            )
     }
 }
