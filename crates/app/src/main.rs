@@ -1,4 +1,6 @@
 mod agent_chat;
+mod agent_scope;
+mod agent_tools;
 mod board;
 mod chat;
 mod commands;

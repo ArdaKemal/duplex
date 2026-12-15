@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+duplex-agent.workspace = true
 duplex-core.workspace = true
 duplex-chat.workspace = true
 gpui = "=0.3.0"

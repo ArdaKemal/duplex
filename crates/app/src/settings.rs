@@ -17,6 +17,13 @@ const SETTINGS_FILE: &str = "settings.json";
 pub struct AppSettings {
     pub ui_font: Option<String>,
     pub mono_font: Option<String>,
+    /// Base URL of the agent API, e.g. `http://127.0.0.1:8080/v1` or
+    /// `https://api.openai.com/v1`. Empty means Agent Chat is not configured.
+    pub agent_base_url: Option<String>,
+    /// Model id; empty lets the server pick its default.
+    pub agent_model: Option<String>,
+    /// Bearer token for the agent API, when it expects one.
+    pub agent_api_key: Option<String>,
 }
 
 impl AppSettings {
@@ -33,6 +40,9 @@ impl AppSettings {
         let value = serde_json::json!({
             "ui_font": self.ui_font,
             "mono_font": self.mono_font,
+            "agent_base_url": self.agent_base_url,
+            "agent_model": self.agent_model,
+            "agent_api_key": self.agent_api_key,
         });
         let data = serde_json::to_vec_pretty(&value)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
@@ -56,6 +66,9 @@ impl AppSettings {
         Self {
             ui_font: read_str("ui_font"),
             mono_font: read_str("mono_font"),
+            agent_base_url: read_str("agent_base_url"),
+            agent_model: read_str("agent_model"),
+            agent_api_key: read_str("agent_api_key"),
         }
     }
 }
@@ -82,6 +95,9 @@ pub struct SettingsModal {
     _ui_font: Entity<SelectState<SearchableVec<FontOption>>>,
     _mono_font: Entity<SelectState<SearchableVec<FontOption>>>,
     pub relay: Entity<InputState>,
+    pub agent_base_url: Entity<InputState>,
+    pub agent_model: Entity<InputState>,
+    pub agent_api_key: Entity<InputState>,
     pub error: Option<String>,
     _subs: Vec<Subscription>,
 }
@@ -152,6 +168,27 @@ impl View {
             s
         });
 
+        let agent_url = self.app_settings.agent_base_url.clone().unwrap_or_default();
+        let agent_url = cx.new(|cx| {
+            let mut s = InputState::new(window, cx).placeholder("http://127.0.0.1:8080/v1");
+            s.set_value(agent_url, window, cx);
+            s
+        });
+        let agent_model = self.app_settings.agent_model.clone().unwrap_or_default();
+        let agent_model = cx.new(|cx| {
+            let mut s = InputState::new(window, cx).placeholder("Server default");
+            s.set_value(agent_model, window, cx);
+            s
+        });
+        let agent_key = self.app_settings.agent_api_key.clone().unwrap_or_default();
+        let agent_key = cx.new(|cx| {
+            let mut s = InputState::new(window, cx)
+                .placeholder("Optional bearer token")
+                .masked(true);
+            s.set_value(agent_key, window, cx);
+            s
+        });
+
         let s_ui = cx.subscribe_in(&ui_select, window, |this, _, event, _w, cx| {
             if let SelectEvent::Confirm(Some(chosen)) = event {
                 this.set_ui_font(chosen.clone(), cx);
@@ -164,7 +201,22 @@ impl View {
         });
         let s_relay = cx.subscribe_in(&relay, window, |this, _, event, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
-                this.save_settings_relay(window, cx, false);
+                this.save_settings(window, cx, false);
+            }
+        });
+        let s_agent_url = cx.subscribe_in(&agent_url, window, |this, _, event, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.save_settings(window, cx, false);
+            }
+        });
+        let s_agent_model = cx.subscribe_in(&agent_model, window, |this, _, event, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.save_settings(window, cx, false);
+            }
+        });
+        let s_agent_key = cx.subscribe_in(&agent_key, window, |this, _, event, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.save_settings(window, cx, false);
             }
         });
 
@@ -172,6 +224,9 @@ impl View {
         let ui_field = ui_select.clone();
         let mono_field = mono_select.clone();
         let relay_field = relay.clone();
+        let agent_url_field = agent_url.clone();
+        let agent_model_field = agent_model.clone();
+        let agent_key_field = agent_key.clone();
 
         window.open_dialog(cx, move |dialog, _, cx| {
             let (err, relay_url, relay_connected) = owner
@@ -203,7 +258,7 @@ impl View {
                 .title("Settings")
                 .close_button(false)
                 .on_ok(move |_, w, cx| {
-                    let _ = ok_v.update(cx, |v, cx| v.save_settings_relay(w, cx, true));
+                    let _ = ok_v.update(cx, |v, cx| v.save_settings(w, cx, true));
                     false
                 })
                 .on_close(move |_, _, cx| {
@@ -301,6 +356,51 @@ impl View {
                                 )
                                 .child(Input::new(&relay_field).rounded(radius::BUTTON)),
                         )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .type_style(Type::Label)
+                                        .text_color(text::SECONDARY)
+                                        .child("Agent endpoint"),
+                                )
+                                .child(
+                                    Input::new(&agent_url_field).rounded(radius::BUTTON),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .type_style(Type::Label)
+                                        .text_color(text::SECONDARY)
+                                        .child("Agent model"),
+                                )
+                                .child(
+                                    Input::new(&agent_model_field).rounded(radius::BUTTON),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .type_style(Type::Label)
+                                        .text_color(text::SECONDARY)
+                                        .child("Agent API key"),
+                                )
+                                .child(
+                                    Input::new(&agent_key_field).rounded(radius::BUTTON),
+                                ),
+                        )
                         .when_some(err, |d, e| {
                             d.child(
                                 div()
@@ -314,8 +414,7 @@ impl View {
                     line().justify_end().child(
                         button("done-settings", Paint::PRIMARY)
                             .on_click(move |_, w, cx| {
-                                let _ =
-                                    done_v.update(cx, |v, cx| v.save_settings_relay(w, cx, true));
+                                let _ = done_v.update(cx, |v, cx| v.save_settings(w, cx, true));
                             })
                             .child("Done"),
                     ),
@@ -329,8 +428,11 @@ impl View {
             _ui_font: ui_select,
             _mono_font: mono_select,
             relay,
+            agent_base_url: agent_url,
+            agent_model: agent_model,
+            agent_api_key: agent_key,
             error: None,
-            _subs: vec![s_ui, s_mono, s_relay],
+            _subs: vec![s_ui, s_mono, s_relay, s_agent_url, s_agent_model, s_agent_key],
         });
     }
 
@@ -361,15 +463,31 @@ impl View {
         cx.notify();
     }
 
-    fn save_settings_relay(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        close: bool,
-    ) {
+    fn save_settings(&mut self, window: &mut Window, cx: &mut Context<Self>, close: bool) {
         let Some(modal) = self.settings.as_mut() else {
             return;
         };
+        // Agent settings live in settings.json next to the fonts.
+        let trimmed = |value: &str| {
+            let value = value.trim();
+            (!value.is_empty()).then(|| value.to_owned())
+        };
+        let agent_base_url = trimmed(&modal.agent_base_url.read(cx).value());
+        if let Some(url) = agent_base_url.as_deref() {
+            if let Err(e) = duplex_agent::endpoint_url(url) {
+                modal.error = Some(e.to_string());
+                cx.notify();
+                return;
+            }
+        }
+        self.app_settings.agent_base_url = agent_base_url;
+        self.app_settings.agent_model = trimmed(&modal.agent_model.read(cx).value());
+        self.app_settings.agent_api_key = trimmed(&modal.agent_api_key.read(cx).value());
+        if let Err(e) = self.app_settings.save(&self.data_dir) {
+            modal.error = Some(format!("Failed to save settings: {e}"));
+            cx.notify();
+            return;
+        }
         let next = modal.relay.read(cx).value().trim().to_owned();
         if next != self.changes.relay_url() {
             if let Err(e) = self.changes.set_relay_url(next) {
@@ -409,6 +527,9 @@ mod tests {
         let saved = AppSettings {
             ui_font: Some("Inter".into()),
             mono_font: Some("JetBrains Mono".into()),
+            agent_base_url: Some("http://127.0.0.1:8080/v1".into()),
+            agent_model: Some("local-model".into()),
+            agent_api_key: Some("secret".into()),
         };
         saved.save(&dir).unwrap();
         assert_eq!(AppSettings::load(&dir), saved);
@@ -416,12 +537,13 @@ mod tests {
         let cleared = AppSettings {
             ui_font: None,
             mono_font: Some("Consolas".into()),
+            ..saved
         };
         cleared.save(&dir).unwrap();
         assert_eq!(AppSettings::load(&dir), cleared);
 
         assert_eq!(
-            AppSettings::parse(r#"{"ui_font":"   ","mono_font":""}"#),
+            AppSettings::parse(r#"{"ui_font":"   ","mono_font":"","agent_base_url":""}"#),
             AppSettings::default()
         );
         assert_eq!(AppSettings::parse("not json"), AppSettings::default());
