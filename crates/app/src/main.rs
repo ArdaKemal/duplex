@@ -15,6 +15,7 @@ mod files;
 mod network;
 const DATABASE: &str = "workspace.sqlite3";
 mod render;
+mod settings;
 mod sidebar;
 mod users;
 mod watching;
@@ -42,6 +43,9 @@ struct View {
     sync: project_sync::ProjectSync,
     board_ui: board::BoardUi,
     users_ui: users::UsersUi,
+    settings: Option<settings::SettingsModal>,
+    app_settings: settings::AppSettings,
+    data_dir: std::path::PathBuf,
     editor: Option<editor::OpenEditor>,
     /// Away while a job uses it.
     db: Option<Chat>,
@@ -75,6 +79,8 @@ impl View {
         snapshot: project_sync::Snapshot,
         changes: duplex_sync::Changes,
         updates: async_channel::Receiver<duplex_sync::Update>,
+        data_dir: std::path::PathBuf,
+        app_settings: settings::AppSettings,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -136,6 +142,9 @@ impl View {
             sync,
             board_ui: board::BoardUi::default(),
             users_ui: users::UsersUi::default(),
+            settings: None,
+            app_settings,
+            data_dir,
             editor: None,
             peer: db.peer(),
 
@@ -228,7 +237,13 @@ fn main() {
         .with_assets(design::Assets)
         .run(|cx| {
         gpui_component::init(cx);
-        design::apply_theme(cx);
+        let dir = settings::data_dir();
+        let app_settings = settings::AppSettings::load(&dir);
+        design::apply_theme(
+            app_settings.ui_font.as_deref(),
+            app_settings.mono_font.as_deref(),
+            cx,
+        );
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit()
@@ -236,17 +251,15 @@ fn main() {
         })
         .detach();
         let executor = cx.background_executor().clone();
+        let load_dir = dir.clone();
         let load = cx.background_executor().spawn(async move {
-            let dir =
-                std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA"))
-                    .join("Duplex");
-            std::fs::create_dir_all(&dir).expect("Create Duplex data directory");
-            let db = Chat::open(dir.join(DATABASE)).expect("Open chat");
+            std::fs::create_dir_all(&load_dir).expect("Create Duplex data directory");
+            let db = Chat::open(load_dir.join(DATABASE)).expect("Open chat");
             let channels = db.channels().expect("Load channels");
             let messages = db.history(channels[0].id, None, 50).expect("Load history");
             let snapshot = project_sync::load_project_snapshot(&db).expect("Load projects");
             let (tx, updates) = async_channel::bounded(16);
-            let network = network::start(&dir, executor, tx);
+            let network = network::start(&load_dir, executor, tx);
             (db, channels, messages, snapshot, network, updates)
         });
         cx.spawn(async move |cx| {
@@ -273,6 +286,8 @@ fn main() {
                             snapshot,
                             network.unwrap_or_default(),
                             updates,
+                            dir,
+                            app_settings,
                             window,
                             cx,
                         );

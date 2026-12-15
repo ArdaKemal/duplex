@@ -15,16 +15,50 @@ fn first_installed(wanted: &[&'static str], installed: &[String]) -> Option<Shar
         .map(|name| SharedString::new_static(name))
 }
 
+fn resolve_font(
+    chosen: Option<&str>,
+    defaults: &[&'static str],
+    installed: &[String],
+) -> Option<SharedString> {
+    if let Some(name) = chosen.map(str::trim).filter(|s| !s.is_empty())
+        && (name.starts_with('.') || installed.iter().any(|f| f == name))
+    {
+        return Some(SharedString::from(name.to_owned()));
+    }
+    first_installed(defaults, installed)
+}
+
+pub fn default_ui_font(installed: &[String]) -> Option<SharedString> {
+    first_installed(&UI_FONTS, installed)
+}
+
+pub fn default_mono_font(installed: &[String]) -> Option<SharedString> {
+    first_installed(&MONO_FONTS, installed)
+}
+
+/// Applies the selected UI and monospace fonts (or system defaults when `None`).
+pub fn apply_fonts(ui_font: Option<&str>, mono_font: Option<&str>, cx: &mut App) {
+    let installed = cx.text_system().all_font_names();
+    Theme::update(cx, |theme| {
+        if let Some(font) = resolve_font(ui_font, &UI_FONTS, &installed) {
+            theme.font_family = font;
+        }
+        if let Some(font) = resolve_font(mono_font, &MONO_FONTS, &installed) {
+            theme.mono_font_family = font;
+        }
+    });
+}
+
 /// Projects the Duplex tokens onto gpui-component, which draws inputs, dialogs, menus,
 /// tooltips and scrollbars.
-pub fn apply_theme(cx: &mut App) {
+pub fn apply_theme(ui_font: Option<&str>, mono_font: Option<&str>, cx: &mut App) {
     Theme::change(ThemeMode::Dark, None, cx);
     let installed = cx.text_system().all_font_names();
     Theme::update(cx, |theme| {
-        if let Some(font) = first_installed(&UI_FONTS, &installed) {
+        if let Some(font) = resolve_font(ui_font, &UI_FONTS, &installed) {
             theme.font_family = font;
         }
-        if let Some(font) = first_installed(&MONO_FONTS, &installed) {
+        if let Some(font) = resolve_font(mono_font, &MONO_FONTS, &installed) {
             theme.mono_font_family = font;
         }
         theme.radius = radius::POPOVER;
@@ -82,5 +116,26 @@ mod tests {
         assert_eq!(first_installed(&UI_FONTS, &win10).unwrap(), "Segoe UI");
         assert_eq!(first_installed(&UI_FONTS, &[]).unwrap(), ".SystemUIFont");
         assert_eq!(first_installed(&MONO_FONTS, &win10), None);
+    }
+
+    #[test]
+    fn custom_font_overrides_default_only_when_installed() {
+        let installed = ["IBM Plex Sans", "JetBrains Mono", "Segoe UI"].map(String::from);
+        assert_eq!(
+            resolve_font(Some("IBM Plex Sans"), &UI_FONTS, &installed).unwrap(),
+            "IBM Plex Sans"
+        );
+        assert_eq!(
+            resolve_font(Some("Missing Font"), &UI_FONTS, &installed).unwrap(),
+            "Segoe UI"
+        );
+        assert_eq!(
+            resolve_font(None, &UI_FONTS, &installed).unwrap(),
+            "Segoe UI"
+        );
+        assert_eq!(
+            resolve_font(Some("JetBrains Mono"), &MONO_FONTS, &installed).unwrap(),
+            "JetBrains Mono"
+        );
     }
 }

@@ -34,10 +34,7 @@ impl View {
             } else if self.inspector.is_some() {
                 self.inspector = None;
                 cx.notify();
-            } else if self.users_ui.editing_relay.is_some()
-                || self.users_ui.editing_name.is_some()
-            {
-                self.users_ui.editing_relay = None;
+            } else if self.users_ui.editing_name.is_some() {
                 self.users_ui.editing_name = None;
                 cx.notify();
             } else if self.board_ui.editing_root.is_some()

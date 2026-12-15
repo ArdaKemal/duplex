@@ -1,5 +1,5 @@
 //! Users board: all workspace members (online and offline), permissions, pending join/link
-//! requests, your linked devices, invite/link QR creation, and relay configuration.
+//! requests, your linked devices, and invite/link QR creation.
 
 use super::*;
 use crate::design::*;
@@ -12,7 +12,6 @@ use std::collections::HashSet;
 
 #[derive(Default)]
 pub struct UsersUi {
-    pub editing_relay: Option<(Entity<InputState>, Subscription)>,
     pub editing_name: Option<(Entity<InputState>, Subscription)>,
     pub code_modal: Option<CodeModal>,
     pub join: Option<JoinModal>,
@@ -58,8 +57,6 @@ impl View {
         let pending = self.changes.pending_requests();
         let pending_links = self.changes.pending_link_requests();
         let join_status = self.changes.join_status();
-        let relay_url = self.changes.relay_url();
-        let relay_connected = self.changes.relay_connected();
 
         let (members, own_devices, can_accept, is_owner, invites) = match (&state, local_pk) {
             (Some(ws), Some(me)) => {
@@ -128,14 +125,7 @@ impl View {
             .flex()
             .flex_col()
             .bg(surface::WORKSPACE)
-            .child(self.users_toolbar(
-                summary,
-                &relay_url,
-                relay_connected,
-                can_accept,
-                window,
-                cx,
-            ))
+            .child(self.users_toolbar(summary, can_accept, window, cx))
             .children(self.error_bar(cx))
             .children(self.join_status_strip(&join_status, cx))
             .child(
@@ -180,64 +170,10 @@ impl View {
     fn users_toolbar(
         &self,
         summary: String,
-        relay_url: &str,
-        relay_connected: bool,
         can_accept: bool,
         _window: &mut Window,
         cx: &Context<Self>,
     ) -> Div {
-        let relay_control = if let Some((input, _)) = &self.users_ui.editing_relay {
-            line()
-                .child(
-                    div()
-                        .w(px(210.))
-                        .child(Input::new(input).small().rounded(radius::CONTROL)),
-                )
-                .child(
-                    small_button("save-relay", Paint::TONAL)
-                        .on_click(cx.listener(|v, _, w, cx| v.commit_relay_url(w, cx)))
-                        .child("Save"),
-                )
-                .child(
-                    icon_button_small("cancel-relay", ICON_CLOSE, "Cancel", Paint::QUIET)
-                        .on_click(cx.listener(|v, _, _, cx| {
-                            v.users_ui.editing_relay = None;
-                            cx.notify();
-                        })),
-                )
-                .into_any_element()
-        } else {
-            let dot = if relay_url.is_empty() {
-                text::DISABLED
-            } else if relay_connected {
-                semantic::SUCCESS
-            } else {
-                semantic::WARNING
-            };
-            let label = if relay_url.is_empty() {
-                "Set relay".to_owned()
-            } else {
-                relay_url.to_owned()
-            };
-            button("edit-relay", Paint::GHOST)
-                .tip("Relay server address (host:port)")
-                .on_click(cx.listener(|v, _, w, cx| v.begin_edit_relay(w, cx)))
-                .child(div().size(px(6.)).rounded_full().bg(dot))
-                .child(
-                    div()
-                        .max_w(px(180.))
-                        .truncate()
-                        .type_style(Type::Meta)
-                        .text_color(if relay_url.is_empty() {
-                            text::MUTED
-                        } else {
-                            text::SECONDARY
-                        })
-                        .child(label),
-                )
-                .into_any_element()
-        };
-
         div()
             .flex()
             .flex_none()
@@ -263,7 +199,6 @@ impl View {
                     .truncate()
                     .child(summary),
             )
-            .child(relay_control)
             .child(
                 button("join-workspace", Paint::SECONDARY)
                     .tip("Join a workspace or link this device to an existing account")
@@ -962,36 +897,6 @@ impl View {
             )
     }
 
-    pub(super) fn begin_edit_relay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self.changes.relay_url();
-        let input = cx.new(|cx| {
-            let mut s = InputState::new(window, cx).placeholder("relay.example.com:47840");
-            s.set_value(current, window, cx);
-            s
-        });
-        let sub = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                this.commit_relay_url(window, cx);
-            }
-        });
-        window.focus(&input.focus_handle(cx), cx);
-        self.users_ui.editing_relay = Some((input, sub));
-        cx.notify();
-    }
-
-    pub(super) fn commit_relay_url(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let Some((input, _)) = self.users_ui.editing_relay.take() else {
-            return;
-        };
-        let url = input.read(cx).value().trim().to_owned();
-        if let Err(e) = self.changes.set_relay_url(url) {
-            self.error = Some(e.to_string());
-        } else {
-            self.error = None;
-        }
-        cx.notify();
-    }
-
     fn begin_edit_display_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let current = self
             .changes
@@ -1038,7 +943,7 @@ impl View {
     ) {
         if self.changes.relay_url().is_empty() {
             self.error = Some("Set a relay address (host:port) first to create an invite".into());
-            self.begin_edit_relay(window, cx);
+            self.open_settings(true, window, cx);
             return;
         }
         let invite = match self.changes.create_invite(Some(7 * 86_400), None) {
@@ -1079,7 +984,7 @@ impl View {
     ) {
         if self.changes.relay_url().is_empty() {
             self.error = Some("Set a relay address (host:port) first to link a device".into());
-            self.begin_edit_relay(window, cx);
+            self.open_settings(true, window, cx);
             return;
         }
         let link_code = match self.changes.create_device_link() {

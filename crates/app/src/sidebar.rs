@@ -189,11 +189,6 @@ impl View {
     }
 
     fn presence_footer(&self, cx: &Context<Self>) -> Stateful<Div> {
-        let online = self.changes.online_peers().len();
-        let (color, label) = match online {
-            0 => (text::DISABLED, "No peers online".to_owned()),
-            n => (semantic::SUCCESS, format!("{n} online")),
-        };
         let local = Member {
             peer: self.peer,
             active: true,
@@ -215,7 +210,8 @@ impl View {
             .items_center()
             .gap_2()
             .h(px(metric::TOOLBAR_SECONDARY))
-            .px(px(14.))
+            .pl(px(14.))
+            .pr_2()
             .border_t_1()
             .border_color(border::SUBTLE)
             .cursor_pointer()
@@ -231,14 +227,11 @@ impl View {
                     .child(own_name),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .type_style(Type::Status)
-                    .text_color(text::MUTED)
-                    .child(div().size(px(6.)).rounded_full().bg(color))
-                    .child(label),
+                icon_button_small("open-settings", ICON_SETTINGS, "Settings", Paint::QUIET)
+                    .on_click(cx.listener(|v, _, w, cx| {
+                        cx.stop_propagation();
+                        v.open_settings(false, w, cx);
+                    })),
             )
     }
 }
