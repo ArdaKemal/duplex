@@ -410,6 +410,7 @@ impl View {
                     }
                 }
                 Screen::Users => None,
+                Screen::Settings => None,
                 Screen::Chat => self
                     .current()
                     .project

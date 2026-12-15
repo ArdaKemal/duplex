@@ -36,6 +36,7 @@ pub enum Screen {
     Board,
     Users,
     Chat,
+    Settings,
 }
 
 struct View {
@@ -49,7 +50,7 @@ struct View {
     sync: project_sync::ProjectSync,
     board_ui: board::BoardUi,
     users_ui: users::UsersUi,
-    settings: Option<settings::SettingsModal>,
+    settings: Option<settings::SettingsUi>,
     app_settings: settings::AppSettings,
     data_dir: std::path::PathBuf,
     editor: Option<editor::OpenEditor>,

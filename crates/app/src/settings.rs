@@ -1,9 +1,9 @@
-//! Local application settings (fonts, relay URL) and the settings popup dialog.
+//! Local application settings (fonts, relay URL) and the settings surface.
 
 use super::*;
 use crate::design::*;
 use gpui_component::{
-    IndexPath, WindowExt,
+    IndexPath,
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
 };
 use std::{
@@ -91,9 +91,50 @@ impl SelectItem for FontOption {
     }
 }
 
-pub struct SettingsModal {
-    _ui_font: Entity<SelectState<SearchableVec<FontOption>>>,
-    _mono_font: Entity<SelectState<SearchableVec<FontOption>>>,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SettingsCategory {
+    #[default]
+    Appearance,
+    Network,
+    Agent,
+}
+
+const SETTINGS_CATEGORIES: [SettingsCategory; 3] = [
+    SettingsCategory::Appearance,
+    SettingsCategory::Network,
+    SettingsCategory::Agent,
+];
+
+impl SettingsCategory {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Appearance => "Appearance",
+            Self::Network => "Network",
+            Self::Agent => "Agent",
+        }
+    }
+
+    fn icon(self) -> Glyph {
+        match self {
+            Self::Appearance => PROJ_LAYERS,
+            Self::Network => ICON_LINK,
+            Self::Agent => ICON_SPARKLES,
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Appearance => "settings-cat-appearance",
+            Self::Network => "settings-cat-network",
+            Self::Agent => "settings-cat-agent",
+        }
+    }
+}
+
+pub struct SettingsUi {
+    pub category: SettingsCategory,
+    pub ui_font: Entity<SelectState<SearchableVec<FontOption>>>,
+    pub mono_font: Entity<SelectState<SearchableVec<FontOption>>>,
     pub relay: Entity<InputState>,
     pub agent_base_url: Entity<InputState>,
     pub agent_model: Entity<InputState>,
@@ -143,297 +184,318 @@ impl View {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.settings.is_some() {
-            return;
+        if let Some(ui) = self.settings.as_ref() {
+            let current = self.changes.relay_url();
+            if ui.relay.read(cx).value() != current {
+                ui.relay.update(cx, |s, cx| s.set_value(current, window, cx));
+            }
+        } else {
+            let installed = cx.text_system().all_font_names();
+            let ui_items = font_options(default_ui_font(&installed), &installed);
+            let ui_index = selected_font_index(&ui_items, self.app_settings.ui_font.as_deref());
+            let mono_items = font_options(default_mono_font(&installed), &installed);
+            let mono_index = selected_font_index(&mono_items, self.app_settings.mono_font.as_deref());
+
+            let ui_select = cx.new(|cx| {
+                SelectState::new(SearchableVec::new(ui_items), Some(ui_index), window, cx)
+                    .searchable(true)
+            });
+            let mono_select = cx.new(|cx| {
+                SelectState::new(SearchableVec::new(mono_items), Some(mono_index), window, cx)
+                    .searchable(true)
+            });
+
+            let current_relay = self.changes.relay_url();
+            let relay = cx.new(|cx| {
+                let mut s = InputState::new(window, cx).placeholder("relay.example.com:47840");
+                s.set_value(current_relay, window, cx);
+                s
+            });
+
+            let agent_url = self.app_settings.agent_base_url.clone().unwrap_or_default();
+            let agent_url = cx.new(|cx| {
+                let mut s = InputState::new(window, cx).placeholder("http://127.0.0.1:8080/v1");
+                s.set_value(agent_url, window, cx);
+                s
+            });
+            let agent_model = self.app_settings.agent_model.clone().unwrap_or_default();
+            let agent_model = cx.new(|cx| {
+                let mut s = InputState::new(window, cx).placeholder("Server default");
+                s.set_value(agent_model, window, cx);
+                s
+            });
+            let agent_key = self.app_settings.agent_api_key.clone().unwrap_or_default();
+            let agent_key = cx.new(|cx| {
+                let mut s = InputState::new(window, cx)
+                    .placeholder("Optional bearer token")
+                    .masked(true);
+                s.set_value(agent_key, window, cx);
+                s
+            });
+
+            let s_ui = cx.subscribe_in(&ui_select, window, |this, _, event, _, cx| {
+                if let SelectEvent::Confirm(Some(chosen)) = event {
+                    this.set_ui_font(chosen.clone(), cx);
+                }
+            });
+            let s_mono = cx.subscribe_in(&mono_select, window, |this, _, event, _, cx| {
+                if let SelectEvent::Confirm(Some(chosen)) = event {
+                    this.set_mono_font(chosen.clone(), cx);
+                }
+            });
+            let s_relay = cx.subscribe_in(&relay, window, |this, _, event, _, cx| {
+                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.save_settings(cx);
+                }
+            });
+            let s_agent_url = cx.subscribe_in(&agent_url, window, |this, _, event, _, cx| {
+                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.save_settings(cx);
+                }
+            });
+            let s_agent_model = cx.subscribe_in(&agent_model, window, |this, _, event, _, cx| {
+                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.save_settings(cx);
+                }
+            });
+            let s_agent_key = cx.subscribe_in(&agent_key, window, |this, _, event, _, cx| {
+                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.save_settings(cx);
+                }
+            });
+
+            self.settings = Some(SettingsUi {
+                category: SettingsCategory::default(),
+                ui_font: ui_select,
+                mono_font: mono_select,
+                relay,
+                agent_base_url: agent_url,
+                agent_model,
+                agent_api_key: agent_key,
+                error: None,
+                _subs: vec![s_ui, s_mono, s_relay, s_agent_url, s_agent_model, s_agent_key],
+            });
         }
-        let installed = cx.text_system().all_font_names();
-        let ui_items = font_options(default_ui_font(&installed), &installed);
-        let ui_index = selected_font_index(&ui_items, self.app_settings.ui_font.as_deref());
-        let mono_items = font_options(default_mono_font(&installed), &installed);
-        let mono_index = selected_font_index(&mono_items, self.app_settings.mono_font.as_deref());
 
-        let ui_select = cx.new(|cx| {
-            SelectState::new(SearchableVec::new(ui_items), Some(ui_index), window, cx)
-                .searchable(true)
-        });
-        let mono_select = cx.new(|cx| {
-            SelectState::new(SearchableVec::new(mono_items), Some(mono_index), window, cx)
-                .searchable(true)
-        });
+        self.screen = Screen::Settings;
+        if focus_relay && let Some(ui) = self.settings.as_mut() {
+            ui.category = SettingsCategory::Network;
+            window.focus(&ui.relay.focus_handle(cx), cx);
+        }
+        self.stop_typing(cx);
+        self.broadcast_activity(cx);
+        cx.notify();
+    }
 
-        let current_relay = self.changes.relay_url();
-        let relay = cx.new(|cx| {
-            let mut s = InputState::new(window, cx).placeholder("relay.example.com:47840");
-            s.set_value(current_relay, window, cx);
-            s
-        });
+    pub(super) fn settings_view(&self, cx: &Context<Self>) -> Div {
+        let Some(ui) = self.settings.as_ref() else {
+            return div();
+        };
 
-        let agent_url = self.app_settings.agent_base_url.clone().unwrap_or_default();
-        let agent_url = cx.new(|cx| {
-            let mut s = InputState::new(window, cx).placeholder("http://127.0.0.1:8080/v1");
-            s.set_value(agent_url, window, cx);
-            s
-        });
-        let agent_model = self.app_settings.agent_model.clone().unwrap_or_default();
-        let agent_model = cx.new(|cx| {
-            let mut s = InputState::new(window, cx).placeholder("Server default");
-            s.set_value(agent_model, window, cx);
-            s
-        });
-        let agent_key = self.app_settings.agent_api_key.clone().unwrap_or_default();
-        let agent_key = cx.new(|cx| {
-            let mut s = InputState::new(window, cx)
-                .placeholder("Optional bearer token")
-                .masked(true);
-            s.set_value(agent_key, window, cx);
-            s
-        });
+        let (relay_url, relay_connected) = (self.changes.relay_url(), self.changes.relay_connected());
+        let (dot_color, status_text, status_color) = if relay_url.is_empty() {
+            (text::DISABLED, "Not set", text::MUTED)
+        } else if relay_connected {
+            (semantic::SUCCESS, "Connected", text::MUTED)
+        } else {
+            (semantic::WARNING, "Disconnected", semantic::WARNING)
+        };
 
-        let s_ui = cx.subscribe_in(&ui_select, window, |this, _, event, _w, cx| {
-            if let SelectEvent::Confirm(Some(chosen)) = event {
-                this.set_ui_font(chosen.clone(), cx);
-            }
-        });
-        let s_mono = cx.subscribe_in(&mono_select, window, |this, _, event, _w, cx| {
-            if let SelectEvent::Confirm(Some(chosen)) = event {
-                this.set_mono_font(chosen.clone(), cx);
-            }
-        });
-        let s_relay = cx.subscribe_in(&relay, window, |this, _, event, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                this.save_settings(window, cx, false);
-            }
-        });
-        let s_agent_url = cx.subscribe_in(&agent_url, window, |this, _, event, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                this.save_settings(window, cx, false);
-            }
-        });
-        let s_agent_model = cx.subscribe_in(&agent_model, window, |this, _, event, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                this.save_settings(window, cx, false);
-            }
-        });
-        let s_agent_key = cx.subscribe_in(&agent_key, window, |this, _, event, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                this.save_settings(window, cx, false);
-            }
-        });
+        let field_label = |label: &'static str| {
+            div()
+                .type_style(Type::Label)
+                .text_color(text::SECONDARY)
+                .child(label)
+        };
+        let font_field = |field: &Entity<SelectState<SearchableVec<FontOption>>>| {
+            Select::new(field)
+                .search_placeholder("Search fonts…")
+                .menu_max_h(px(240.))
+                .empty(|_, _| {
+                    div()
+                        .py_4()
+                        .flex()
+                        .justify_center()
+                        .type_style(Type::Meta)
+                        .text_color(text::MUTED)
+                        .child("No matching fonts")
+                })
+        };
 
-        let owner = cx.weak_entity();
-        let ui_field = ui_select.clone();
-        let mono_field = mono_select.clone();
-        let relay_field = relay.clone();
-        let agent_url_field = agent_url.clone();
-        let agent_model_field = agent_model.clone();
-        let agent_key_field = agent_key.clone();
+        let header = toolbar(metric::TOOLBAR)
+            .pl_4()
+            .pr_3()
+            .bg(surface::PANE_L0_BAR_ACTIVE)
+            .child(
+                div()
+                    .flex()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(6.))
+                    .type_style(Type::Nav)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(text::PRIMARY)
+                    .child("Settings"),
+            )
+            .child(div().flex_1())
+            .child(
+                icon_button_small("close-settings", ICON_CLOSE, "Close", Paint::QUIET)
+                    .on_click(cx.listener(|v, _, w, cx| {
+                        v.run(Command::ShowBoard, w, cx);
+                    })),
+            );
 
-        window.open_dialog(cx, move |dialog, _, cx| {
-            let (err, relay_url, relay_connected) = owner
-                .upgrade()
-                .map(|v| {
-                    let view = v.read(cx);
-                    (
-                        view.settings.as_ref().and_then(|s| s.error.clone()),
-                        view.changes.relay_url(),
-                        view.changes.relay_connected(),
+        let rail = div()
+            .id("settings-rail")
+            .w(px(200.))
+            .flex_none()
+            .border_r_1()
+            .border_color(border::SUBTLE)
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .children(SETTINGS_CATEGORIES.iter().map(|cat| {
+                let active = ui.category == *cat;
+                nav_item(cat.id(), active)
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.save_settings(cx);
+                        if let Some(ui) = v.settings.as_mut() {
+                            ui.category = *cat;
+                            ui.error = None;
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        icon(cat.icon()).color(if active { accent::BASE } else { text::MUTED }),
                     )
-                })
-                .unwrap_or_default();
+                    .child(cat.label())
+            }));
 
-            let (dot_color, status_text, status_color) = if relay_url.is_empty() {
-                (text::DISABLED, "Not set", text::MUTED)
-            } else if relay_connected {
-                (semantic::SUCCESS, "Connected", text::MUTED)
-            } else {
-                (semantic::WARNING, "Disconnected", semantic::WARNING)
-            };
-
-            let close_v = owner.clone();
-            let done_v = owner.clone();
-            let ok_v = owner.clone();
-
-            dialog
-                .w(px(440.))
-                .title("Settings")
-                .close_button(false)
-                .on_ok(move |_, w, cx| {
-                    let _ = ok_v.update(cx, |v, cx| v.save_settings(w, cx, true));
-                    false
-                })
-                .on_close(move |_, _, cx| {
-                    let _ = close_v.update(cx, |v, _| v.settings = None);
-                })
+        let content = match ui.category {
+            SettingsCategory::Appearance => div()
+                .flex()
+                .flex_col()
+                .gap_4()
                 .child(
                     div()
                         .flex()
                         .flex_col()
-                        .gap_4()
-                        .pt_1()
+                        .gap_1()
+                        .child(field_label("UI font"))
+                        .child(font_field(&ui.ui_font)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(field_label("Monospace font"))
+                        .child(font_field(&ui.mono_font)),
+                ),
+            SettingsCategory::Network => div()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
                         .child(
                             div()
                                 .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .type_style(Type::Label)
-                                        .text_color(text::SECONDARY)
-                                        .child("UI font"),
-                                )
-                                .child(
-                                    Select::new(&ui_field)
-                                        .search_placeholder("Search fonts…")
-                                        .menu_max_h(px(240.))
-                                        .empty(|_, _| {
-                                            div()
-                                                .py_4()
-                                                .flex()
-                                                .justify_center()
-                                                .type_style(Type::Meta)
-                                                .text_color(text::MUTED)
-                                                .child("No matching fonts")
-                                        }),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .type_style(Type::Label)
-                                        .text_color(text::SECONDARY)
-                                        .child("Monospace font"),
-                                )
-                                .child(
-                                    Select::new(&mono_field)
-                                        .search_placeholder("Search fonts…")
-                                        .menu_max_h(px(240.))
-                                        .empty(|_, _| {
-                                            div()
-                                                .py_4()
-                                                .flex()
-                                                .justify_center()
-                                                .type_style(Type::Meta)
-                                                .text_color(text::MUTED)
-                                                .child("No matching fonts")
-                                        }),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
+                                .items_center()
+                                .justify_between()
+                                .child(field_label("Relay URL"))
                                 .child(
                                     div()
                                         .flex()
                                         .items_center()
-                                        .justify_between()
-                                        .child(
-                                            div()
-                                                .type_style(Type::Label)
-                                                .text_color(text::SECONDARY)
-                                                .child("Relay URL"),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(6.))
-                                                .type_style(Type::Status)
-                                                .text_color(status_color)
-                                                .child(
-                                                    div()
-                                                        .size(px(6.))
-                                                        .rounded_full()
-                                                        .bg(dot_color),
-                                                )
-                                                .child(status_text),
-                                        ),
-                                )
-                                .child(Input::new(&relay_field).rounded(radius::BUTTON)),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .type_style(Type::Label)
-                                        .text_color(text::SECONDARY)
-                                        .child("Agent endpoint"),
-                                )
-                                .child(
-                                    Input::new(&agent_url_field).rounded(radius::BUTTON),
+                                        .gap(px(6.))
+                                        .type_style(Type::Status)
+                                        .text_color(status_color)
+                                        .child(div().size(px(6.)).rounded_full().bg(dot_color))
+                                        .child(status_text),
                                 ),
                         )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .type_style(Type::Label)
-                                        .text_color(text::SECONDARY)
-                                        .child("Agent model"),
-                                )
-                                .child(
-                                    Input::new(&agent_model_field).rounded(radius::BUTTON),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .type_style(Type::Label)
-                                        .text_color(text::SECONDARY)
-                                        .child("Agent API key"),
-                                )
-                                .child(
-                                    Input::new(&agent_key_field).rounded(radius::BUTTON),
-                                ),
-                        )
-                        .when_some(err, |d, e| {
-                            d.child(
-                                div()
-                                    .type_style(Type::Meta)
-                                    .text_color(semantic::ERROR)
-                                    .child(e),
-                            )
-                        }),
+                        .child(Input::new(&ui.relay).rounded(radius::BUTTON)),
+                ),
+            SettingsCategory::Agent => div()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(field_label("Agent endpoint"))
+                        .child(Input::new(&ui.agent_base_url).rounded(radius::BUTTON)),
                 )
-                .footer(
-                    line().justify_end().child(
-                        button("done-settings", Paint::PRIMARY)
-                            .on_click(move |_, w, cx| {
-                                let _ = done_v.update(cx, |v, cx| v.save_settings(w, cx, true));
-                            })
-                            .child("Done"),
-                    ),
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(field_label("Agent model"))
+                        .child(Input::new(&ui.agent_model).rounded(radius::BUTTON)),
                 )
-        });
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(field_label("Agent API key"))
+                        .child(Input::new(&ui.agent_api_key).rounded(radius::BUTTON)),
+                ),
+        };
 
-        if focus_relay {
-            window.focus(&relay.focus_handle(cx), cx);
-        }
-        self.settings = Some(SettingsModal {
-            _ui_font: ui_select,
-            _mono_font: mono_select,
-            relay,
-            agent_base_url: agent_url,
-            agent_model: agent_model,
-            agent_api_key: agent_key,
-            error: None,
-            _subs: vec![s_ui, s_mono, s_relay, s_agent_url, s_agent_model, s_agent_key],
-        });
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(surface::PANE_L0_ACTIVE)
+            .child(header)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(rail)
+                    .child(
+                        div()
+                            .id("settings-scroll")
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .px_6()
+                            .py_5()
+                            .child(
+                                div()
+                                    .max_w(px(480.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap_4()
+                                    .child(
+                                        div()
+                                            .type_style(Type::Section)
+                                            .text_color(text::PRIMARY)
+                                            .child(ui.category.label()),
+                                    )
+                                    .child(content)
+                                    .when_some(ui.error.clone(), |d, e| {
+                                        d.child(
+                                            div()
+                                                .type_style(Type::Meta)
+                                                .text_color(semantic::ERROR)
+                                                .child(e),
+                                        )
+                                    }),
+                            ),
+                    ),
+            )
     }
 
     fn set_ui_font(&mut self, font: Option<String>, cx: &mut Context<Self>) {
@@ -453,18 +515,18 @@ impl View {
             cx,
         );
         if let Err(e) = self.app_settings.save(&self.data_dir) {
-            if let Some(modal) = self.settings.as_mut() {
-                modal.error = Some(format!("Failed to save settings: {e}"));
+            if let Some(ui) = self.settings.as_mut() {
+                ui.error = Some(format!("Failed to save settings: {e}"));
             }
-        } else if let Some(modal) = self.settings.as_mut() {
-            modal.error = None;
+        } else if let Some(ui) = self.settings.as_mut() {
+            ui.error = None;
         }
         cx.refresh_windows();
         cx.notify();
     }
 
-    fn save_settings(&mut self, window: &mut Window, cx: &mut Context<Self>, close: bool) {
-        let Some(modal) = self.settings.as_mut() else {
+    pub(super) fn save_settings(&mut self, cx: &mut Context<Self>) {
+        let Some(ui) = self.settings.as_mut() else {
             return;
         };
         // Agent settings live in settings.json next to the fonts.
@@ -472,35 +534,31 @@ impl View {
             let value = value.trim();
             (!value.is_empty()).then(|| value.to_owned())
         };
-        let agent_base_url = trimmed(&modal.agent_base_url.read(cx).value());
+        let agent_base_url = trimmed(&ui.agent_base_url.read(cx).value());
         if let Some(url) = agent_base_url.as_deref() {
             if let Err(e) = duplex_agent::endpoint_url(url) {
-                modal.error = Some(e.to_string());
+                ui.error = Some(e.to_string());
                 cx.notify();
                 return;
             }
         }
         self.app_settings.agent_base_url = agent_base_url;
-        self.app_settings.agent_model = trimmed(&modal.agent_model.read(cx).value());
-        self.app_settings.agent_api_key = trimmed(&modal.agent_api_key.read(cx).value());
+        self.app_settings.agent_model = trimmed(&ui.agent_model.read(cx).value());
+        self.app_settings.agent_api_key = trimmed(&ui.agent_api_key.read(cx).value());
         if let Err(e) = self.app_settings.save(&self.data_dir) {
-            modal.error = Some(format!("Failed to save settings: {e}"));
+            ui.error = Some(format!("Failed to save settings: {e}"));
             cx.notify();
             return;
         }
-        let next = modal.relay.read(cx).value().trim().to_owned();
+        let next = ui.relay.read(cx).value().trim().to_owned();
         if next != self.changes.relay_url() {
             if let Err(e) = self.changes.set_relay_url(next) {
-                modal.error = Some(e.to_string());
+                ui.error = Some(e.to_string());
                 cx.notify();
                 return;
             }
         }
-        modal.error = None;
-        if close {
-            self.settings = None;
-            window.close_dialog(cx);
-        }
+        ui.error = None;
         cx.notify();
     }
 }

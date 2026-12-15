@@ -8,12 +8,16 @@ use std::collections::HashMap;
 enum SidebarActive {
     Board,
     Users,
+    Settings,
     Project(ProjectId),
     Channel(ChannelId),
 }
 
 impl View {
     fn sidebar_active(&self) -> SidebarActive {
+        if self.screen == Screen::Settings {
+            return SidebarActive::Settings;
+        }
         if self.screen == Screen::Users {
             return SidebarActive::Users;
         }
@@ -235,6 +239,7 @@ impl View {
     }
 
     fn presence_footer(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let active_item = self.sidebar_active();
         let local = Member {
             peer: self.peer,
             active: true,
@@ -272,13 +277,23 @@ impl View {
                     .text_color(text::SECONDARY)
                     .child(own_name),
             )
-            .child(
-                icon_button_small("open-settings", ICON_SETTINGS, "Settings", Paint::QUIET)
-                    .on_click(cx.listener(|v, _, w, cx| {
-                        cx.stop_propagation();
+            .child({
+                let active = active_item == SidebarActive::Settings;
+                icon_button_small(
+                    "open-settings",
+                    ICON_SETTINGS,
+                    "Settings",
+                    if active { Paint::SELECTED } else { Paint::QUIET },
+                )
+                .on_click(cx.listener(|v, _, w, cx| {
+                    cx.stop_propagation();
+                    if v.screen == Screen::Settings {
+                        v.run(Command::ShowBoard, w, cx);
+                    } else {
                         v.open_settings(false, w, cx);
-                    })),
-            )
+                    }
+                }))
+            })
     }
 }
 

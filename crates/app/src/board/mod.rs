@@ -45,6 +45,7 @@ impl View {
                             && self.current().project == Some(project.id))
                 }
                 Screen::Users => false,
+                Screen::Settings => false,
                 Screen::Chat => self.current().project == Some(project.id),
             };
         if local_here {

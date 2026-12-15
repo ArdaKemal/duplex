@@ -28,7 +28,9 @@ impl View {
                 self.save_editor(window, cx);
             }
         } else if e.keystroke.key == "escape" {
-            if self.images.lightbox.is_some() {
+            if self.screen == Screen::Settings {
+                self.run(Command::ShowBoard, window, cx);
+            } else if self.images.lightbox.is_some() {
                 self.images.lightbox = None;
                 cx.notify();
             } else if self.inspector.is_some() {
@@ -110,6 +112,20 @@ impl Render for View {
                                 .shadow(pane_active_shadow())
                                 .child(self.chat_view(true, false, window, cx))
                                 .children(self.inspector_panel(cx)),
+                        ),
+                        Screen::Settings => main.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .min_h_0()
+                                .flex()
+                                .overflow_hidden()
+                                .rounded(radius::PANE)
+                                .bg(surface::PANE_L0_ACTIVE)
+                                .border_1()
+                                .border_color(border::PANE_ACTIVE)
+                                .shadow(pane_active_shadow())
+                                .child(self.settings_view(cx)),
                         ),
                     }),
             )

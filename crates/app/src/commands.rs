@@ -58,12 +58,18 @@ impl View {
     pub fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
         match command {
             Command::ShowBoard => {
+                if self.screen == Screen::Settings {
+                    self.save_settings(cx);
+                }
                 self.stop_typing(cx);
                 self.screen = Screen::Board;
                 self.panes.active = panes::Pane::L0;
                 self.broadcast_activity(cx);
             }
             Command::ShowUsers => {
+                if self.screen == Screen::Settings {
+                    self.save_settings(cx);
+                }
                 self.stop_typing(cx);
                 self.screen = Screen::Users;
                 self.broadcast_activity(cx);
@@ -74,6 +80,9 @@ impl View {
                 self.compose(mode, window, cx);
             }
             Command::Select(channel) => {
+                if self.screen == Screen::Settings {
+                    self.save_settings(cx);
+                }
                 self.error = None;
                 let project = self
                     .channels
