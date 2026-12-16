@@ -4,6 +4,8 @@ use duplex_core::Uuid;
 use qrcode::{Color, EcLevel, QrCode};
 
 const INVITE_VERSION: u8 = 1;
+pub const MAX_FALLBACKS: usize = 32;
+const FLAG_FALLBACKS: u8 = 0x02;
 const FLAG_SAME_INVITER: u8 = 0x01;
 const INVITE_HASH_DOMAIN: &[u8] = b"duplex-invite-v1";
 const INVITE_ID_DOMAIN: &[u8] = b"duplex-invite-id-v1";
@@ -22,6 +24,7 @@ pub struct InviteCode {
     pub inviter_pin: blake3::Hash,
     pub token: [u8; 16],
     pub relay: String,
+    pub fallbacks: Vec<blake3::Hash>,
 }
 
 impl InviteCode {
@@ -43,6 +46,7 @@ impl InviteCode {
             inviter_pin,
             token,
             relay,
+            fallbacks: Vec::new(),
         })
     }
 
@@ -61,7 +65,13 @@ impl InviteCode {
             return Err(Error::InvalidInvite);
         }
         let same = self.owner_pin == self.inviter_pin;
-        let flags = if same { FLAG_SAME_INVITER } else { 0 };
+        if self.fallbacks.len() > MAX_FALLBACKS {
+            return Err(Error::InvalidInvite);
+        }
+        let mut flags = if same { FLAG_SAME_INVITER } else { 0 };
+        if !self.fallbacks.is_empty() {
+            flags |= FLAG_FALLBACKS;
+        }
         let cap = 2 + 16 + 16 + 32 + if same { 0 } else { 32 } + 1 + relay_bytes.len();
         let mut buf = Vec::with_capacity(cap);
         buf.push(INVITE_VERSION);
@@ -71,6 +81,12 @@ impl InviteCode {
         buf.extend_from_slice(self.owner_pin.as_bytes());
         if !same {
             buf.extend_from_slice(self.inviter_pin.as_bytes());
+        }
+        if !self.fallbacks.is_empty() {
+            buf.push(self.fallbacks.len() as u8);
+            for pin in &self.fallbacks {
+                buf.extend_from_slice(pin.as_bytes());
+            }
         }
         buf.push(relay_bytes.len() as u8);
         buf.extend_from_slice(relay_bytes);
@@ -85,7 +101,7 @@ impl InviteCode {
             return Err(Error::InvalidInvite);
         }
         let flags = bytes[1];
-        if flags & !FLAG_SAME_INVITER != 0 {
+        if flags & !(FLAG_SAME_INVITER | FLAG_FALLBACKS) != 0 {
             return Err(Error::InvalidInvite);
         }
         let same = (flags & FLAG_SAME_INVITER) != 0;
@@ -119,6 +135,18 @@ impl InviteCode {
         if bytes.len() <= cursor {
             return Err(Error::InvalidInvite);
         }
+        let mut fallbacks = Vec::new();
+        if flags & FLAG_FALLBACKS != 0 {
+            let count = bytes[cursor] as usize;
+            cursor += 1;
+            if !(1..=MAX_FALLBACKS).contains(&count) || bytes.len() <= cursor + count * 32 {
+                return Err(Error::InvalidInvite);
+            }
+            for chunk in bytes[cursor..cursor + count * 32].chunks_exact(32) {
+                fallbacks.push(blake3::Hash::from_bytes(chunk.try_into().unwrap()));
+            }
+            cursor += count * 32;
+        }
         let relay_len = bytes[cursor] as usize;
         cursor += 1;
         if relay_len == 0 || bytes.len() != cursor + relay_len {
@@ -134,6 +162,7 @@ impl InviteCode {
             inviter_pin,
             token,
             relay,
+            fallbacks,
         })
     }
 

@@ -59,17 +59,13 @@ fn relay_invite_accept_delegate_and_chat_sync() -> Result<()> {
     )?;
     rt.spawn(Box::pin(b_node.clone().listen()));
 
-    // 5. Verify a brute-forced/wrong token is rejected immediately.
+    // 5. A wrong token has no routable destination, just like an offline approver.
     let mut bad_invite = InviteCode::parse(&link)?;
     bad_invite.token[0] ^= 0xff;
     b_node.request_join(bad_invite, "Bob".into())?;
-    assert!(
-        wait_until(Duration::from_secs(8), || {
-            matches!(b_node.join_status(), JoinStatus::Failed(_))
-        }),
-        "Expected wrong invite token to fail, got {:?}",
-        b_node.join_status()
-    );
+    assert!(wait_until(Duration::from_secs(8), || {
+        matches!(b_node.join_status(), JoinStatus::Failed(_))
+    }), "Expected an unreachable invite, got {:?}", b_node.join_status());
     assert!(a_node.pending_requests().is_empty());
 
     // 6. Now Bob uses the real invite link -> automatic join request arrives at Alice.
@@ -142,7 +138,9 @@ fn relay_invite_accept_delegate_and_chat_sync() -> Result<()> {
     );
 
     // 10. Bob invites and accepts Carol -> gossips back to Alice!
-    let bob_invite = b_node.create_invite(None, None)?;
+    let delegated = a_node.create_invite(None, Some(1))?;
+    assert_eq!(InviteCode::parse(&delegated.to_link()?)?.fallbacks, vec![b_pk.pin()]);
+    let bob_invite = b_node.create_invite(None, Some(1))?;
     let c_id = Identity::load(&dir.join("c.pk8"))?;
     let c_pk = c_id.public_key();
     let c_db_path = dir.join("c.db");

@@ -7,7 +7,7 @@ pub use chain::{
     Action, Approval, DeviceInfo, Event, InviteRecord, Ledger, MemberInfo, Permissions, Role,
     WorkspaceState, unix_now,
 };
-pub use invite::{CODE_PREFIX, InviteCode, LINK_PREFIX, derive_invite_id, hash_invite_token};
+pub use invite::{MAX_FALLBACKS, CODE_PREFIX, InviteCode, LINK_PREFIX, derive_invite_id, hash_invite_token};
 pub use keys::{ED25519_SPKI_PREFIX, PublicKey, Signer, UserId, peer_id_from_pin};
 pub use link::{DEVICE_CODE_PREFIX, DEVICE_LINK_PREFIX, LinkCode, hash_link_token};
 

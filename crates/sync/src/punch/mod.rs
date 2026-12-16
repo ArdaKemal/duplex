@@ -1,4 +1,4 @@
-//! Upgrade an authenticated relay session in place. Quinn always sees the original
+//! Negotiate a direct path before starting workspace streams. Quinn always sees the original
 //! virtual peer address, so a path change cannot interrupt an open QUIC stream.
 mod agent;
 mod discovery;
@@ -96,16 +96,17 @@ impl Paths {
             .map(|route| route.destination)
     }
 
-    // A failed local UDP send can fall straight back to the relay.
+    // While a path is selected, keep all packets on it. Quinn handles
+    // transient drops and the ICE agent switches routes on loss of liveness.
     pub fn try_direct(&self, pin: Pin, packet: &Transmit) -> bool {
-        if packet.segment_size.is_some() {
+        let Some(route) = self.table.read().unwrap().routes.get(&pin).copied() else {
             return false;
+        };
+        let size = packet.segment_size.unwrap_or(packet.contents.len()).max(1);
+        for part in packet.contents.chunks(size) {
+            let _ = self.send(DATA, route.tag, route.destination, part);
         }
-        let route = self.table.read().unwrap().routes.get(&pin).copied();
-        route.is_some_and(|r| {
-            self.send(DATA, r.tag, r.destination, packet.contents)
-                .is_ok()
-        })
+        true
     }
 
     fn send(&self, kind: &[u8; 4], tag: Tag, addr: SocketAddr, payload: &[u8]) -> io::Result<()> {

@@ -1558,13 +1558,9 @@ name = "duplex-relay"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "async-channel",
  "async-io",
  "async-net",
  "aws-lc-rs",
- "blake3",
- "duplex-core",
- "duplex-governance",
  "futures-lite",
  "stun-types",
 ]
@@ -1577,6 +1573,7 @@ dependencies = [
  "async-channel",
  "async-io",
  "async-net",
+ "aws-lc-rs",
  "blake3",
  "duplex-chat",
  "duplex-core",

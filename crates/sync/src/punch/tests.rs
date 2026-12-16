@@ -107,6 +107,15 @@ fn gateways(nodes: [&Node; 2], rt: &dyn Runtime) -> Result<Arc<AtomicBool>> {
 
 #[test]
 fn punches_mapped_ports_and_recovers_from_udp_loss() -> Result<()> {
+    exercise_routes(false)
+}
+
+#[test]
+fn blocked_udp_defers_sync_then_relays_and_upgrades() -> Result<()> {
+    exercise_routes(true)
+}
+
+fn exercise_routes(start_blocked: bool) -> Result<()> {
     let root = std::env::temp_dir().join(format!("duplex-nat-{}", duplex_core::Uuid::new_v4()));
     fs::create_dir_all(&root)?;
     let rt: Arc<dyn Runtime> = Arc::new(ThreadRuntime);
@@ -131,6 +140,7 @@ fn punches_mapped_ports_and_recovers_from_udp_loss() -> Result<()> {
     let b = bind("bob.db", bob, a_pin)?;
     assert!(wait_until(WAIT, || a.relay_connected() && b.relay_connected()));
     let blocked = gateways([&a, &b], rt.as_ref())?;
+    blocked.store(true, Ordering::SeqCst);
     rt.spawn(Box::pin(b.clone().listen()));
     let client = a.clone();
     rt.spawn(Box::pin(async move {
@@ -142,9 +152,33 @@ fn punches_mapped_ports_and_recovers_from_udp_loss() -> Result<()> {
         a.changes.peer_route(b_peer) == Some(route) && b.changes.peer_route(a_peer) == Some(route)
     };
     assert!(
-        wait_until(WAIT, || both(PeerRoute::Direct)),
-        "failed to punch mapped ports"
+        wait_until(WAIT, || [&a, &b].iter().all(|node| !node
+            .router
+            .paths
+            .table
+            .read()
+            .unwrap()
+            .sessions
+            .is_empty())),
+        "both peers must start ICE"
     );
+    assert!(
+        !wait_until(Duration::from_millis(400), || a.changes.online(b_peer)
+            || b.changes.online(a_peer)),
+        "workspace sync started before ICE completed or timed out"
+    );
+    if start_blocked {
+        assert!(
+            wait_until(WAIT, || both(PeerRoute::Relay)),
+            "initial relay fallback failed"
+        );
+    } else {
+        blocked.store(false, Ordering::SeqCst);
+        assert!(
+            wait_until(WAIT, || both(PeerRoute::Direct)),
+            "failed to punch mapped ports"
+        );
+    }
     let session_id = || a.changes.1.read().unwrap()[&b_peer][0].stable_id();
     let initial = session_id();
     let mut db = Chat::open(&a.path)?;
@@ -165,14 +199,18 @@ fn punches_mapped_ports_and_recovers_from_udp_loss() -> Result<()> {
         );
         Ok(())
     };
-    send("over mapped UDP", WAIT)?;
-    blocked.store(true, Ordering::SeqCst);
-    send("in flight when UDP fails", Duration::from_secs(15))?;
-    assert!(
-        wait_until(WAIT, || both(PeerRoute::Relay)),
-        "lost UDP path did not fall back to the relay"
-    );
-    send("over relay after UDP failure", WAIT)?;
+    if start_blocked {
+        send("initial fallback", WAIT)?;
+    } else {
+        send("over mapped UDP", WAIT)?;
+        blocked.store(true, Ordering::SeqCst);
+        send("in flight when UDP fails", Duration::from_secs(15))?;
+        assert!(
+            wait_until(WAIT, || both(PeerRoute::Relay)),
+            "lost UDP path did not fall back to the relay"
+        );
+        send("over relay after UDP failure", WAIT)?;
+    }
     for node in [&a, &b] {
         *node.router.paths.local.write().unwrap() = Some(Candidates {
             host: node.address()?,

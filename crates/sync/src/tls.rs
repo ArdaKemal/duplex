@@ -26,8 +26,7 @@ pub struct Identity {
 
 pub type Pin = blake3::Hash;
 pub(crate) const ALPN: &[u8] = b"duplex/chat/4";
-pub(crate) const JOIN_ALPN: &[u8] = b"duplex/join/1";
-pub(crate) const LINK_ALPN: &[u8] = b"duplex/link/1";
+pub(crate) const PEER_ALPN: &[u8] = b"duplex/peer/2";
 
 impl Identity {
     pub fn load(path: &Path) -> Result<Self> {
@@ -75,7 +74,7 @@ impl Identity {
         &self.signer
     }
 
-    /// Server configuration accepting both `duplex/chat/4` and `duplex/join/1` from any peer
+    /// Manual sync and private rendezvous both require a peer
     /// proving ownership of a valid Ed25519 raw public key. Membership / invite authorization
     /// is enforced dynamically immediately after handshake completion.
     pub(crate) fn server_dynamic(&self) -> Result<quinn::ServerConfig> {
@@ -85,7 +84,7 @@ impl Identity {
             .with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(
                 self.cert.clone(),
             )));
-        tls.alpn_protocols = vec![ALPN.to_vec(), JOIN_ALPN.to_vec(), LINK_ALPN.to_vec()];
+        tls.alpn_protocols = vec![ALPN.to_vec(), PEER_ALPN.to_vec()];
         tls.send_tls13_tickets = 0;
         tls.ignore_client_order = true;
         let mut cfg = quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
@@ -117,12 +116,8 @@ impl Identity {
         self.client_with_alpn(pin, ALPN)
     }
 
-    pub(crate) fn client_join(&self, pin: Pin) -> Result<quinn::ClientConfig> {
-        self.client_with_alpn(pin, JOIN_ALPN)
-    }
-
-    pub(crate) fn client_link(&self, pin: Pin) -> Result<quinn::ClientConfig> {
-        self.client_with_alpn(pin, LINK_ALPN)
+    pub(crate) fn client_peer(&self, pin: Pin) -> Result<quinn::ClientConfig> {
+        self.client_with_alpn(pin, PEER_ALPN)
     }
 
     fn client_with_alpn(&self, pin: Pin, alpn: &[u8]) -> Result<quinn::ClientConfig> {

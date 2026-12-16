@@ -10,11 +10,24 @@ Every authenticated connection starts two-way synchronization automatically. Pai
 
 Run `cargo run -p duplex-relay` on a reachable host and open **TCP and UDP on port 47840**. To use a different port, pass the same listen address for both protocols with `cargo run -p duplex-relay -- 0.0.0.0:50000`. Configure the relay in Settings or put `relay example.org:47840` in the workspace's `peers.txt`.
 
-TCP handles registration, invitations and the initial encrypted QUIC connection. The relay also answers UDP STUN binding requests. Each device uses its existing QUIC socket to discover its mapped address. After authentication, peers exchange local and mapped addresses inside QUIC and run ICE connectivity checks in both directions. Workspace peers can therefore see each other's network addresses.
+Upgrade the relay and all clients together. Protocol v2 rejects the old registration and directory messages. Keep device clocks synchronized. Each device opens a fresh TCP connection with new routing keys every 15 minutes. Clock skew can interrupt relaying near the boundary.
+
+The relay has no workspace or approver directory. New invites include up to 32 fallback device fingerprints in addition to the inviter and owner. Share codes privately. Issue a new code to include newly delegated approvers. Older invites still target their inviter and owner. An invalid or inactive code looks like an offline peer.
+
+The relay assists UDP hole punching and forwards packets when direct UDP fails. It carries the initial QUIC handshake and encrypted rendezvous traffic. Both peers use their QUIC sockets for STUN discovery, exchange candidates privately and run ICE checks in both directions. A valid invite or device link allows its holder and host to see each other's network addresses before approval.
+
+Duplex waits for a direct path before sending join details, governance history, chat or file data. If ICE cannot establish a path within three seconds, Duplex starts those streams over the relay and keeps trying UDP. A working direct path stays in use even when the relay reconnects.
 
 In **Users**, **Direct** means sync packets go straight between devices. **Relayed** means they travel through the TCP relay. A member with devices on both paths shows **Direct + relay**. The relay connection stays open for rendezvous and fallback. Switching paths preserves existing QUIC streams.
 
 If a firewall or NAT prevents direct UDP, synchronization continues through the relay and Duplex retries the direct path. A TCP-only relay still supports sync and peers can try local addresses. For mapped address discovery, use the updated relay and a UDP listener with the same IP family as the relay connection.
+
+## Relay privacy
+
+- The server maps temporary Ed25519 verification keys to live sockets. It forwards packets directly, drops them on congestion or when the destination is offline, and removes routes on disconnect. There is no payload queue, disk storage, or offline delivery. Network and frame buffers exist during forwarding.
+- Clients derive routing keys locally from the signed genesis record shared by members, or from the invite or device-link token hash. Workspace IDs, roles, permanent device keys, fingerprints and codes are absent from the relay protocol. Peer authentication still uses pinned device keys inside QUIC.
+- The relay sees IPs, ports, route associations, traffic timing, sizes and observable QUIC headers. It can correlate sessions, drop traffic or record ciphertext if modified. Rotation does not guarantee anonymity.
+- Treat governance records and codes as private. Anyone holding the corresponding material can derive related routing keys, including former members with a copy of the genesis record. A routing key alone grants no workspace access. For manually paired devices without a common ledger, someone who knows both public fingerprints can reconstruct the pair's relay routes.
 
 ## Pair two installations manually
 

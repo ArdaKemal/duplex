@@ -1,107 +1,110 @@
+use crate::protocol::Route;
 use crate::protocol::{Frame, auth_message, read_frame, write_frame};
 use anyhow::{Result, bail};
-use async_channel::{Receiver, Sender};
+use async_io::Async;
 use async_net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
-use duplex_core::Uuid;
+use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
 use futures_lite::future;
 use std::{
     collections::HashMap,
-    sync::{
-        Arc, RwLock,
-        atomic::{AtomicU64, Ordering},
-    },
+    io::{ErrorKind, Write},
+    sync::{Arc, Mutex, RwLock},
     time::Duration,
 };
 
-const PEER_QUEUE_CAP: usize = 256;
 const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
+const IDLE_TIMEOUT: Duration = Duration::from_secs(75);
 
-struct PeerSlot {
-    conn_id: u64,
-    tx: Sender<Frame>,
-    workspace: Option<Uuid>,
-    can_accept: bool,
+// The forwarding table only owns handles to live nonblocking sockets.
+// Never queue a frame or wait for a slow recipient.
+struct Destination {
+    stream: Arc<Async<std::net::TcpStream>>,
+    writing: Mutex<()>,
 }
+
+impl Destination {
+    fn send(&self, bytes: &[u8]) {
+        let Ok(_guard) = self.writing.try_lock() else {
+            return;
+        };
+        let mut socket = self.stream.get_ref();
+        match socket.write(bytes) {
+            Ok(n) if n == bytes.len() => {}
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+            _ => {
+                // A partial frame cannot be skipped on a byte stream.
+                let _ = socket.shutdown(std::net::Shutdown::Both);
+            }
+        }
+    }
+}
+
+type Table = HashMap<Route, Arc<Destination>>;
 
 #[derive(Default)]
 struct State {
-    next_id: AtomicU64,
-    peers: RwLock<HashMap<blake3::Hash, PeerSlot>>,
+    routes: RwLock<Table>,
 }
 
-impl State {
-    fn register(
-        &self,
-        pin: blake3::Hash,
-        tx: Sender<Frame>,
-        workspace: Option<Uuid>,
-        can_accept: bool,
-    ) -> u64 {
-        let conn_id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
-        let mut peers = self.peers.write().unwrap();
-        peers.insert(
-            pin,
-            PeerSlot {
-                conn_id,
-                tx,
-                workspace,
-                can_accept,
-            },
-        );
-        conn_id
+struct Registration {
+    state: Arc<State>,
+    dst: Arc<Destination>,
+    routes: Vec<Route>,
+}
+
+fn verify(proofs: Vec<(Route, [u8; 64])>, challenge: &[u8; 32]) -> Result<Vec<Route>> {
+    let msg = auth_message(challenge);
+    proofs
+        .into_iter()
+        .map(|(route, signature)| {
+            UnparsedPublicKey::new(&ED25519, route)
+                .verify(&msg, &signature)
+                .map_err(|_| anyhow::anyhow!("Invalid route proof"))?;
+            Ok(route)
+        })
+        .collect()
+}
+
+impl Registration {
+    fn replace(&mut self, routes: Vec<Route>) {
+        let mut table = self.state.routes.write().unwrap();
+        self.remove(&mut table);
+        self.routes = routes;
+        for route in &self.routes {
+            table.insert(*route, self.dst.clone());
+        }
     }
 
-    fn update_workspace(
-        &self,
-        pin: blake3::Hash,
-        conn_id: u64,
-        workspace: Option<Uuid>,
-        can_accept: bool,
-    ) {
-        let mut peers = self.peers.write().unwrap();
-        if let Some(slot) = peers.get_mut(&pin)
-            && slot.conn_id == conn_id
+    fn remove(&self, table: &mut Table) {
+        for route in &self.routes {
+            if table
+                .get(route)
+                .is_some_and(|dst| Arc::ptr_eq(dst, &self.dst))
+            {
+                table.remove(route);
+            }
+        }
+    }
+
+    fn forward(&self, src: Route, dst: Route, bytes: &[u8]) {
+        let table = self.state.routes.read().unwrap();
+        if table
+            .get(&src)
+            .is_some_and(|owner| Arc::ptr_eq(owner, &self.dst))
+            && let Some(target) = table.get(&dst)
+            && !Arc::ptr_eq(target, &self.dst)
         {
-            slot.workspace = workspace;
-            slot.can_accept = can_accept;
+            target.send(bytes);
         }
-    }
-
-    fn unregister(&self, pin: blake3::Hash, conn_id: u64) {
-        let mut peers = self.peers.write().unwrap();
-        if peers.get(&pin).is_some_and(|s| s.conn_id == conn_id) {
-            peers.remove(&pin);
-        }
-    }
-
-    fn forward(&self, src: blake3::Hash, dst: blake3::Hash, payload: Vec<u8>) {
-        if src == dst {
-            return;
-        }
-        let tx = {
-            let peers = self.peers.read().unwrap();
-            peers.get(&dst).map(|slot| slot.tx.clone())
-        };
-        if let Some(tx) = tx {
-            // Bounded non-blocking send: drop on congestion (QUIC handles packet loss natively).
-            let _ = tx.try_send(Frame::RecvDatagram { src, payload });
-        }
-    }
-
-    fn approvers(&self, workspace: Uuid, exclude: blake3::Hash) -> Vec<blake3::Hash> {
-        let peers = self.peers.read().unwrap();
-        peers
-            .iter()
-            .filter(|(pin, slot)| {
-                **pin != exclude && slot.can_accept && slot.workspace == Some(workspace)
-            })
-            .map(|(pin, _)| *pin)
-            .take(32)
-            .collect()
     }
 }
 
-/// Stateless-ish, zero-trust opaque datagram relay for Duplex peers behind CGNAT.
+impl Drop for Registration {
+    fn drop(&mut self) {
+        self.remove(&mut self.state.routes.write().unwrap());
+    }
+}
+
 pub struct RelayServer {
     listener: TcpListener,
     discovery: Option<UdpSocket>,
@@ -135,7 +138,10 @@ impl RelayServer {
     /// Runs the accept loop, delegating each client task to `spawn`.
     pub async fn serve<F>(self, spawn: F) -> Result<()>
     where
-        F: Fn(std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>) + Send + Sync + 'static,
+        F: Fn(std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>)
+            + Send
+            + Sync
+            + 'static,
     {
         let tcp = async {
             loop {
@@ -151,7 +157,8 @@ impl RelayServer {
             future::race(tcp, async {
                 crate::stun::serve(socket).await;
                 Ok(())
-            }).await
+            })
+            .await
         } else {
             tcp.await
         }
@@ -164,85 +171,68 @@ async fn handle_client(stream: TcpStream, state: Arc<State>) -> Result<()> {
     let mut rbuf = Vec::with_capacity(2048);
     let mut wbuf = Vec::with_capacity(2048);
 
-    // 1. Ed25519 challenge-response authentication so nobody can spoof another peer's Pin.
     let mut challenge = [0u8; 32];
     aws_lc_rs::rand::fill(&mut challenge).map_err(|_| anyhow::anyhow!("RNG failed"))?;
     let auth = async {
         write_frame(&mut writer, &Frame::Challenge(challenge), &mut wbuf).await?;
-        match read_frame(&mut reader, &mut rbuf).await? {
-            Frame::Register {
-                pubkey,
-                signature,
-                workspace,
-                can_accept,
-            } => {
-                let msg = auth_message(&challenge);
-                pubkey.verify(&msg, &signature)?;
-                write_frame(&mut writer, &Frame::Registered, &mut wbuf).await?;
-                Ok((pubkey.pin(), workspace, can_accept))
-            }
-            _ => bail!("Expected Register frame"),
-        }
+        let Frame::Register(routes) = read_frame(&mut reader, &mut rbuf).await? else {
+            bail!("Expected route proofs");
+        };
+        let routes = verify(routes, &challenge)?;
+        write_frame(&mut writer, &Frame::Registered, &mut wbuf).await?;
+        Ok(routes)
     };
-    let (pin, workspace, can_accept) = future::race(auth, async {
+    let routes = future::race(auth, async {
         async_io::Timer::after(AUTH_TIMEOUT).await;
         bail!("Relay authentication timed out")
     })
     .await?;
-
-    // 2. Register peer with bounded outbound queue.
-    let (tx, rx): (Sender<Frame>, Receiver<Frame>) = async_channel::bounded(PEER_QUEUE_CAP);
-    let conn_id = state.register(pin, tx.clone(), workspace, can_accept);
-
-    struct Guard {
-        state: Arc<State>,
-        pin: blake3::Hash,
-        conn_id: u64,
-    }
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            self.state.unregister(self.pin, self.conn_id);
-        }
-    }
-    let _guard = Guard {
-        state: state.clone(),
-        pin,
-        conn_id,
+    let mut registration = Registration {
+        state,
+        dst: Arc::new(Destination {
+            stream: writer.into(),
+            writing: Mutex::new(()),
+        }),
+        routes: Vec::new(),
     };
-
-    let read_loop = async {
-        loop {
-            match read_frame(&mut reader, &mut rbuf).await? {
-                Frame::SendDatagram { dst, payload } => {
-                    state.forward(pin, dst, payload);
-                }
-                Frame::UpdateWorkspace {
-                    workspace,
-                    can_accept,
-                } => {
-                    state.update_workspace(pin, conn_id, workspace, can_accept);
-                }
-                Frame::QueryApprovers { workspace } => {
-                    let pins = state.approvers(workspace, pin);
-                    let _ = tx.try_send(Frame::Approvers { pins });
-                }
-                Frame::Ping => {
-                    let _ = tx.try_send(Frame::Pong);
-                }
-                Frame::Pong => {}
+    registration.replace(routes);
+    crate::protocol::encode_frame(&Frame::Pong, &mut wbuf)?;
+    loop {
+        future::race(
+            crate::protocol::read_packet(&mut reader, &mut rbuf),
+            async {
+                async_io::Timer::after(IDLE_TIMEOUT).await;
+                bail!("Relay client idle")
+            },
+        )
+        .await?;
+        let body = &rbuf[4..];
+        if let Some((src, dst)) = crate::protocol::datagram_routes(body) {
+            registration.forward(src, dst, &rbuf);
+        } else {
+            match crate::protocol::decode_frame(body)? {
+                Frame::Register(routes) => registration.replace(verify(routes, &challenge)?),
+                Frame::Ping => registration.dst.send(&wbuf),
                 _ => bail!("Unexpected frame after registration"),
             }
         }
-        #[allow(unreachable_code)]
-        Ok::<(), anyhow::Error>(())
-    };
+        rbuf.fill(0);
+    }
+}
 
-    let write_loop = async {
-        while let Ok(frame) = rx.recv().await {
-            write_frame(&mut writer, &frame, &mut wbuf).await?;
-        }
-        Ok::<(), anyhow::Error>(())
-    };
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 
-    future::race(read_loop, write_loop).await
+    #[test]
+    fn route_proofs_are_bound_to_the_challenge_and_key() -> Result<()> {
+        let pair = Ed25519KeyPair::from_seed_unchecked(&[9; 32]).unwrap();
+        let route = pair.public_key().as_ref().try_into()?;
+        let sig = pair.sign(&auth_message(&[1; 32])).as_ref().try_into()?;
+        assert_eq!(verify(vec![(route, sig)], &[1; 32])?, vec![route]);
+        assert!(verify(vec![(route, sig)], &[2; 32]).is_err());
+        assert!(verify(vec![([1; 32], sig)], &[1; 32]).is_err());
+        Ok(())
+    }
 }

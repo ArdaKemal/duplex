@@ -4,13 +4,9 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-duplex-core.workspace = true
-duplex-governance.workspace = true
 anyhow = "1"
-async-channel = "2"
 async-io = "2"
 async-net = "2"
 aws-lc-rs = "1"
-blake3 = "1"
 futures-lite = "2"
 stun-types = "2.0.5"

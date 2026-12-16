@@ -3,6 +3,7 @@ mod governance;
 mod live;
 mod punch;
 mod relay_socket;
+mod rendezvous;
 mod socket;
 mod tls;
 mod transfer;
@@ -132,12 +133,9 @@ impl Node {
             }
             _ => db.relay_url()?,
         };
-        let ws_id = ledger.state().workspace_id;
-        let can_accept = ledger.state().can_accept_device(&identity.public_key());
-
         let socket = UdpSocket::bind(addr)?;
         let ipv6 = socket.local_addr()?.is_ipv6();
-        let router = RelayRouter::new(relay_url, Some(ws_id), can_accept, ipv6, Arc::new(async_io::Async::new(socket)?));
+        let router = RelayRouter::new(relay_url, ipv6, Arc::new(async_io::Async::new(socket)?));
         let mux = wrap_mux_socket(router.clone())?;
         let server = identity.server_dynamic()?;
         let endpoint = Endpoint::new_with_abstract_socket(
@@ -163,9 +161,8 @@ impl Node {
         changes.5.attach(&node);
 
         // Start relay client loop on the shared runtime.
-        let signer = node.identity.signer().clone();
         let notify_relay = Arc::new(move || (received)(Update::Relay));
-        runtime.spawn(Box::pin(router.run_client(signer, notify_relay)));
+        runtime.spawn(Box::pin(router.run_client(node.gov.clone(), node.identity.public_key(), notify_relay)));
         node.ensure_member_dialers();
 
         Ok(node)
@@ -206,16 +203,14 @@ impl Node {
                     connection.close(401u32.into(), b"invalid key");
                     return;
                 };
-                if alpn.as_deref() == Some(tls::JOIN_ALPN) {
-                    if let Err(e) = node.handle_join_connection(connection, pubkey).await {
-                        eprintln!("Join stream ended: {e:#}");
+                if alpn.as_deref() == Some(tls::PEER_ALPN) {
+                    if let Err(e) = node.accept_rendezvous(&connection, pubkey).await {
+                        eprintln!("Peer session ended: {e:#}");
                     }
                     return;
                 }
-                if alpn.as_deref() == Some(tls::LINK_ALPN) {
-                    if let Err(e) = node.handle_link_connection(connection, pubkey).await {
-                        eprintln!("Link stream ended: {e:#}");
-                    }
+                if relay_socket::is_virtual_addr(connection.remote_address()) {
+                    connection.close(403u32.into(), b"rendezvous required");
                     return;
                 }
                 let pin = pubkey.pin();
@@ -223,7 +218,7 @@ impl Node {
                     connection.close(403u32.into(), b"untrusted");
                     return;
                 }
-                if let Err(e) = node.session(connection, false).await {
+                if let Err(e) = node.session(&connection, false).await {
                     eprintln!("Inbound sync ended: {e:#}");
                 }
             }));
@@ -232,14 +227,26 @@ impl Node {
 
     pub async fn connect(self: &Arc<Self>, addr: SocketAddr, pin: Pin) -> Result<()> {
         ensure!(self.gov.is_trusted(&pin), "Unknown peer");
-        let connection = self
-            .endpoint
-            .connect_with(self.identity.client(pin)?, addr, "duplex.local")?
-            .await?;
-        self.session(connection, true).await
+        let virtual_peer = relay_socket::is_virtual_addr(addr);
+        let config = if virtual_peer {
+            self.identity.client_peer(pin)?
+        } else {
+            self.identity.client(pin)?
+        };
+        let connection = self.endpoint.connect_with(config, addr, "duplex.local")?.await?;
+        if virtual_peer {
+            self.start_rendezvous(
+                &connection,
+                governance::Admission::Member,
+                self.session(&connection, true),
+            )
+            .await
+        } else {
+            self.session(&connection, true).await
+        }
     }
 
-    async fn session(self: &Arc<Self>, connection: Connection, initiator: bool) -> Result<()> {
+    async fn session(self: &Arc<Self>, connection: &Connection, initiator: bool) -> Result<()> {
         let identity = connection
             .peer_identity()
             .and_then(|x| x.downcast::<Vec<CertificateDer<'static>>>().ok())
@@ -274,23 +281,19 @@ impl Node {
             anyhow::bail!("Sync handshake timed out")
         })
         .await?;
-        let _online = self.register(peer, &connection);
-        self.send_initial_activity(&connection).await;
-        self.send_governance_snapshot(&connection).await;
-        let sync = future::race(
+        let _online = self.register(peer, connection);
+        self.send_initial_activity(connection).await;
+        self.send_governance_snapshot(connection).await;
+        future::race(
             future::race(
-                self.serve_files(&connection),
-                self.receive_uni(&connection, peer),
+                self.serve_files(connection),
+                self.receive_uni(connection, peer),
             ),
             future::race(
                 self.send_loop(&mut writer, send, after),
                 self.receive_loop(&mut reader, recv, peer),
             ),
-        );
-        future::race(sync, async {
-            self.punch(&connection, pin, initiator).await;
-            std::future::pending().await
-        }).await
+        ).await
     }
 
     async fn send_loop(&self, db: &mut Chat, mut send: SendStream, mut after: i64) -> Result<()> {

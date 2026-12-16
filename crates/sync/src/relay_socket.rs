@@ -1,11 +1,14 @@
 use crate::Pin;
+use crate::{
+    governance::GovernanceHub,
+    rendezvous::{Attempt, PERIOD, Routes, random_seed},
+};
 use anyhow::{Result, bail};
 use async_channel::{Receiver, Sender};
 use async_io::{Async, Timer, WritableOwned};
 use async_net::TcpStream;
-use duplex_core::Uuid;
-use duplex_governance::Signer;
-use duplex_relay::{Frame, auth_message, read_frame, write_frame};
+use duplex_governance::{PublicKey, unix_now};
+use duplex_relay::{Frame, read_frame, write_frame};
 use event_listener::Event;
 use futures_lite::future;
 use quinn::{
@@ -110,28 +113,21 @@ pub struct RelayRouter {
     out_rx: Receiver<(Pin, Vec<u8>)>,
     in_tx: Sender<(Pin, Vec<u8>)>,
     in_rx: Receiver<(Pin, Vec<u8>)>,
-    ctrl_tx: Sender<Frame>,
-    ctrl_rx: Receiver<Frame>,
+    refresh_tx: Sender<()>,
+    refresh_rx: Receiver<()>,
     recv_waker: Mutex<Option<Waker>>,
     relay_url: RwLock<String>,
-    workspace_info: RwLock<(Option<Uuid>, bool)>,
+    attempt: Mutex<Option<Attempt>>,
     connected: AtomicBool,
     connected_event: Event,
     reconnect_event: Event,
-    approver_waiter: Mutex<Option<Sender<Vec<Pin>>>>,
 }
 
 impl RelayRouter {
-    pub fn new(
-        relay_url: String,
-        workspace: Option<Uuid>,
-        can_accept: bool,
-        ipv6: bool,
-        socket: Arc<Async<UdpSocket>>,
-    ) -> Arc<Self> {
+    pub fn new(relay_url: String, ipv6: bool, socket: Arc<Async<UdpSocket>>) -> Arc<Self> {
         let (out_tx, out_rx) = async_channel::bounded(QUEUE_CAP);
         let (in_tx, in_rx) = async_channel::bounded(QUEUE_CAP);
-        let (ctrl_tx, ctrl_rx) = async_channel::bounded(32);
+        let (refresh_tx, refresh_rx) = async_channel::bounded(1);
         Arc::new(Self {
             paths: crate::punch::Paths::new(socket),
             book: RwLock::new(AddrBook::new(ipv6)),
@@ -139,15 +135,14 @@ impl RelayRouter {
             out_rx,
             in_tx,
             in_rx,
-            ctrl_tx,
-            ctrl_rx,
+            refresh_tx,
+            refresh_rx,
             recv_waker: Mutex::new(None),
             relay_url: RwLock::new(relay_url.trim().to_owned()),
-            workspace_info: RwLock::new((workspace, can_accept)),
+            attempt: Mutex::new(None),
             connected: AtomicBool::new(false),
             connected_event: Event::new(),
             reconnect_event: Event::new(),
-            approver_waiter: Mutex::new(None),
         })
     }
 
@@ -184,12 +179,24 @@ impl RelayRouter {
         }
     }
 
-    pub fn update_workspace(&self, workspace: Option<Uuid>, can_accept: bool) {
-        *self.workspace_info.write().unwrap() = (workspace, can_accept);
-        let _ = self.ctrl_tx.try_send(Frame::UpdateWorkspace {
-            workspace,
-            can_accept,
-        });
+    pub(super) fn refresh_routes(&self) {
+        let _ = self.refresh_tx.try_send(());
+    }
+
+    pub(super) fn bootstrap(&self, secret: [u8; 32], target: Pin) -> Result<Bootstrap<'_>> {
+        let attempt = Attempt {
+            secret,
+            target,
+            seed: random_seed()?,
+        };
+        let id = attempt.id();
+        *self.attempt.lock().unwrap() = Some(attempt);
+        self.refresh_routes();
+        Ok(Bootstrap {
+            router: self,
+            addr: self.virtual_addr(id),
+            id,
+        })
     }
 
     pub async fn wait_connected(&self, timeout: Duration) -> bool {
@@ -213,32 +220,6 @@ impl RelayRouter {
         .await
     }
 
-    pub async fn query_approvers(&self, workspace: Uuid, timeout: Duration) -> Vec<Pin> {
-        if !self.is_connected() {
-            return Vec::new();
-        }
-        let (tx, rx) = async_channel::bounded(1);
-        *self.approver_waiter.lock().unwrap() = Some(tx);
-        if self
-            .ctrl_tx
-            .try_send(Frame::QueryApprovers { workspace })
-            .is_err()
-        {
-            *self.approver_waiter.lock().unwrap() = None;
-            return Vec::new();
-        }
-        let res = future::race(
-            async { rx.recv().await.unwrap_or_default() },
-            async {
-                Timer::after(timeout).await;
-                Vec::new()
-            },
-        )
-        .await;
-        *self.approver_waiter.lock().unwrap() = None;
-        res
-    }
-
     fn push_incoming(&self, src: Pin, payload: Vec<u8>) {
         if self.in_tx.try_send((src, payload)).is_ok()
             && let Some(w) = self.recv_waker.lock().unwrap().take()
@@ -248,9 +229,10 @@ impl RelayRouter {
     }
 
     /// Background task that keeps the authenticated TCP relay link alive.
-    pub async fn run_client(
+    pub(super) async fn run_client(
         self: Arc<Self>,
-        signer: Arc<Signer>,
+        gov: Arc<GovernanceHub>,
+        me: PublicKey,
         on_status: Arc<dyn Fn() + Send + Sync>,
     ) {
         let mut backoff = Duration::from_millis(500);
@@ -266,19 +248,19 @@ impl RelayRouter {
             }
             let normalized = normalize_relay_addr(&url);
             let reconnect = self.reconnect_event.listen();
-            let result = future::race(
-                self.run_once(&normalized, &signer, &on_status),
-                async {
-                    reconnect.await;
-                    Ok(())
-                },
-            )
+            let result = future::race(self.run_once(&normalized, &gov, me, &on_status), async {
+                reconnect.await;
+                Ok(())
+            })
             .await;
 
             let was_connected = self.connected.swap(false, Ordering::Relaxed);
             if was_connected {
                 backoff = Duration::from_millis(500);
                 on_status();
+            }
+            if result.is_ok() {
+                continue;
             }
             if let Err(e) = result {
                 eprintln!("Relay ({normalized}): {e:#}");
@@ -300,7 +282,8 @@ impl RelayRouter {
     async fn run_once(
         &self,
         addr: &str,
-        signer: &Signer,
+        gov: &GovernanceHub,
+        me: PublicKey,
         on_status: &Arc<dyn Fn() + Send + Sync>,
     ) -> Result<()> {
         let stream = future::race(
@@ -319,29 +302,34 @@ impl RelayRouter {
         let mut rbuf = Vec::with_capacity(2048);
         let mut wbuf = Vec::with_capacity(2048);
 
-        // Authenticate with Ed25519 challenge-response.
-        let Frame::Challenge(challenge) = read_frame(&mut reader, &mut rbuf).await? else {
-            bail!("Expected relay challenge");
+        let session = random_seed()?;
+        let routes = Mutex::new(Routes::default());
+        let now = unix_now();
+        let epoch = now.div_euclid(PERIOD);
+        let refresh = |challenge: &[u8; 32], time| {
+            let attempt = *self.attempt.lock().unwrap();
+            routes
+                .lock()
+                .unwrap()
+                .refresh(gov, me, attempt, challenge, &session, time)
         };
-        let sig_vec = signer.sign(&auth_message(&challenge));
-        let mut signature = [0u8; 64];
-        signature.copy_from_slice(&sig_vec);
-        let (workspace, can_accept) = *self.workspace_info.read().unwrap();
-        write_frame(
-            &mut writer,
-            &Frame::Register {
-                pubkey: signer.public_key(),
-                signature,
-                workspace,
-                can_accept,
+        let challenge = future::race(
+            async {
+                let Frame::Challenge(challenge) = read_frame(&mut reader, &mut rbuf).await? else {
+                    bail!("Expected relay v2 challenge");
+                };
+                write_frame(&mut writer, &refresh(&challenge, now)?, &mut wbuf).await?;
+                if read_frame(&mut reader, &mut rbuf).await? != Frame::Registered {
+                    bail!("Relay rejected registration");
+                }
+                Ok(challenge)
             },
-            &mut wbuf,
+            async {
+                Timer::after(CONNECT_TIMEOUT).await;
+                bail!("Relay registration timed out")
+            },
         )
         .await?;
-        match read_frame(&mut reader, &mut rbuf).await? {
-            Frame::Registered => {}
-            _ => bail!("Relay rejected registration"),
-        }
 
         self.connected.store(true, Ordering::Relaxed);
         self.connected_event.notify(usize::MAX);
@@ -350,16 +338,10 @@ impl RelayRouter {
         let read_loop = async {
             loop {
                 match read_frame(&mut reader, &mut rbuf).await? {
-                    Frame::RecvDatagram { src, payload } => {
-                        self.push_incoming(src, payload);
-                    }
-                    Frame::Approvers { pins } => {
-                        if let Some(waiter) = self.approver_waiter.lock().unwrap().take() {
-                            let _ = waiter.try_send(pins);
+                    Frame::Datagram { src, dst, payload } => {
+                        if let Some(peer) = routes.lock().unwrap().incoming(src, dst) {
+                            self.push_incoming(peer, payload);
                         }
-                    }
-                    Frame::Ping => {
-                        let _ = self.ctrl_tx.try_send(Frame::Pong);
                     }
                     Frame::Pong => {}
                     _ => bail!("Unexpected relay frame"),
@@ -370,33 +352,46 @@ impl RelayRouter {
         };
 
         let write_loop = async {
+            let mut tick = Timer::interval(PING_INTERVAL);
+            use futures_lite::StreamExt;
             loop {
                 enum Next {
                     Data(Pin, Vec<u8>),
-                    Ctrl(Frame),
+                    Refresh,
                     Tick,
                 }
-                let next = future::race(
-                    future::race(
+                let next = future::or(
+                    async {
+                        tick.next().await;
+                        Ok::<_, anyhow::Error>(Next::Tick)
+                    },
+                    future::or(
                         async {
-                            let (dst, payload) = self.out_rx.recv().await?;
-                            Ok::<Next, anyhow::Error>(Next::Data(dst, payload))
+                            self.refresh_rx.recv().await?;
+                            Ok(Next::Refresh)
                         },
                         async {
-                            let frame = self.ctrl_rx.recv().await?;
-                            Ok::<Next, anyhow::Error>(Next::Ctrl(frame))
+                            let (pin, data) = self.out_rx.recv().await?;
+                            Ok(Next::Data(pin, data))
                         },
                     ),
-                    async {
-                        Timer::after(PING_INTERVAL).await;
-                        Ok::<Next, anyhow::Error>(Next::Tick)
-                    },
                 )
                 .await?;
+                let time = unix_now();
+                if time.div_euclid(PERIOD) != epoch {
+                    return Ok(());
+                }
                 let frame = match next {
-                    Next::Data(dst, payload) => Frame::SendDatagram { dst, payload },
-                    Next::Ctrl(f) => f,
-                    Next::Tick => Frame::Ping,
+                    Next::Data(peer, payload) => {
+                        let Some((src, dst)) = routes.lock().unwrap().outgoing(peer) else {
+                            continue;
+                        };
+                        Frame::Datagram { src, dst, payload }
+                    }
+                    Next::Tick if !routes.lock().unwrap().expires.is_some_and(|t| time > t) => {
+                        Frame::Ping
+                    }
+                    Next::Refresh | Next::Tick => refresh(&challenge, time)?,
                 };
                 write_frame(&mut writer, &frame, &mut wbuf).await?;
             }
@@ -404,10 +399,41 @@ impl RelayRouter {
             Ok::<(), anyhow::Error>(())
         };
 
-        future::race(future::race(read_loop, write_loop), async {
-            self.paths.discover(interface, server).await;
-            std::future::pending().await
-        }).await
+        // Never publish two periods on one TCP session.
+        let rotate = async {
+            Timer::after(Duration::from_secs(
+                (PERIOD - now.rem_euclid(PERIOD)) as u64,
+            ))
+            .await;
+            Ok(())
+        };
+        future::race(
+            future::race(read_loop, write_loop),
+            future::race(rotate, async {
+                self.paths.discover(interface, server).await;
+                std::future::pending().await
+            }),
+        )
+        .await
+    }
+}
+
+pub(super) struct Bootstrap<'a> {
+    router: &'a RelayRouter,
+    pub addr: SocketAddr,
+    id: Pin,
+}
+
+impl Drop for Bootstrap<'_> {
+    fn drop(&mut self) {
+        let mut current = self.router.attempt.lock().unwrap();
+        if current.is_some_and(|a| a.id() == self.id) {
+            *current = None;
+            self.router.refresh_routes();
+        }
+        let mut book = self.router.book.write().unwrap();
+        book.pin_to_addr.remove(&self.id);
+        book.addr_to_pin.remove(&self.addr);
     }
 }
 
@@ -439,9 +465,7 @@ impl std::fmt::Debug for RelayRouter {
     }
 }
 
-pub fn wrap_mux_socket(
-    router: Arc<RelayRouter>,
-) -> io::Result<Arc<dyn AsyncUdpSocket>> {
+pub fn wrap_mux_socket(router: Arc<RelayRouter>) -> io::Result<Arc<dyn AsyncUdpSocket>> {
     let socket = router.paths.socket.clone();
     let state = UdpSocketState::new(socket.get_ref().into())?;
     Ok(Arc::new(MuxSocket {
@@ -463,10 +487,7 @@ impl std::fmt::Debug for MuxWritable {
 }
 
 impl UdpPoller for MuxWritable {
-    fn poll_writable(
-        mut self: StdPin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<io::Result<()>> {
+    fn poll_writable(mut self: StdPin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let result = ready!(StdPin::new(&mut self.wait).poll(cx));
         self.wait = self.socket.clone().writable_owned();
         Poll::Ready(result)
@@ -484,16 +505,15 @@ impl AsyncUdpSocket for MuxSocket {
     fn try_send(&self, packet: &Transmit) -> io::Result<()> {
         if is_virtual_addr(packet.destination) {
             if let Some(dst) = self.router.pin_for(packet.destination) {
-                if self.router.paths.try_direct(dst, packet) { return Ok(()); }
+                if self.router.paths.try_direct(dst, packet) {
+                    return Ok(());
+                }
                 if let Some(seg) = packet.segment_size {
                     for chunk in packet.contents.chunks(seg) {
                         let _ = self.router.out_tx.try_send((dst, chunk.to_vec()));
                     }
                 } else {
-                    let _ = self
-                        .router
-                        .out_tx
-                        .try_send((dst, packet.contents.to_vec()));
+                    let _ = self.router.out_tx.try_send((dst, packet.contents.to_vec()));
                 }
             }
             return Ok(());
@@ -524,7 +544,9 @@ impl AsyncUdpSocket for MuxSocket {
                 }
                 Ok(n) => {
                     let kept = self.router.paths.filter(bufs, meta, n);
-                    if kept != 0 { return Poll::Ready(Ok(kept)); }
+                    if kept != 0 {
+                        return Poll::Ready(Ok(kept));
+                    }
                 }
                 Err(e) => return Poll::Ready(Err(e)),
             }

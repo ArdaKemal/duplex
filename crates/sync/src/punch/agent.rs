@@ -221,11 +221,41 @@ async fn next_input(
 }
 
 impl Node {
-    /// Polled alongside sync. A peer that does not support ICE or QUIC DATAGRAM
-    /// continues to use the authenticated relay session.
-    pub(crate) async fn punch(&self, conn: &Connection, pin: Pin, initiator: bool) {
+    /// Keep ICE alive for the lifetime of the application streams. No application
+    /// future is polled until nomination or the initial direct-path deadline.
+    pub(crate) async fn prefer_direct<T>(
+        &self,
+        conn: &Connection,
+        initiator: bool,
+        work: impl Future<Output = anyhow::Result<T>>,
+    ) -> anyhow::Result<T> {
+        let pin = self
+            .router
+            .pin_for(conn.remote_address())
+            .ok_or_else(|| anyhow::anyhow!("Missing rendezvous route"))?;
+        let (tx, rx) = async_channel::bounded(1);
+        let session = async {
+            future::race(
+                async {
+                    let _ = rx.recv().await;
+                },
+                async {
+                    Timer::after(Duration::from_secs(3)).await;
+                },
+            )
+            .await;
+            work.await
+        };
+        future::race(session, async {
+            self.punch(conn, pin, initiator, tx).await;
+            std::future::pending().await
+        })
+        .await
+    }
+
+    async fn punch(&self, conn: &Connection, pin: Pin, initiator: bool, ready: Sender<()>) {
         let virtual_addr = conn.remote_address();
-        if self.router.pin_for(virtual_addr) != Some(pin) || conn.max_datagram_size().is_none() {
+        if conn.max_datagram_size().is_none() {
             return;
         }
         let Some(keys) = Keys::new(conn, initiator) else {
@@ -250,7 +280,9 @@ impl Node {
                 if local != current {
                     local = current;
                     retry_at = now;
-                    probe = None;
+                    if selected.is_none() {
+                        probe = None;
+                    }
                 }
                 if let Some(candidates) = local {
                     seq += 1;
@@ -259,6 +291,7 @@ impl Node {
                     }
                 }
                 let interval = match seq {
+                    0 => 100,
                     1 => 250,
                     2 => 750,
                     3 => 2000,
@@ -290,6 +323,9 @@ impl Node {
             if route != selected {
                 selected = route;
                 registration.select(route);
+                if route.is_some() {
+                    let _ = ready.try_send(());
+                }
                 (self.received)(Update::Relay);
                 // Prompt an ACK on the new path even if Quinn is backing off.
                 next_offer = now;
@@ -308,7 +344,9 @@ impl Node {
                         remote = Some(offer);
                         accept_change = now + Duration::from_millis(250);
                         retry_at = now;
-                        probe = None;
+                        if selected.is_none() {
+                            probe = None;
+                        }
                     }
                 }
                 Input::Check(check) => {

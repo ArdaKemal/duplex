@@ -1,3 +1,6 @@
+mod admission;
+pub(super) use admission::Admission;
+
 use super::*;
 use crate::relay_socket::RelayRouter;
 use async_channel::Sender;
@@ -56,7 +59,6 @@ enum JoinDecision {
 #[derive(Serialize, Deserialize)]
 struct JoinWireRequest {
     workspace_id: Uuid,
-    token: [u8; 16],
     display_name: String,
     #[serde(default)]
     device_name: String,
@@ -66,7 +68,6 @@ struct JoinWireRequest {
 struct LinkWireRequest {
     workspace_id: Uuid,
     user_id: UserId,
-    token: [u8; 16],
     device_name: String,
 }
 
@@ -89,7 +90,7 @@ pub(super) struct GovernanceHub {
     pub(super) pending: RwLock<HashMap<PublicKey, PendingJoinRequest>>,
     waiters: Mutex<HashMap<PublicKey, Sender<JoinDecision>>>,
     /// Active ephemeral link tokens created by this device: token_hash -> expires_at.
-    link_tokens: Mutex<HashMap<[u8; 32], i64>>,
+    pub(super) link_tokens: Mutex<HashMap<[u8; 32], i64>>,
     pub(super) pending_links: RwLock<HashMap<PublicKey, PendingLinkRequest>>,
     link_waiters: Mutex<HashMap<PublicKey, Sender<JoinDecision>>>,
     pub(super) join_status: RwLock<JoinStatus>,
@@ -239,16 +240,26 @@ impl Node {
     ) -> Result<InviteCode> {
         let relay = self.router.relay_url();
         ensure!(!relay.is_empty(), "Configure a relay server address first");
-        let (ws_id, owner_pin) = {
+        let (ws_id, owner_pin, fallbacks) = {
             let ledger = self.gov.ledger.read().unwrap();
             let state = ledger.state();
             ensure!(
                 state.can_accept_device(&self.identity.public_key()),
                 "You do not have permission to invite users"
             );
-            (state.workspace_id, state.owner_pin())
+            let owner = state.owner_pin();
+            let me = self.identity.fingerprint();
+            let fallbacks = state.active_device_pins().into_iter()
+                .filter(|p| {
+                    *p != owner && *p != me
+                        && state.member_by_pin(p).is_some_and(|m| m.can_accept_users())
+                })
+                .take(duplex_governance::MAX_FALLBACKS)
+                .collect();
+            (state.workspace_id, owner, fallbacks)
         };
-        let invite = InviteCode::generate(ws_id, owner_pin, self.identity.fingerprint(), relay)?;
+        let mut invite = InviteCode::generate(ws_id, owner_pin, self.identity.fingerprint(), relay)?;
+        invite.fallbacks = fallbacks;
         let expires_at = expires_in_secs.map(|s| unix_now().saturating_add(s));
         let event = {
             let mut ledger = self.gov.ledger.write().unwrap();
@@ -349,6 +360,8 @@ impl Node {
         let mut tokens = self.gov.link_tokens.lock().unwrap();
         tokens.retain(|_, exp| *exp >= now);
         tokens.insert(link.token_hash(), now + LINK_TOKEN_TTL_SECS);
+        drop(tokens);
+        self.router.refresh_routes();
         Ok(link)
     }
 
@@ -426,7 +439,6 @@ impl Node {
             )?
         };
         Chat::open(&self.path)?.save_governance_events(&[event])?;
-        self.sync_relay_workspace();
         self.broadcast_governance();
         (self.received)(Update::Governance);
         Ok(())
@@ -566,17 +578,13 @@ impl Node {
             if !targets.contains(&invite.owner_pin) {
                 targets.push(invite.owner_pin);
             }
-            let online_approvers = self
-                .router
-                .query_approvers(invite.workspace_id, Duration::from_secs(2))
-                .await;
-            for p in online_approvers {
+            for &p in &invite.fallbacks {
                 if p != self.identity.fingerprint() && !targets.contains(&p) {
                     targets.push(p);
                 }
             }
 
-            let mut terminal = false;
+            let mut reached_peer = false;
             for target_pin in targets {
                 if !self.is_join_current(epoch) {
                     return;
@@ -585,21 +593,31 @@ impl Node {
                     .try_join_peer(epoch, target_pin, &invite, &display_name)
                     .await
                 {
-                    Ok(true) => {
-                        terminal = true;
-                        break;
-                    }
-                    Ok(false) => {}
+                    Ok(true) => return,
+                    Ok(false) => reached_peer = true,
                     Err(e) => {
                         eprintln!("Join attempt to {} failed: {e:#}", target_pin);
                     }
                 }
             }
-            if terminal || !self.is_join_current(epoch) {
+            if !reached_peer {
+                self.fail_unreachable(epoch);
                 return;
             }
             Timer::after(Duration::from_secs(3)).await;
         }
+    }
+
+    fn fail_unreachable(&self, epoch: u64) {
+        let generation = self.gov.join_generation.lock().unwrap();
+        if *generation != epoch {
+            return;
+        }
+        *self.gov.join_status.write().unwrap() = JoinStatus::Failed(
+            "No peer responded. Check the code and make sure an approver is online.".into(),
+        );
+        drop(generation);
+        (self.received)(Update::Governance);
     }
 
     async fn run_link_loop(self: Arc<Self>, epoch: u64, link: LinkCode, device_name: String) {
@@ -616,6 +634,8 @@ impl Node {
                 Ok(false) => {}
                 Err(e) => {
                     eprintln!("Link attempt to {} failed: {e:#}", link.host_device_pin);
+                    self.fail_unreachable(epoch);
+                    return;
                 }
             }
             if !self.is_join_current(epoch) {
@@ -632,9 +652,10 @@ impl Node {
         invite: &InviteCode,
         display_name: &str,
     ) -> Result<bool> {
-        let addr = self.router.virtual_addr(target_pin);
+        let route = self.router.bootstrap(invite.code_hash(), target_pin)?;
+        let addr = route.addr;
         let connecting = self.endpoint.connect_with(
-            self.identity.client_join(target_pin)?,
+            self.identity.client_peer(target_pin)?,
             addr,
             "duplex.local",
         )?;
@@ -647,26 +668,27 @@ impl Node {
         )
         .await?;
 
-        let (mut send, recv) = connection.open_bi().await?;
-        let req = JoinWireRequest {
-            workspace_id: invite.workspace_id,
-            token: invite.token,
-            display_name: display_name.to_owned(),
-            device_name: default_local_device_name(),
-        };
-        write_join_frame(&mut send, &req).await?;
-        send.finish()?;
+        self.start_rendezvous(&connection, Admission::Invite(invite.token), async {
+            let (mut send, recv) = connection.open_bi().await?;
+            let req = JoinWireRequest {
+                workspace_id: invite.workspace_id,
+                display_name: display_name.to_owned(),
+                device_name: default_local_device_name(),
+            };
+            write_join_frame(&mut send, &req).await?;
+            send.finish()?;
 
-        self.await_join_decision(
-            epoch,
-            connection,
-            recv,
-            invite.workspace_id,
-            invite.owner_pin,
-            &invite.relay,
-            None,
-        )
-        .await
+            self.await_join_decision(
+                epoch,
+                &connection,
+                recv,
+                invite.workspace_id,
+                invite.owner_pin,
+                &invite.relay,
+                None,
+            )
+            .await
+        }).await
     }
 
     async fn try_link_peer(
@@ -675,9 +697,10 @@ impl Node {
         link: &LinkCode,
         device_name: &str,
     ) -> Result<bool> {
-        let addr = self.router.virtual_addr(link.host_device_pin);
+        let route = self.router.bootstrap(link.token_hash(), link.host_device_pin)?;
+        let addr = route.addr;
         let connecting = self.endpoint.connect_with(
-            self.identity.client_link(link.host_device_pin)?,
+            self.identity.client_peer(link.host_device_pin)?,
             addr,
             "duplex.local",
         )?;
@@ -690,33 +713,34 @@ impl Node {
         )
         .await?;
 
-        let (mut send, recv) = connection.open_bi().await?;
-        let req = LinkWireRequest {
-            workspace_id: link.workspace_id,
-            user_id: link.user_id,
-            token: link.token,
-            device_name: device_name.to_owned(),
-        };
-        write_join_frame(&mut send, &req).await?;
-        send.finish()?;
+        self.start_rendezvous(&connection, Admission::Link(link.token), async {
+            let (mut send, recv) = connection.open_bi().await?;
+            let req = LinkWireRequest {
+                workspace_id: link.workspace_id,
+                user_id: link.user_id,
+                device_name: device_name.to_owned(),
+            };
+            write_join_frame(&mut send, &req).await?;
+            send.finish()?;
 
-        self.await_join_decision(
-            epoch,
-            connection,
-            recv,
-            link.workspace_id,
-            link.owner_pin,
-            &link.relay,
-            Some(link.user_id),
-        )
-        .await
+            self.await_join_decision(
+                epoch,
+                &connection,
+                recv,
+                link.workspace_id,
+                link.owner_pin,
+                &link.relay,
+                Some(link.user_id),
+            )
+            .await
+        }).await
     }
 
     #[allow(clippy::too_many_arguments)]
     async fn await_join_decision(
         self: &Arc<Self>,
         epoch: u64,
-        connection: Connection,
+        connection: &Connection,
         mut recv: RecvStream,
         workspace_id: Uuid,
         owner_pin: Pin,
@@ -764,7 +788,7 @@ impl Node {
                     *self.gov.join_status.write().unwrap() = JoinStatus::Accepted {
                         workspace_name: ws_name,
                     };
-                    self.sync_relay_workspace();
+                    self.router.refresh_routes();
                     self.ensure_member_dialers();
                     (self.received)(Update::Governance);
                     (self.received)(Update::Chat);
@@ -789,14 +813,11 @@ impl Node {
 
     pub(super) async fn handle_join_connection(
         self: &Arc<Self>,
-        connection: Connection,
+        connection: &Connection,
         pubkey: PublicKey,
+        token: [u8; 16],
     ) -> Result<()> {
         let pin = pubkey.pin();
-        if !self.gov.check_rate_limit(pin) {
-            connection.close(429u32.into(), b"rate limited");
-            return Ok(());
-        }
         let (mut send, mut recv) = future::race(
             async { Ok::<_, anyhow::Error>(connection.accept_bi().await?) },
             async {
@@ -823,7 +844,7 @@ impl Node {
                 Check::AlreadyMember(ledger.events().to_vec())
             } else if !state.can_accept_device(&self.identity.public_key()) {
                 Check::NotApprover
-            } else if let Some(id) = state.validate_invite_token(&req.token, unix_now()) {
+            } else if let Some(id) = state.validate_invite_token(&token, unix_now()) {
                 Check::ValidInvite(id)
             } else {
                 Check::InvalidInvite
@@ -912,14 +933,11 @@ impl Node {
 
     pub(super) async fn handle_link_connection(
         self: &Arc<Self>,
-        connection: Connection,
+        connection: &Connection,
         device_pk: PublicKey,
+        token: [u8; 16],
     ) -> Result<()> {
         let pin = device_pk.pin();
-        if !self.gov.check_rate_limit(pin) {
-            connection.close(429u32.into(), b"rate limited");
-            return Ok(());
-        }
         let (mut send, mut recv) = future::race(
             async { Ok::<_, anyhow::Error>(connection.accept_bi().await?) },
             async {
@@ -950,7 +968,7 @@ impl Node {
                 Check::AlreadyLinked(ledger.events().to_vec())
             } else if state.user_for_device(&device_pk).is_some() {
                 Check::DeviceInUse
-            } else if self.gov.validate_link_token(&req.token, unix_now()) {
+            } else if self.gov.validate_link_token(&token, unix_now()) {
                 Check::ValidToken
             } else {
                 Check::InvalidToken
@@ -1055,6 +1073,7 @@ impl Node {
     }
 
     pub(super) fn broadcast_governance(self: &Arc<Self>) {
+        self.router.refresh_routes();
         let events = self.gov.ledger.read().unwrap().events().to_vec();
         let conns: Vec<Connection> = self
             .changes
@@ -1137,18 +1156,9 @@ impl Node {
                 self.disconnect_peer(peer);
             }
         }
-        self.sync_relay_workspace();
         self.ensure_member_dialers();
         self.broadcast_governance();
         (self.received)(Update::Governance);
-    }
-
-    pub(super) fn sync_relay_workspace(&self) {
-        let ledger = self.gov.ledger.read().unwrap();
-        let state = ledger.state();
-        let can_accept = state.can_accept_device(&self.identity.public_key());
-        self.router
-            .update_workspace(Some(state.workspace_id), can_accept);
     }
 
     /// Spawns background relay dialer tasks for every active device across all members (including our other devices).
