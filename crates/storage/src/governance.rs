@@ -1,4 +1,4 @@
-use super::{Chat, Error, Result};
+use super::{WorkspaceStore, Error, Result};
 use duplex_core::WorkspaceId;
 use duplex_governance::{Event, Ledger, PublicKey, Signer};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -39,7 +39,7 @@ pub(crate) fn ensure_tables(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-impl Chat {
+impl WorkspaceStore {
     pub fn rendezvous_seed(&self, fresh: [u8; 32]) -> Result<[u8; 32]> {
         self.db.execute("INSERT INTO rendezvous_secret(singleton,seed) VALUES(1,?) ON CONFLICT(singleton) DO NOTHING",[fresh.as_slice()])?;
         Ok(self.db.query_row(
@@ -153,6 +153,7 @@ impl Chat {
         tx.execute("DELETE FROM pending_join_requests", [])?;
         tx.execute("DELETE FROM peer_workspaces", [])?;
         tx.execute("DELETE FROM received", [])?;
+        tx.execute("DELETE FROM forwarded", [])?;
         tx.execute(
             "INSERT INTO network_config(singleton, relay_url) VALUES(1, ?)
              ON CONFLICT(singleton) DO UPDATE SET relay_url=excluded.relay_url",
@@ -247,7 +248,7 @@ mod tests {
         use duplex_governance::{Action, Approval};
         let (owner, _) = Signer::generate()?;
         let (guest, _) = Signer::generate()?;
-        let mut db = Chat::open(":memory:")?;
+        let mut db = WorkspaceStore::open(":memory:")?;
         let mut ledger = db.ensure_governance(&owner, "Owner", "Desktop")?;
         let pending = PendingJoinRequest {
             pubkey: guest.public_key(),

@@ -1,13 +1,17 @@
+mod signed;
 use super::ledger::Ledger;
-use super::{Chat, Error, ProjectFileRecord, Result, required};
+use super::{Error, ProjectFileRecord, Result, WorkspaceStore, required};
 use duplex_core::PeerId;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+pub use signed::SignedChange;
 use uuid::Uuid;
 
 #[derive(Serialize, Deserialize)]
 pub struct Change {
     pub revision: i64,
+    #[serde(skip)]
+    snapshot: Option<i64>,
     project: Option<String>,
     channel: String,
     default: bool,
@@ -32,7 +36,7 @@ struct Record {
     files: Vec<(String, u64, [u8; 32])>,
 }
 
-impl Chat {
+impl WorkspaceStore {
     pub fn cursor(&self, peer: PeerId) -> Result<i64> {
         Ok(self
             .db
@@ -46,7 +50,8 @@ impl Chat {
     }
 
     pub fn next_change(&self, after: i64) -> Result<Option<Change>> {
-        let mut stmt=self.db.prepare_cached("SELECT x.revision,p.name,c.name,c.is_default,m.id,m.body,m.reply,m.created,m.edited,m.deleted,mc.kind,mc.payload
+        let mut stmt=self.db.prepare_cached("SELECT x.revision,p.name,c.name,c.is_default,m.id,m.body,m.reply,m.created,m.edited,m.deleted,mc.kind,mc.payload,
+        (SELECT max(revision) FROM changes WHERE message=m.id)
         FROM changes x JOIN channels c ON x.channel=c.id LEFT JOIN projects p ON p.id=c.project
         LEFT JOIN messages m ON m.id=x.message
         LEFT JOIN meta_changes mc ON mc.revision=x.revision
@@ -93,6 +98,7 @@ impl Chat {
                 }
                 Ok(Change {
                     revision: r.get(0)?,
+                    snapshot: r.get(12)?,
                     project: r.get(1)?,
                     channel: r.get(2)?,
                     default: r.get(3)?,
@@ -105,9 +111,18 @@ impl Chat {
             .optional()?)
     }
 
-    /// The authenticated transport supplies the author. Never trust an author field on the wire.
+    /// Standalone pairs receive records only from the authenticated transport peer.
     pub fn apply(&mut self, peer: PeerId, change: Change) -> Result<bool> {
-        if peer == self.peer {
+        Ok(self.apply_inner(peer, change, None)?.unwrap_or(false))
+    }
+
+    fn apply_inner(
+        &mut self,
+        peer: PeerId,
+        change: Change,
+        signed: Option<&SignedChange>,
+    ) -> Result<Option<bool>> {
+        if peer == self.peer || peer == self.public {
             return Err(Error::Invalid);
         }
         let tx = self
@@ -122,10 +137,21 @@ impl Chat {
             .optional()?
             .unwrap_or(0);
         if change.revision <= last {
-            return Ok(false);
+            return Ok(None);
         }
         if change.revision != last + 1 {
             return Err(Error::Invalid);
+        }
+        if let Some(envelope) = signed
+            && !envelope.cache(&tx, peer, &change)?
+        {
+            // An earlier slot already delivered a newer snapshot via another peer.
+            tx.execute(
+                "UPDATE received SET revision=? WHERE peer=?",
+                params![change.revision, peer.0],
+            )?;
+            tx.commit()?;
+            return Ok(Some(false));
         }
         let name = required(&change.channel)?;
         let project = if let Some(project) = change.project.as_deref() {
@@ -228,10 +254,10 @@ impl Chat {
         if let (Some(project_id), Some(project_name)) = (project, change.project.as_deref()) {
             let _ = self.provision_project_folder(duplex_core::ProjectId(project_id), project_name);
         }
-        Ok(changed)
+        Ok(Some(changed))
     }
 }
-impl Chat {
+impl WorkspaceStore {
     pub fn bind_workspace(&mut self, peer: PeerId, workspace: Uuid) -> Result<()> {
         self.db.execute(
             "INSERT OR IGNORE INTO peer_workspaces VALUES(?,?)",

@@ -182,7 +182,7 @@ fn exercise_routes(start_blocked: bool) -> Result<()> {
             "failed to punch mapped ports"
         );
     }
-    let session_id = || a.changes.1.read().unwrap()[&b_peer][0].stable_id();
+    let session_id = || a.changes.peers.connections.read().unwrap()[&b_peer][0].stable_id();
     let initial = session_id();
     let mut db = Chat::open(&a.path)?;
     let channel = db.channels()?[0].id;

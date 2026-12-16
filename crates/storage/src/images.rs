@@ -1,4 +1,4 @@
-use super::{Chat, Error, Result};
+use super::{WorkspaceStore, Error, Result};
 use duplex_core::{ChannelId, Uuid};
 use duplex_files::{Hash, Store};
 use rusqlite::{Connection, params};
@@ -28,7 +28,7 @@ impl ChatImage {
     }
 }
 
-pub(crate) fn read(db: &Connection, id: Uuid) -> rusqlite::Result<Vec<ChatImage>> {
+pub fn read(db: &Connection, id: Uuid) -> rusqlite::Result<Vec<ChatImage>> {
     db.prepare_cached("SELECT format,size,hash FROM chat_images WHERE message=? ORDER BY rowid")?
         .query_map([id], |r| {
             Ok(ChatImage {
@@ -40,7 +40,7 @@ pub(crate) fn read(db: &Connection, id: Uuid) -> rusqlite::Result<Vec<ChatImage>
         .collect()
 }
 
-pub(crate) fn insert(db: &Connection, id: Uuid, images: &[ChatImage]) -> Result<()> {
+pub fn insert(db: &Connection, id: Uuid, images: &[ChatImage]) -> Result<()> {
     for image in images {
         image.validate()?;
         db.execute(
@@ -51,7 +51,7 @@ pub(crate) fn insert(db: &Connection, id: Uuid, images: &[ChatImage]) -> Result<
     Ok(())
 }
 
-impl Chat {
+impl WorkspaceStore {
     pub fn images(&self, channel: ChannelId) -> Store {
         Store::new(self.chat_folder.join(channel.0.to_string()).join("images"))
     }

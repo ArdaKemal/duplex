@@ -1,7 +1,7 @@
 //! A merge is a new local version that descends from both reviewed heads.
 use super::ledger::{Entry, Ledger, normalize};
 use super::versions::Version;
-use super::{Chat, Clock, Error, ProjectFile, Result};
+use super::{WorkspaceStore, Clock, Error, ProjectFile, Result};
 use duplex_files::{
     ApplyOutcome, Hash, Store, apply_atomic_bytes,
     diff::{self, Comparison, MAX_DIFF_BYTES, Merge},
@@ -62,7 +62,7 @@ struct Inputs {
     remote: Vec<u8>,
 }
 
-impl Chat {
+impl WorkspaceStore {
     fn merge_inputs(&self, file: &ProjectFile) -> Result<Option<Inputs>> {
         let path = normalize(&file.path)?;
         let remote = file.conflict.as_ref().ok_or(Error::Changed)?;

@@ -4,6 +4,7 @@ use duplex_core::Uuid;
 
 #[test]
 fn authenticated_loopback() -> Result<()> {
+    let _platform = crate::GPUI_TEST_LOCK.lock().unwrap();
     let app = gpui_platform::application();
     let executor = app.background_executor();
     let (_lifetime, stop) = async_channel::bounded(1);

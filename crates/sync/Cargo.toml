@@ -5,7 +5,7 @@ edition.workspace = true
 
 [dependencies]
 duplex-core.workspace = true
-duplex-chat.workspace = true
+duplex-storage.workspace = true
 duplex-files.workspace = true
 duplex-governance.workspace = true
 duplex-relay.workspace = true
@@ -25,3 +25,6 @@ async-io = "2"
 ice = { package = "is", version = "0.12.1" }
 yrs = { version = "0.28", features = ["sync"] }
 postcard = { version = "1", default-features = false, features = ["alloc"] }
+
+[dev-dependencies]
+duplex-chat.workspace = true

@@ -44,7 +44,7 @@ impl View {
         let state = self.changes.workspace_state();
         let local_pk = self.changes.local_public_key();
         let local_uid = self.changes.local_user_id();
-        let online_set: HashSet<PeerId> = self.changes.online_peers().into_iter().collect();
+        let online_set: HashSet<PeerId> = self.changes.reachable_peers();
         let pending = self.changes.pending_requests();
         let pending_links = self.changes.pending_link_requests();
 

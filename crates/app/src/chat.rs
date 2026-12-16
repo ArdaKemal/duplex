@@ -355,7 +355,7 @@ impl View {
     /// Takes the place of the bottom margin, so typing never shifts the conversation.
     fn typing_line(&self) -> Div {
         let slow = |sent: &std::time::Instant| sent.elapsed() >= commands::SLOW;
-        let label = match self.changes.typing(self.active).len() {
+        let label = match self.changes.typing(self.typing_topic(self.active)).len() {
             _ if self.sending.front().is_some_and(slow) => Some("Sending…".to_owned()),
             0 => None,
             1 => Some("Peer is typing…".to_owned()),

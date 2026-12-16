@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS changes (
     channel BLOB NOT NULL REFERENCES channels(id),
     message BLOB REFERENCES messages(id)
 );
+CREATE INDEX IF NOT EXISTS message_changes ON changes(message,revision) WHERE message IS NOT NULL;
 CREATE TABLE IF NOT EXISTS received (
     peer BLOB PRIMARY KEY NOT NULL,
     revision INTEGER NOT NULL
@@ -127,3 +128,18 @@ CREATE TABLE IF NOT EXISTS meta_changes (
     kind TEXT NOT NULL,
     payload TEXT NOT NULL
 );
+
+-- Only the latest signed body for a message is retained. Older revision
+-- slots keep an author-signed reference to its ID, including after deletion.
+CREATE TABLE IF NOT EXISTS forwarded (
+    peer BLOB NOT NULL,
+    revision INTEGER NOT NULL,
+    message BLOB,
+    slot_signature BLOB NOT NULL,
+    snapshot INTEGER,
+    payload BLOB,
+    signature BLOB,
+    PRIMARY KEY(peer, revision)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS forwarded_current ON forwarded(peer,message)
+    WHERE message IS NOT NULL AND payload IS NOT NULL;

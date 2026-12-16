@@ -19,6 +19,11 @@ mod design;
 mod files;
 mod network;
 const DATABASE: &str = "workspace.sqlite3";
+
+// GPUI's platform notification tasks must be destroyed on the creating thread.
+// Keep the two tests that instantiate the platform from overlapping.
+#[cfg(test)]
+static GPUI_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 mod render;
 mod settings;
 mod sidebar;
@@ -188,6 +193,22 @@ impl View {
         view
     }
 
+    fn typing_topic(&self, id: ChannelId) -> ChannelId {
+        let Some(channel) = self.channels.iter().find(|c| c.id == id) else {
+            return id;
+        };
+        let project = match channel.project {
+            Some(pid) => {
+                let Some(project) = self.sync.projects.iter().find(|p| p.id == pid) else {
+                    return id;
+                };
+                Some(project.name.as_str())
+            }
+            None => None,
+        };
+        duplex_sync::typing_topic(project, &channel.name)
+    }
+
     fn on_input_changed(&mut self, cx: &mut Context<Self>) {
         if !matches!(self.mode, Mode::Send | Mode::Reply(_)) {
             return;
@@ -197,7 +218,7 @@ impl View {
             self.stop_typing(cx);
             return;
         }
-        let channel = self.target();
+        let channel = self.typing_topic(self.target());
         let now = std::time::Instant::now();
         let should_send = match self.typing_sent {
             Some((ch, at)) => ch != channel || now.saturating_duration_since(at) >= std::time::Duration::from_secs(2),
@@ -235,7 +256,7 @@ impl View {
     }
 
     fn schedule_typing_tick(&mut self, cx: &mut Context<Self>) {
-        if self.changes.typing(self.active).is_empty() {
+        if self.changes.typing(self.typing_topic(self.active)).is_empty() {
             self.typing_tick = None;
             return;
         }

@@ -23,7 +23,7 @@ impl Node {
     }
 
     pub(super) fn commit_actions(&self, actions: impl IntoIterator<Item = Action>) -> Result<()> {
-        let mut db = Chat::open(&self.path)?;
+        let mut db = WorkspaceStore::open(&self.path)?;
         let mut ledger = self.gov.ledger.write().unwrap();
         let events = ledger.sign_actions(self.identity.signer(), actions);
         for ev in &events {
@@ -49,7 +49,12 @@ impl Node {
         Ok(())
     }
 
-    fn persist(&self, ledger: &mut Ledger, db: &mut Chat, events: Vec<Event>) -> Result<bool> {
+    fn persist(
+        &self,
+        ledger: &mut Ledger,
+        db: &mut WorkspaceStore,
+        events: Vec<Event>,
+    ) -> Result<bool> {
         let mut resolved = Vec::new();
         let added = ledger.merge_persisted(events, |delta, state| -> Result<()> {
             resolved.extend(
@@ -77,7 +82,7 @@ impl Node {
         self: &Arc<Self>,
         pin: Pin,
         events: Vec<Event>,
-        db: &mut Chat,
+        db: &mut WorkspaceStore,
     ) -> Result<()> {
         let changed = {
             let mut ledger = self.gov.ledger.write().unwrap();
@@ -91,7 +96,7 @@ impl Node {
             return Ok(());
         }
         self.disconnect_inactive();
-        self.ensure_member_dialers();
+        self.schedule_peers();
         self.broadcast_governance();
         (self.received)(Update::Governance);
         Ok(())

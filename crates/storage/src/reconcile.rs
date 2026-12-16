@@ -1,7 +1,7 @@
 //! Brings the tracked state in line with what is on disk, and settles conflicts.
 
 use super::ledger::{Entry, Ledger, normalize};
-use super::{Chat, Error, ProjectFile, Result};
+use super::{WorkspaceStore, Error, ProjectFile, Result};
 use duplex_core::ProjectId;
 use duplex_files::{
     ApplyOutcome, Hash, Observed, Scan, ScannedFile, apply_atomic_from_store, hash_file,
@@ -31,7 +31,7 @@ pub struct Recorded {
     pub unknown: Vec<String>,
 }
 
-impl Chat {
+impl WorkspaceStore {
     /// Records what a burst of watch events left behind.
     pub fn record_observed(&mut self, project: ProjectId, observed: &Observed) -> Result<Recorded> {
         self.reconcile(

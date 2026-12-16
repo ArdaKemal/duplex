@@ -6,11 +6,11 @@ pub(super) use admission::Admission;
 use super::*;
 use crate::relay_socket::RelayRouter;
 use async_channel::Sender;
-use duplex_chat::PendingJoinRequest;
 use duplex_governance::{
     Action, Approval, Event, InviteCode, Ledger, LinkCode, Permissions, PublicKey, UserId,
     WorkspaceState, hash_link_token, unix_now,
 };
+use duplex_storage::PendingJoinRequest;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -88,7 +88,7 @@ pub(super) struct GovernanceHub {
     pub(super) configured: HashSet<Pin>,
     pub(super) local: PublicKey,
     pub(super) route_key: crate::rendezvous::RouteKey,
-    changed: event_listener::Event,
+    pub(super) changed: event_listener::Event,
     pub(super) pending: RwLock<HashMap<PublicKey, PendingJoinRequest>>,
     waiters: Mutex<HashMap<PublicKey, Sender<JoinDecision>>>,
     /// Active ephemeral link tokens created by this device: token_hash -> expires_at.
@@ -98,7 +98,6 @@ pub(super) struct GovernanceHub {
     pub(super) join_status: RwLock<JoinStatus>,
     join_generation: Mutex<u64>,
     rate_limit: Mutex<HashMap<Pin, (u32, Instant)>>,
-    pub(super) active_dialers: Mutex<HashSet<Pin>>,
 }
 
 impl GovernanceHub {
@@ -124,7 +123,6 @@ impl GovernanceHub {
             join_status: RwLock::new(JoinStatus::Idle),
             join_generation: Mutex::new(0),
             rate_limit: Mutex::new(HashMap::new()),
-            active_dialers: Mutex::new(HashSet::new()),
         })
     }
 
@@ -191,7 +189,7 @@ impl GovHandle {
         *self.0.write().unwrap() = Some(Arc::downgrade(node));
     }
 
-    fn node(&self) -> Option<Arc<Node>> {
+    pub(super) fn node(&self) -> Option<Arc<Node>> {
         self.0.read().unwrap().as_ref()?.upgrade()
     }
 }
@@ -247,9 +245,9 @@ impl Node {
 
     pub fn set_relay_url(self: &Arc<Self>, url: String) -> Result<()> {
         let trimmed = url.trim().to_owned();
-        Chat::open(&self.path)?.set_relay_url(&trimmed)?;
+        WorkspaceStore::open(&self.path)?.set_relay_url(&trimmed)?;
         self.router.set_relay_url(trimmed);
-        self.ensure_member_dialers();
+        self.schedule_peers();
         (self.received)(Update::Relay);
         Ok(())
     }
@@ -330,13 +328,13 @@ impl Node {
         ])?;
         self.disconnect_inactive();
         self.broadcast_governance();
-        self.ensure_member_dialers();
+        self.schedule_peers();
         (self.received)(Update::Governance);
         Ok(())
     }
 
     pub fn decline_join_request(self: &Arc<Self>, pubkey: PublicKey) -> Result<()> {
-        Chat::open(&self.path)?.remove_pending_join_request(&pubkey)?;
+        WorkspaceStore::open(&self.path)?.remove_pending_join_request(&pubkey)?;
         self.gov.pending.write().unwrap().remove(&pubkey);
         if let Some(waiter) = self.gov.waiters.lock().unwrap().remove(&pubkey) {
             let _ = waiter.try_send(JoinDecision::Declined);
@@ -405,7 +403,7 @@ impl Node {
         }
         self.disconnect_inactive();
         self.broadcast_governance();
-        self.ensure_member_dialers();
+        self.schedule_peers();
         (self.received)(Update::Governance);
         Ok(())
     }
@@ -769,7 +767,7 @@ impl Node {
                     let ws_name = ledger.state().workspace_name.clone();
                     {
                         let mut live = self.gov.ledger.write().unwrap();
-                        Chat::open(&self.path)?.adopt_workspace(&ledger, relay)?;
+                        WorkspaceStore::open(&self.path)?.adopt_workspace(&ledger, relay)?;
                         *live = ledger;
                     }
                     self.disconnect_inactive();
@@ -779,7 +777,7 @@ impl Node {
                         workspace_name: ws_name,
                     };
                     self.router.refresh_routes();
-                    self.ensure_member_dialers();
+                    self.schedule_peers();
                     (self.received)(Update::Governance);
                     (self.received)(Update::Chat);
                     connection.close(0u8.into(), b"accepted");
@@ -894,7 +892,7 @@ impl Node {
             invite_id,
             requested_at: unix_now(),
         };
-        Chat::open(&self.path)?.upsert_pending_join_request(&pending)?;
+        WorkspaceStore::open(&self.path)?.upsert_pending_join_request(&pending)?;
         let (tx, rx) = async_channel::bounded(1);
         self.gov.waiters.lock().unwrap().insert(pubkey, tx);
         self.gov.pending.write().unwrap().insert(pubkey, pending);
@@ -1066,75 +1064,11 @@ impl Node {
         self.gov.changed.notify(usize::MAX);
     }
 
-    /// Spawns background relay dialer tasks for every active device across all members (including our other devices).
-    pub fn ensure_member_dialers(self: &Arc<Self>) {
-        if self.router.relay_url().is_empty() {
-            return;
-        }
-        let me = self.identity.fingerprint();
-        let pins: Vec<Pin> = self
-            .gov
-            .ledger
-            .read()
-            .unwrap()
-            .state()
-            .active_device_pins()
-            .into_iter()
-            .filter(|&p| p != me)
-            .collect();
-        let mut dialers = self.gov.active_dialers.lock().unwrap();
-        for pin in pins {
-            if !dialers.insert(pin) {
-                continue;
-            }
-            let node = self.clone();
-            self.runtime.spawn(Box::pin(async move {
-                node.dial_member_loop(pin).await;
-            }));
-        }
-    }
-
-    async fn dial_member_loop(self: Arc<Self>, pin: Pin) {
-        let peer = peer_id(&pin);
-        let me = self.identity.fingerprint();
-        let initial_delay = if me.as_bytes() < pin.as_bytes() {
-            Duration::from_millis(100)
-        } else {
-            Duration::from_millis(1500)
-        };
-        Timer::after(initial_delay).await;
-
-        loop {
-            if !self.gov.is_trusted(&pin) {
-                self.gov.active_dialers.lock().unwrap().remove(&pin);
-                return;
-            }
-            if self.router.relay_url().is_empty() {
-                self.gov.active_dialers.lock().unwrap().remove(&pin);
-                return;
-            }
-            if !self.router.is_connected() {
-                self.router.wait_connected(Duration::from_secs(5)).await;
-                continue;
-            }
-            if self.changes.online(peer) {
-                Timer::after(Duration::from_secs(2)).await;
-                continue;
-            }
-            let addr = self.router.virtual_addr(pin);
-            if let Err(e) = self.connect(addr, pin).await {
-                if !self.changes.online(peer) {
-                    eprintln!("Relay dial {pin}: {e:#}");
-                }
-            }
-            Timer::after(Duration::from_secs(3)).await;
-        }
-    }
-
-    fn disconnect_peer(&self, peer: PeerId) {
+    pub(super) fn disconnect_peer(&self, peer: PeerId) {
         let conns: Vec<Connection> = self
             .changes
-            .1
+            .peers
+            .connections
             .read()
             .unwrap()
             .get(&peer)
@@ -1180,8 +1114,15 @@ async fn read_join_frame<T: for<'de> Deserialize<'de>>(recv: &mut RecvStream) ->
 impl Changes {
     /// The currently selected transport for the most recent session with a device.
     pub fn peer_route(&self, peer: PeerId) -> Option<PeerRoute> {
-        let addr = self.1.read().unwrap().get(&peer)?.last()?.remote_address();
-        let node = self.5.node()?;
+        let addr = self
+            .peers
+            .connections
+            .read()
+            .unwrap()
+            .get(&peer)?
+            .last()?
+            .remote_address();
+        let node = self.governance.node()?;
         Some(match node.router.pin_for(addr) {
             Some(pin) if node.router.paths.direct(pin).is_none() => PeerRoute::Relay,
             _ => PeerRoute::Direct,
@@ -1189,48 +1130,51 @@ impl Changes {
     }
 
     pub fn local_public_key(&self) -> Option<PublicKey> {
-        Some(self.5.node()?.local_public_key())
+        Some(self.governance.node()?.local_public_key())
     }
 
     pub fn local_user_id(&self) -> Option<UserId> {
-        self.5.node()?.local_user_id()
+        self.governance.node()?.local_user_id()
     }
 
     pub fn workspace_state(&self) -> Option<WorkspaceState> {
-        Some(self.5.node()?.workspace_state())
+        Some(self.governance.node()?.workspace_state())
     }
 
     pub fn pending_requests(&self) -> Vec<PendingJoinRequest> {
-        self.5
+        self.governance
             .node()
             .map(|n| n.pending_requests())
             .unwrap_or_default()
     }
 
     pub fn pending_link_requests(&self) -> Vec<PendingLinkRequest> {
-        self.5
+        self.governance
             .node()
             .map(|n| n.pending_link_requests())
             .unwrap_or_default()
     }
 
     pub fn join_status(&self) -> JoinStatus {
-        self.5
+        self.governance
             .node()
             .map(|n| n.join_status())
             .unwrap_or(JoinStatus::Idle)
     }
 
     pub fn relay_url(&self) -> String {
-        self.5.node().map(|n| n.relay_url()).unwrap_or_default()
+        self.governance
+            .node()
+            .map(|n| n.relay_url())
+            .unwrap_or_default()
     }
 
     pub fn relay_connected(&self) -> bool {
-        self.5.node().is_some_and(|n| n.relay_connected())
+        self.governance.node().is_some_and(|n| n.relay_connected())
     }
 
     pub fn set_relay_url(&self, url: String) -> Result<()> {
-        self.5
+        self.governance
             .node()
             .context("Sync node unavailable")?
             .set_relay_url(url)
@@ -1241,103 +1185,103 @@ impl Changes {
         expires_in_secs: Option<i64>,
         max_uses: Option<u32>,
     ) -> Result<InviteCode> {
-        self.5
+        self.governance
             .node()
             .context("Sync node unavailable")?
             .create_invite(expires_in_secs, max_uses)
     }
 
     pub fn revoke_invite(&self, invite_id: [u8; 16]) -> Result<()> {
-        self.5
+        self.governance
             .node()
             .context("Sync node unavailable")?
             .revoke_invite(invite_id)
     }
 
     pub fn accept_join_request(&self, pubkey: PublicKey) -> Result<()> {
-        self.5
+        self.governance
             .node()
             .context("Sync node unavailable")?
             .accept_join_request(pubkey)
     }
 
     pub fn decline_join_request(&self, pubkey: PublicKey) -> Result<()> {
-        self.5
+        self.governance
             .node()
             .context("Sync node unavailable")?
             .decline_join_request(pubkey)
     }
 
     pub fn create_device_link(&self) -> Result<LinkCode> {
-        self.5
+        self.governance
             .node()
             .context("Sync node unavailable")?
             .create_device_link()
     }
 
     pub fn approve_device_link(&self, device: PublicKey) -> Result<()> {
-        self.5
+        self.governance
             .node()
             .context("Sync node unavailable")?
             .approve_device_link(device)
     }
 
     pub fn decline_device_link(&self, device: PublicKey) -> Result<()> {
-        self.5
+        self.governance
             .node()
             .context("Sync node unavailable")?
             .decline_device_link(device)
     }
 
     pub fn revoke_device(&self, user: UserId, device: PublicKey) -> Result<()> {
-        self.5
+        self.governance
             .node()
             .context("Sync node unavailable")?
             .revoke_device(user, device)
     }
 
     pub fn set_member_permissions(&self, user: UserId, permissions: Permissions) -> Result<()> {
-        self.5
+        self.governance
             .node()
             .context("Sync node unavailable")?
             .set_member_permissions(user, permissions)
     }
 
     pub fn remove_member(&self, user: UserId) -> Result<()> {
-        self.5
+        self.governance
             .node()
             .context("Sync node unavailable")?
             .remove_member(user)
     }
 
     pub fn set_display_name(&self, name: String) -> Result<()> {
-        self.5
+        self.governance
             .node()
             .context("Sync node unavailable")?
             .set_display_name(name)
     }
 
     pub fn request_join(&self, invite: InviteCode, display_name: String) -> Result<()> {
-        self.5
+        self.governance
             .node()
             .context("Sync node unavailable")?
             .request_join(invite, display_name)
     }
 
     pub fn request_device_link(&self, link: LinkCode, device_name: String) -> Result<()> {
-        self.5
+        self.governance
             .node()
             .context("Sync node unavailable")?
             .request_device_link(link, device_name)
     }
 
     pub fn cancel_join(&self) {
-        if let Some(node) = self.5.node() {
+        if let Some(node) = self.governance.node() {
             node.cancel_join();
         }
     }
 
     pub fn router(&self) -> Option<Arc<RelayRouter>> {
-        Some(self.5.node()?.router.clone())
+        Some(self.governance.node()?.router.clone())
     }
 }

@@ -1511,10 +1511,9 @@ dependencies = [
  "duplex-core",
  "duplex-files",
  "duplex-governance",
+ "duplex-storage",
  "rusqlite",
- "serde",
  "serde_json",
- "thiserror 2.0.21",
  "uuid",
 ]
 
@@ -1566,6 +1565,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "duplex-storage"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "duplex-core",
+ "duplex-files",
+ "duplex-governance",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "uuid",
+]
+
+[[package]]
 name = "duplex-sync"
 version = "0.1.0"
 dependencies = [
@@ -1580,6 +1595,7 @@ dependencies = [
  "duplex-files",
  "duplex-governance",
  "duplex-relay",
+ "duplex-storage",
  "event-listener",
  "futures-lite",
  "is",

@@ -1,58 +1,23 @@
 use super::*;
 use duplex_files::{Hash, Store};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     io::{Read, Seek, SeekFrom},
-    sync::RwLock,
 };
 
-pub(super) type Connections = Arc<RwLock<HashMap<PeerId, Vec<Connection>>>>;
-pub(super) type Sources = Arc<RwLock<HashMap<PeerId, HashSet<Hash>>>>;
 const CHUNK: usize = 64 * 1024;
 // Reserved offset for an availability-only query, well beyond SQLite's size range.
 const PROBE: u64 = u64::MAX;
 const PROBE_BATCH: usize = 256;
 
-pub(super) struct Online<'a>(&'a Node, PeerId, usize);
-impl Drop for Online<'_> {
-    fn drop(&mut self) {
-        let mut map = self.0.changes.1.write().unwrap();
-        if let Some(entries) = map.get_mut(&self.1) {
-            entries.retain(|c| c.stable_id() != self.2);
-            if entries.is_empty() {
-                map.remove(&self.1);
-            }
-        }
-        if map.contains_key(&self.1) {
-            return;
-        }
-        drop(map);
-        self.0.changes.6.write().unwrap().remove(&self.1);
-        self.0.changes.clear_typing(self.1);
-        self.0.changes.clear_activity(self.1);
-        (self.0.received)(Update::Presence);
-    }
-}
-
 impl Node {
-    pub(super) fn register(&self, peer: PeerId, c: &Connection) -> Online<'_> {
-        self.changes
-            .1
-            .write()
-            .unwrap()
-            .entry(peer)
-            .or_default()
-            .push(c.clone());
-        self.changes.2.notify(usize::MAX);
-        (self.received)(Update::Presence);
-        Online(self, peer, c.stable_id())
-    }
-
-    pub(super) async fn serve_files(&self, c: &Connection) -> Result<()> {
+    pub(super) async fn serve_files(&self, c: &Connection, peer: PeerId) -> Result<()> {
         loop {
             let (send, recv) = c.accept_bi().await?;
             let path = self.path.clone();
+            let lease = self.changes.peers.lease(peer);
             self.runtime.spawn(Box::pin(async move {
+                let _lease = lease;
                 let _ = future::race(upload(path, send, recv), async {
                     Timer::after(Duration::from_secs(1800)).await;
                     anyhow::bail!("Upload expired")
@@ -76,11 +41,14 @@ async fn upload(path: PathBuf, mut send: SendStream, mut recv: RecvStream) -> Re
         let mut hashes = vec![0; 32 * count];
         recv.read_exact(&mut hashes).await?;
         let answers = {
-            let db = Chat::open(path)?;
-            hashes.chunks_exact(32).map(|h| {
-                let hash = Hash::from_bytes(h.try_into().unwrap());
-                u8::from(db.shared_content(hash).is_ok())
-            }).collect::<Vec<_>>()
+            let db = WorkspaceStore::open(path)?;
+            hashes
+                .chunks_exact(32)
+                .map(|h| {
+                    let hash = Hash::from_bytes(h.try_into().unwrap());
+                    u8::from(db.shared_content(hash).is_ok())
+                })
+                .collect::<Vec<_>>()
         };
         send.write_all(&answers).await?;
         send.finish()?;
@@ -88,7 +56,7 @@ async fn upload(path: PathBuf, mut send: SendStream, mut recv: RecvStream) -> Re
     }
     // A cached copy is eligible only while a message or shared project still references it.
     let mut file = {
-        let db = Chat::open(path)?;
+        let db = WorkspaceStore::open(path)?;
         let (file, size) = db.open_shared_content(hash)?;
         ensure!(offset <= size, "Invalid offset");
         file
@@ -104,6 +72,7 @@ async fn upload(path: PathBuf, mut send: SendStream, mut recv: RecvStream) -> Re
         send.write_all(&buf[..n]).await?;
     }
     send.finish()?;
+    send.stopped().await?;
     Ok(())
 }
 
@@ -116,18 +85,29 @@ pub enum Progress {
 
 impl Changes {
     pub fn available(&self, author: PeerId, hash: Hash) -> bool {
-        let online = self.1.read().unwrap();
-        let sources = self.6.read().unwrap();
+        if !self.online(author) && self.reachable(author) {
+            return true;
+        }
+        let online = self.peers.connections.read().unwrap();
+        let sources = self.peers.sources.read().unwrap();
         online.keys().any(|peer| {
-            sources.get(peer).map_or(*peer == author, |set| set.contains(&hash))
+            sources
+                .get(peer)
+                .map_or(*peer == author, |set| set.contains(&hash))
         })
     }
 
     /// Probe just the visible attachments and inline images. A batch returns one
     /// byte per digest, with no payload, names, or unsolicited cache inventory.
     pub async fn probe_sources(&self, hashes: &[Hash]) {
-        let peers: Vec<_> = self.1.read().unwrap().iter()
-            .filter_map(|(&peer, list)| Some((peer, list.last()?.clone()))).collect();
+        let peers: Vec<_> = self
+            .peers
+            .connections
+            .read()
+            .unwrap()
+            .iter()
+            .filter_map(|(&peer, list)| Some((peer, list.last()?.clone())))
+            .collect();
         for (peer, conn) in peers {
             let mut available = HashSet::new();
             let mut complete = true;
@@ -135,27 +115,28 @@ impl Changes {
                 let reply = future::race(probe(&conn, batch), async {
                     Timer::after(Duration::from_secs(3)).await;
                     anyhow::bail!("Availability query timed out")
-                }).await;
-                let Ok(reply) = reply else { complete = false; break };
-                available.extend(batch.iter().zip(reply).filter_map(|(&hash, yes)| (yes == 1).then_some(hash)));
+                })
+                .await;
+                let Ok(reply) = reply else {
+                    complete = false;
+                    break;
+                };
+                available.extend(
+                    batch
+                        .iter()
+                        .zip(reply)
+                        .filter_map(|(&hash, yes)| (yes == 1).then_some(hash)),
+                );
             }
-            if complete && self.connection(peer).is_some_and(|c| c.stable_id() == conn.stable_id()) {
-                self.6.write().unwrap().insert(peer, available);
-                self.2.notify(usize::MAX);
+            if complete
+                && self
+                    .connection(peer)
+                    .is_some_and(|c| c.stable_id() == conn.stable_id())
+            {
+                self.peers.sources.write().unwrap().insert(peer, available);
+                self.peers.changed.notify(usize::MAX);
             }
         }
-    }
-
-    fn connection(&self, peer: PeerId) -> Option<Connection> {
-        self.1.read().unwrap().get(&peer)?.last().cloned()
-    }
-
-    pub fn online(&self, peer: PeerId) -> bool {
-        self.connection(peer).is_some()
-    }
-
-    pub fn online_peers(&self) -> Vec<PeerId> {
-        self.1.read().unwrap().keys().copied().collect()
     }
 
     pub async fn fetch(&self, store: &Store, peer: PeerId, hash: Hash, size: u64) -> Result<()> {
@@ -174,37 +155,76 @@ impl Changes {
         self.download(store, peer, hash, size, true, progress).await
     }
 
-    pub async fn fetch_available(&self, store: &Store, peer: PeerId, hash: Hash, size: u64) -> Result<()> {
+    pub async fn fetch_available(
+        &self,
+        store: &Store,
+        peer: PeerId,
+        hash: Hash,
+        size: u64,
+    ) -> Result<()> {
         self.download(store, peer, hash, size, false, |_| {}).await
     }
 
-    async fn download(&self, store: &Store, peer: PeerId, hash: Hash, size: u64,
-                      wait: bool, mut progress: impl FnMut(Progress)) -> Result<()> {
+    async fn download(
+        &self,
+        store: &Store,
+        peer: PeerId,
+        hash: Hash,
+        size: u64,
+        wait: bool,
+        mut progress: impl FnMut(Progress),
+    ) -> Result<()> {
         if store.contains(hash, size) {
             return Ok(());
         }
         let mut file = store.resume(hash, size)?;
+        let mut request = None;
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
         loop {
-            let wake = self.2.listen();
+            let wake = self.peers.changed.listen();
             let mut sources = vec![peer];
-            sources.extend(self.6.read().unwrap().iter().filter_map(|(&id, set)| {
-                (id != peer && set.contains(&hash)).then_some(id)
-            }));
+            sources.extend(
+                self.peers
+                    .sources
+                    .read()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|(&id, set)| (id != peer && set.contains(&hash)).then_some(id)),
+            );
             let mut failed = None;
             for source in sources {
-                let Some(conn) = self.connection(source).filter(|c| c.close_reason().is_none()) else { continue };
+                let Some(conn) = self
+                    .connection(source)
+                    .filter(|c| c.close_reason().is_none())
+                else {
+                    continue;
+                };
+                let _transfer = self.peers.lease(source);
                 match receive(&conn, hash, &mut file, &mut progress).await {
                     Ok(()) => return file.finish(),
                     Err(_) if conn.close_reason().is_some() => continue,
                     Err(err) => failed = Some(err),
                 }
             }
-            if let Some(err) = failed {
+            if let Some(err) = failed
+                && (self.online(peer) || !self.reachable(peer))
+            {
                 return Err(err);
             }
-            ensure!(wait, "No connected peer has this file");
-            progress(Progress::Waiting);
-            wake.await;
+            request.get_or_insert_with(|| self.peers.lease(peer));
+            if wait {
+                progress(Progress::Waiting);
+                wake.await;
+            } else {
+                ensure!(
+                    self.reachable(peer) && std::time::Instant::now() < deadline,
+                    "No connected peer has this file"
+                );
+                future::race(wake, async {
+                    Timer::at(deadline).await;
+                })
+                .await;
+            }
         }
     }
 }

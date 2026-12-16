@@ -9,10 +9,23 @@ use std::{
 pub(super) type TypingMap = Arc<RwLock<HashMap<(ChannelId, PeerId), Instant>>>;
 const TYPING_TTL: Duration = Duration::from_secs(4);
 
+/// Channel UUIDs are local. Match the case-insensitive project/channel
+/// names used by storage so that all devices address the same indicator.
+pub fn typing_topic(project: Option<&str>, channel: &str) -> ChannelId {
+    let mut h = blake3::Hasher::new_derive_key("duplex/typing/channel/v1");
+    let project = project.unwrap_or_default().to_ascii_lowercase();
+    h.update(&(project.len() as u64).to_be_bytes());
+    h.update(project.as_bytes());
+    h.update(channel.to_ascii_lowercase().as_bytes());
+    ChannelId(Uuid::from_bytes(
+        h.finalize().as_bytes()[..16].try_into().unwrap(),
+    ))
+}
+
 impl Changes {
     pub fn typing(&self, channel: ChannelId) -> Vec<PeerId> {
         let now = Instant::now();
-        self.3
+        self.typing
             .read()
             .unwrap()
             .iter()
@@ -23,8 +36,15 @@ impl Changes {
     }
 
     pub async fn set_typing(&self, channel: ChannelId, active: bool) {
+        if let Some(node) = self.governance.node()
+            && node.sparse()
+        {
+            node.announce(presence::Signal::Typing(*channel.0.as_bytes(), active));
+            return;
+        }
         let peers: Vec<Connection> = self
-            .1
+            .peers
+            .connections
             .read()
             .unwrap()
             .values()
@@ -43,7 +63,7 @@ impl Changes {
     }
 
     pub(super) fn clear_typing(&self, peer: PeerId) {
-        self.3.write().unwrap().retain(|&(_, p), _| p != peer);
+        self.typing.write().unwrap().retain(|&(_, p), _| p != peer);
     }
 }
 
@@ -57,8 +77,12 @@ impl Node {
         bytes.copy_from_slice(&frame[..16]);
         let channel = ChannelId(Uuid::from_bytes(bytes));
         let active = frame[16] != 0;
+        self.apply_typing(peer, channel, active);
+    }
+
+    pub(super) fn apply_typing(&self, peer: PeerId, channel: ChannelId, active: bool) {
         {
-            let mut map = self.changes.3.write().unwrap();
+            let mut map = self.changes.typing.write().unwrap();
             if active {
                 map.insert((channel, peer), Instant::now());
             } else {

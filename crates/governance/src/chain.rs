@@ -472,6 +472,10 @@ impl WorkspaceState {
         self.member_by_device(device)
     }
 
+    pub fn device_for_peer(&self, peer: duplex_core::PeerId) -> Option<PublicKey> {
+        self.by_peer.get(&peer).copied()
+    }
+
     pub fn member_by_peer(&self, peer: duplex_core::PeerId) -> Option<&MemberInfo> {
         let device = self.by_peer.get(&peer)?;
         self.member_by_device(device)
@@ -520,6 +524,15 @@ impl WorkspaceState {
 
     pub fn is_owner_device(&self, device: &PublicKey) -> bool {
         self.user_for_device(device) == Some(self.owner)
+    }
+
+    pub fn active_device_count(&self) -> usize {
+        self.members
+            .values()
+            .filter(|m| m.active)
+            .flat_map(|m| m.devices.values())
+            .filter(|d| d.active)
+            .count()
     }
 
     /// All active device pins across all active workspace members.

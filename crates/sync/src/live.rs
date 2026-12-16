@@ -83,7 +83,9 @@ pub fn compute_edit(old: &str, new: &str) -> EditPayload {
 pub fn apply_edit(current: &str, edit: &LiveEdit) -> Option<String> {
     match &edit.payload {
         EditPayload::Shared(_) => None,
-        EditPayload::Snapshot(full) => (*blake3::hash(current.as_bytes()).as_bytes() == edit.base_hash).then(|| full.clone()),
+        EditPayload::Snapshot(full) => {
+            (*blake3::hash(current.as_bytes()).as_bytes() == edit.base_hash).then(|| full.clone())
+        }
         EditPayload::Delta { start, end, insert } => {
             if *blake3::hash(current.as_bytes()).as_bytes() != edit.base_hash {
                 return None;
@@ -129,7 +131,7 @@ async fn send_edit(conn: &Connection, edit: &LiveEdit) -> Result<()> {
     }
 }
 
-async fn send_frame(conn: &Connection, tag: u8, body: &[u8]) -> Result<()> {
+pub(super) async fn send_frame(conn: &Connection, tag: u8, body: &[u8]) -> Result<()> {
     let mut send = conn.open_uni().await?;
     send.write_all(&[tag]).await?;
     send.write_all(&(body.len() as u32).to_be_bytes()).await?;
@@ -140,13 +142,16 @@ async fn send_frame(conn: &Connection, tag: u8, body: &[u8]) -> Result<()> {
 
 impl Changes {
     pub fn local_activity(&self) -> PeerActivity {
-        self.4.local.read().unwrap().clone()
+        self.live.local.read().unwrap().clone()
     }
 
     pub async fn set_activity(&self, activity: PeerActivity) {
-        *self.4.local.write().unwrap() = activity.clone();
+        *self.live.local.write().unwrap() = activity.clone();
+        self.peers.mesh.presence.changed();
+        self.peers.schedule.notify(usize::MAX);
         let peers: Vec<Connection> = self
-            .1
+            .peers
+            .connections
             .read()
             .unwrap()
             .values()
@@ -159,7 +164,7 @@ impl Changes {
 
     /// Connected peers currently working in `project` (viewing it or editing a file in it).
     pub fn project_peers(&self, project: &str) -> Vec<PeerId> {
-        let map = self.4.peers.read().unwrap();
+        let map = self.live.peers.read().unwrap();
         map.iter()
             .filter_map(|(&peer, act)| {
                 let in_proj = act
@@ -177,7 +182,7 @@ impl Changes {
 
     /// Connected peers who currently have `(project, path)` open in their live editor.
     pub fn file_peers(&self, project: &str, path: &str) -> Vec<PeerId> {
-        let map = self.4.peers.read().unwrap();
+        let map = self.live.peers.read().unwrap();
         map.iter()
             .filter_map(|(&peer, act)| {
                 act.open_file
@@ -196,7 +201,7 @@ impl Changes {
             return 0;
         }
         let conns: Vec<Connection> = {
-            let map = self.1.read().unwrap();
+            let map = self.peers.connections.read().unwrap();
             targets
                 .iter()
                 .filter_map(|peer| map.get(peer)?.last().cloned())
@@ -215,17 +220,23 @@ impl Changes {
         if !self.file_peers(&edit.project, &edit.path).contains(&peer) {
             return false;
         }
-        let conn = self.1.read().unwrap().get(&peer).and_then(|v| v.last().cloned());
+        let conn = self
+            .peers
+            .connections
+            .read()
+            .unwrap()
+            .get(&peer)
+            .and_then(|v| v.last().cloned());
         let Some(conn) = conn else { return false };
         send_edit(&conn, edit).await.is_ok()
     }
 
     pub fn drain_live_edits(&self) -> Vec<IncomingEdit> {
-        self.4.inbox.lock().unwrap().drain(..).collect()
+        self.live.inbox.lock().unwrap().drain(..).collect()
     }
 
     pub(super) fn clear_activity(&self, peer: PeerId) {
-        self.4.peers.write().unwrap().remove(&peer);
+        self.live.peers.write().unwrap().remove(&peer);
     }
 }
 
@@ -245,6 +256,11 @@ impl Node {
                 continue;
             }
             match tag[0] {
+                presence::TAG => {
+                    if let Some(bytes) = read_framed(&mut recv, 512).await {
+                        self.receive_presence(peer, bytes);
+                    }
+                }
                 TAG_TYPING => {
                     self.handle_typing_stream(&mut recv, peer).await;
                 }
@@ -254,7 +270,7 @@ impl Node {
                     };
                     if let Ok(activity) = serde_json::from_slice::<PeerActivity>(&buf) {
                         self.changes
-                            .4
+                            .live
                             .peers
                             .write()
                             .unwrap()
@@ -274,10 +290,15 @@ impl Node {
                         serde_json::from_slice(&buf).ok()
                     };
                     if let Some(edit) = edit
-                        && self.changes.local_activity().open_file.is_some_and(|(project, path)|
-                            project.eq_ignore_ascii_case(&edit.project) && path == edit.path)
+                        && self
+                            .changes
+                            .local_activity()
+                            .open_file
+                            .is_some_and(|(project, path)| {
+                                project.eq_ignore_ascii_case(&edit.project) && path == edit.path
+                            })
                     {
-                        let mut inbox = self.changes.4.inbox.lock().unwrap();
+                        let mut inbox = self.changes.live.inbox.lock().unwrap();
                         if inbox.len() >= MAX_INBOX {
                             inbox.pop_front();
                         }

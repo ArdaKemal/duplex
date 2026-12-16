@@ -1,6 +1,6 @@
 use super::ledger::{Ledger, Moved, normalize};
 use super::versions::Clock;
-use super::{Chat, Error, Result, required};
+use super::{WorkspaceStore, Error, Result, required};
 use duplex_core::{PeerId, Project, ProjectId, Uuid};
 use duplex_files::{DEFAULT_EXCLUSIONS, Hash, safe_join};
 use rusqlite::{OptionalExtension, TransactionBehavior::Immediate, params};
@@ -133,7 +133,7 @@ pub fn sanitize_folder_name(name: &str) -> String {
     }
 }
 
-impl Chat {
+impl WorkspaceStore {
     pub fn ensure_project_folders(&self) -> Result<()> {
         let mut stmt = self.db.prepare("SELECT id, name FROM projects")?;
         let projects: Vec<(ProjectId, String)> = stmt

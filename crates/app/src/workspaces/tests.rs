@@ -9,6 +9,7 @@ fn accepted_invitation_adds_a_workspace_without_adopting_the_original_database()
     use duplex_relay::RelayServer;
     use std::time::Duration;
 
+    let _platform = crate::GPUI_TEST_LOCK.lock().unwrap();
     let app = gpui_platform::application();
     let executor = app.background_executor().clone();
     let foreground = app.foreground_executor();
