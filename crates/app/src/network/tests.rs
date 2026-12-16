@@ -6,7 +6,8 @@ use duplex_core::Uuid;
 fn authenticated_loopback() -> Result<()> {
     let app = gpui_platform::application();
     let executor = app.background_executor();
-    let rt = Arc::new(GpuiRuntime(executor.clone()));
+    let (_lifetime, stop) = async_channel::bounded(1);
+    let rt = Arc::new(GpuiRuntime(executor.clone(), stop));
     let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
     fs::create_dir(&dir)?;
     let a = Identity::load(&dir.join("a.key"))?;

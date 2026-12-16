@@ -16,6 +16,7 @@ gpui-base = "1"
 duplex-sync = { path = "../sync" }
 anyhow = "1"
 async-channel = "2"
+futures-lite = "2"
 duplex-files.workspace = true
 async-lock = "3"
 raster = { package = "image", version = "0.25", default-features = false, features = ["tga","png"] }
@@ -24,5 +25,6 @@ bytemuck = "1"
 serde_json = "1"
 
 [dev-dependencies]
+duplex-relay.workspace = true
 gpui = { version = "=0.3.0", features = ["test-support"] }
 tempfile = "3"

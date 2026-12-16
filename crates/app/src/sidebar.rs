@@ -78,7 +78,7 @@ impl View {
             .flex_col()
             .flex_none()
             .w(px(metric::SIDEBAR))
-            .bg(shade(surface::SIDEBAR, surface::APP))
+            .bg(surface::SIDEBAR)
             .child(
                 div()
                     .id("workspace-root-header")
@@ -126,6 +126,7 @@ impl View {
                         let pending = self.changes.pending_requests().len()
                             + self.changes.pending_link_requests().len();
                         nav_item("nav-users", active)
+                            .debug_selector(|| "nav-users".into())
                             .on_click(cx.listener(|v, _, w, cx| v.run(Command::ShowUsers, w, cx)))
                             .child(nav_icon(ICON_MEMBERS, active))
                             .child(div().flex_1().child("Users"))
@@ -241,64 +242,70 @@ impl View {
 
     fn presence_footer(&self, cx: &Context<Self>) -> Stateful<Div> {
         let active_item = self.sidebar_active();
-        let local = Member {
-            peer: self.peer,
-            active: true,
-        };
-        let own_name = self
+        let (own_name, identity) = self
             .changes
             .local_public_key()
             .and_then(|pk| {
                 self.changes
                     .workspace_state()?
                     .member_by_device(&pk)
-                    .map(|m| m.display_name.clone())
+                    .map(|m| (m.display_name.clone(), m.user_id.peer_id()))
             })
-            .unwrap_or_else(|| "You".to_owned());
+            .unwrap_or_else(|| ("You".to_owned(), self.peer));
         div()
             .id("presence-footer")
             .flex()
             .flex_none()
             .items_center()
-            .gap_2()
-            .h(px(60.))
-            .bg(surface::PANE_L0_BAR)
-            .pl(px(14.))
-            .pr_2()
+            .gap_1()
+            .mx(px(10.))
+            .py_2()
             .border_t_1()
             .border_color(border::SUBTLE)
-            .cursor_pointer()
-            .on_click(cx.listener(|v, _, w, cx| v.run(Command::ShowUsers, w, cx)))
             .child(
-                div().relative().child(avatar(local, self.peer, 32.)).child(
-                    div()
-                        .absolute()
-                        .bottom_0()
-                        .right_0()
-                        .size(px(10.))
-                        .rounded_full()
-                        .border_2()
-                        .border_color(surface::PANE_L0_BAR)
-                        .bg(semantic::SUCCESS),
-                ),
-            )
-            .child(
-                div()
+                control("switch-workspace", Paint::ROW)
+                    .debug_selector(|| "switch-workspace".into())
+                    .role(Role::Button)
+                    .aria_label("Switch workspace")
+                    .tip("Switch workspace")
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .type_style(Type::Nav)
-                    .text_color(text::PRIMARY)
-                    .child(own_name),
+                    .rounded(radius::NAV)
+                    .gap_2()
+                    .px(px(6.))
+                    .h(px(48.))
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.stop_typing(cx);
+                        cx.emit(workspaces::Request::Browse);
+                    }))
+                    .child(profile_avatar(&own_name, identity, true, 32.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(div().truncate().type_style(Type::Button).child(own_name))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .type_style(Type::Meta)
+                                    .text_color(text::MUTED)
+                                    .child(self.sync.workspace_name.clone()),
+                            ),
+                    )
+                    .child(icon(ICON_SWITCH).small().color(text::MUTED)),
             )
             .child({
                 let active = active_item == SidebarActive::Settings;
-                icon_button_small(
+                icon_button_with(
                     "open-settings",
                     ICON_SETTINGS,
                     "Settings",
                     if active { Paint::SELECTED } else { Paint::QUIET },
                 )
+                .debug_selector(|| "open-settings".into())
                 .on_click(cx.listener(|v, _, w, cx| {
                     cx.stop_propagation();
                     if v.screen == Screen::Settings {

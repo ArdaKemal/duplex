@@ -55,8 +55,8 @@ pub mod surface {
     pub const ELEVATED: Rgba = hex(0x1b1b1b);
     /// Layer 3, objects that can be picked up or selected.
     pub const NODE: Rgba = hex(0x191919);
-    pub const HOVER: Rgba = hex(0x2b2b2b);
-    pub const PRESSED: Rgba = hex(0x353535);
+    pub const HOVER: Rgba = hex(0x242424);
+    pub const PRESSED: Rgba = hex(0x2c2c2c);
     pub const NODE_SELECTED: Rgba = mix(NODE, accent::BASE, 0.025);
     pub const NODE_SELECTED_HOVER: Rgba = mix(NODE, accent::BASE, 0.055);
     /// Layer 4, menus and tooltips. Layer 5, dialogs.
@@ -82,7 +82,7 @@ pub mod wash {
 
     pub const NONE: Rgba = fade(text::PRIMARY, 0.);
     pub const REST: Rgba = fade(text::PRIMARY, 0.06);
-    pub const HOVER: Rgba = fade(text::PRIMARY, 0.06);
+    pub const HOVER: Rgba = fade(text::PRIMARY, 0.04);
     pub const PRESSED: Rgba = fade(text::PRIMARY, 0.1);
     pub const STRONG: Rgba = fade(text::PRIMARY, 0.14);
 }
@@ -99,7 +99,7 @@ pub mod border {
     pub const STRONG: Rgba = hex(0x414141);
     pub const CONNECTION: Rgba = hex(0x383838);
     /// The selected branch of the graph, quieter than the node it leads to.
-    pub const CONNECTION_ACTIVE: Rgba = mix(surface::CANVAS, accent::BASE, 0.37);
+    pub const CONNECTION_ACTIVE: Rgba = mix(surface::CANVAS, accent::BASE, 0.32);
     pub const SELECTED: Rgba = hex(0x505050);
     pub const GRID: Rgba = hex(0x272727);
     pub const GRID_MAJOR: Rgba = hex(0x2b2b2b);
@@ -127,7 +127,7 @@ pub mod accent {
     pub const ACTION_PRESSED: Rgba = hex(0x272727);
     pub const SUBTLE: Rgba = fade(BASE, 0.055);
     pub const SELECTED: Rgba = fade(BASE, 0.075);
-    pub const SELECTED_HOVER: Rgba = fade(BASE, 0.105);
+    pub const SELECTED_HOVER: Rgba = fade(BASE, 0.095);
     pub const TEXT_SELECTION: Rgba = fade(BASE, 0.18);
 }
 
@@ -181,49 +181,11 @@ pub mod motion {
 }
 
 pub fn node_shadow() -> Vec<BoxShadow> {
-    vec![shadow(10., 20., 0.38), shadow(2., 4., 0.32)]
+    vec![shadow(2., 5., 0.22)]
 }
 
 pub fn floating_shadow() -> Vec<BoxShadow> {
-    vec![shadow(8., 24., 0.4), shadow(1., 3., 0.3)]
-}
-
-/// Subtle resting shadow for an inactive pane sheet on the recessed tray.
-pub fn pane_inactive_shadow() -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: hsla(0., 0., 0., 0.32),
-        offset: point(px(0.), px(1.)),
-        blur_radius: px(3.),
-        spread_radius: px(0.),
-        inset: false,
-    }]
-}
-
-/// Top 1 px inner catchlight + soft ambient depth for the active floating pane sheet.
-pub fn pane_active_shadow() -> Vec<BoxShadow> {
-    vec![
-        BoxShadow {
-            color: fade(text::PRIMARY, 0.04).into(),
-            offset: point(px(0.), px(1.)),
-            blur_radius: px(0.),
-            spread_radius: px(0.),
-            inset: true,
-        },
-        BoxShadow {
-            color: hsla(0., 0., 0., 0.36),
-            offset: point(px(0.), px(2.)),
-            blur_radius: px(6.),
-            spread_radius: px(0.),
-            inset: false,
-        },
-        BoxShadow {
-            color: hsla(0., 0., 0., 0.42),
-            offset: point(px(0.), px(10.)),
-            blur_radius: px(28.),
-            spread_radius: px(0.),
-            inset: false,
-        },
-    ]
+    vec![shadow(5., 16., 0.30), shadow(1., 3., 0.16)]
 }
 
 fn shadow(drop: f32, blur: f32, alpha: f32) -> BoxShadow {

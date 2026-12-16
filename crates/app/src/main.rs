@@ -24,6 +24,7 @@ mod settings;
 mod sidebar;
 mod users;
 mod watching;
+mod workspaces;
 use duplex_chat::{Chat, Message};
 use duplex_core::*;
 use gpui::{prelude::*, *};
@@ -249,76 +250,25 @@ impl View {
         }));
     }
 }
+
 fn main() {
     gpui_platform::application()
         .with_assets(design::Assets)
         .run(|cx| {
-        gpui_component::init(cx);
-        let dir = settings::data_dir();
-        let app_settings = settings::AppSettings::load(&dir);
-        design::apply_theme(
-            app_settings.ui_font.as_deref(),
-            app_settings.mono_font.as_deref(),
-            cx,
-        );
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit()
-            }
-        })
-        .detach();
-        let executor = cx.background_executor().clone();
-        let load_dir = dir.clone();
-        let load = cx.background_executor().spawn(async move {
-            std::fs::create_dir_all(&load_dir).expect("Create Duplex data directory");
-            let db = Chat::open(load_dir.join(DATABASE)).expect("Open chat");
-            let channels = db.channels().expect("Load channels");
-            let messages = db.history(channels[0].id, None, 50).expect("Load history");
-            let snapshot = project_sync::load_project_snapshot(&db).expect("Load projects");
-            let (tx, updates) = async_channel::bounded(16);
-            let network = network::start(&load_dir, executor, tx);
-            (db, channels, messages, snapshot, network, updates)
+            gpui_component::init(cx);
+            let dir = settings::data_dir();
+            let app_settings = settings::AppSettings::load(&dir);
+            design::apply_theme(
+                app_settings.ui_font.as_deref(),
+                app_settings.mono_font.as_deref(),
+                cx,
+            );
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit()
+                }
+            })
+            .detach();
+            workspaces::open(dir, app_settings, cx);
         });
-        cx.spawn(async move |cx| {
-            let (db, channels, messages, snapshot, network, updates) = load.await;
-            cx.open_window(
-                WindowOptions {
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("Duplex".into()),
-                        ..Default::default()
-                    }),
-                    window_min_size: Some(size(px(860.), px(560.))),
-                    ..Default::default()
-                },
-                move |window, cx| {
-                    let view = cx.new(|cx| {
-                        let err = network
-                            .as_ref()
-                            .err()
-                            .map(|e| format!("Peer connection failed - {e:#}"));
-                        let mut view = View::new(
-                            db,
-                            channels,
-                            messages,
-                            snapshot,
-                            network.unwrap_or_default(),
-                            updates,
-                            dir,
-                            app_settings,
-                            window,
-                            cx,
-                        );
-                        if err.is_some() {
-                            view.error = err;
-                        }
-                        view
-                    });
-                    cx.new(|cx| Root::new(view, window, cx))
-                },
-            )
-            .await
-            .expect("Open Duplex");
-        })
-        .detach();
-    });
 }

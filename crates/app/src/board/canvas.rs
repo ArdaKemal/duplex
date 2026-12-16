@@ -332,12 +332,12 @@ impl View {
                     .pr(s(18.))
                     .rounded(radius::NODE * z)
                     .bg(shade(
-                        mix(surface::NODE, accent::BASE, 0.035),
+                        mix(surface::NODE, accent::BASE, 0.014),
                         surface::NODE,
                     ))
                     .border_1()
                     .border_color(border::STRONG)
-                    .shadow(floating_shadow())
+                    .shadow(node_shadow())
                     .child(
                         div()
                             .flex()
@@ -541,7 +541,7 @@ impl View {
                         .items_center()
                         .gap(s(10.))
                         .px(s(14.))
-                        .bg(shade(fade(text::PRIMARY, 0.023), wash::NONE))
+                        .bg(shade(fade(text::PRIMARY, 0.010), wash::NONE))
                         .child(project_badge(identity, 36. * z))
                         .child(
                             div()

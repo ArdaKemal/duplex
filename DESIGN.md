@@ -24,7 +24,7 @@ The black tray frames progressively lighter sheets. Use a subtle vertical shift 
 | Token | Value | Use |
 | --- | --- | --- |
 | `surface::APP` | `#000000` | Recessed tray |
-| `surface::SIDEBAR` | `#0C0C0C` | Navigation, fading to the tray |
+| `surface::SIDEBAR` | `#0C0C0C` | Solid navigation and profile surface |
 | `surface::CANVAS` | `#070707` | Editor and recessed fields |
 | `surface::PANE_L0_INACTIVE` / `PANE_L0_ACTIVE` | `#070707` / `#0A0A0A` | Graph |
 | `surface::PANE_L0_BAR` / `PANE_L0_BAR_ACTIVE` | `#101010` / `#121212` | Toolbars |
@@ -33,7 +33,7 @@ The black tray frames progressively lighter sheets. Use a subtle vertical shift 
 | `surface::WORKSPACE` | `#111111` | Users and workspace chat |
 | `surface::ELEVATED` | `#1B1B1B` | Composers, forms, attachments |
 | `surface::NODE` | `#191919` | Project nodes |
-| `surface::HOVER` / `PRESSED` | `#2B2B2B` / `#353535` | Interaction states |
+| `surface::HOVER` / `PRESSED` | `#242424` / `#2C2C2C` | Interaction states |
 | `surface::MODAL` / `POPOVER` | `#1B1B1B` / `#232323` | Dialogs, menus and tooltips |
 
 Use translucent `wash` tokens for controls that sit on multiple surfaces.
@@ -42,7 +42,7 @@ Use translucent `wash` tokens for controls that sit on multiple surfaces.
 
 - Use `#222222` for hairlines, `#303030` for standard edges and `#414141` for strong edges.
 - Pane rims lift from `#242424` to `#2B2B2B` on activation.
-- Graph branches use `#383838`. Highlight the selected branch with 37% gray over the canvas.
+- Graph branches use `#383838`. Highlight the selected branch with 32% gray over the canvas.
 - Keyboard focus has a white inner ring.
 - Primary text is `#E1E1E1`, secondary `#B4B4B4` and muted `#999999`. Reserve `#707070` for decorative and disabled content.
 - Test readable text at 4.5:1 or better and primary actions at 7:1 or better.
@@ -96,8 +96,20 @@ Build hierarchy with weight and color before size.
 - Status is a colored icon with plain text. Settled states recede, and only states that want attention color their label. No badges behind them.
 - Members are avatars, active people first. People who are away are gray. Overflow folds into `+N`, and the tooltip lists everyone.
 - Project identity colors are independent of selection and of semantic colors.
-- Shadows belong to nodes, composers, active vertical panes (`pane_active_shadow()`, soft leftward ambient depth), and things that float: menus, dialogs, the lightbox.
+- Use a short contact shadow under nodes and composers. Reserve wider shadows for floating menus, dialogs and the lightbox. Keep panes and gallery cards flat.
 - Use the shared shade helper for subtle vertical lighting. Avoid glass, glow and large pills.
+
+## Workspace gallery
+
+- The sidebar profile pairs the display name with the current workspace below an inset divider. Settings has its own control.
+- Use two columns at standard widths and three from 1080 px. Cards show a workspace identity, account and role, project or channel preview, and counts. Use a check and “Current” for the active workspace.
+- Escape returns to the previous view. Switching preserves open editors, drafts and pane positions per workspace.
+
+## Users
+
+- Center the directory in an 800 px column. Use flat 64 px rows with a 36 px avatar or device icon, and hairlines between rows.
+- Use the same display initials and identity color in the directory and sidebar. Group presence and device details below the name. Keep roles and actions on the right.
+- Hover a member avatar or device icon to see its short ID.
 
 ## Vertical panes & project graph
 
@@ -109,7 +121,7 @@ Build hierarchy with weight and color before size.
   - When maximized (or wide enough), all three content panes (`L0 | L1 | L2`) sit side by side whenever L2 is open.
   - At standard unmaximized widths, two panes sit side by side (`L1 | L2` when viewing detail, or `L0 | L1` when L0 is focused).
   - Vertical 1 px hairlines resize `L0` and `L1`; double-clicking resets their width.
-- Inactive pane sheets sit recessed with a muted `#242424` 1 px rim; the active sheet lifts in luminance with a `#2B2B2B` 1 px rim, a 1 px top inner catchlight, and soft ambient depth onto the `#000000` tray.
+- Use a single 1 px rim per sheet, `#242424` when inactive and `#2B2B2B` when active. The surface and rim carry focus without an inset highlight.
 - The graph frames itself until someone zooms or pans. "Fit to view" returns to that.
 - Wrapped rows use an even number of columns, which leaves a middle gutter for the trunk. A connection never crosses a node.
 - Connections and grid dots snap to device pixels. Every fourth intersection on both axes has a registration mark. Zoom controls stay in the toolbar.

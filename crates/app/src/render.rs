@@ -102,7 +102,6 @@ impl Render for View {
                                 .bg(surface::WORKSPACE)
                                 .border_1()
                                 .border_color(border::PANE_ACTIVE)
-                                .shadow(pane_active_shadow())
                                 .child(self.users_view(window, cx)),
                         ),
                         Screen::Chat => main.child(
@@ -116,7 +115,6 @@ impl Render for View {
                                 .bg(surface::WORKSPACE)
                                 .border_1()
                                 .border_color(border::PANE_ACTIVE)
-                                .shadow(pane_active_shadow())
                                 .child(self.chat_view(true, false, window, cx))
                                 .children(self.inspector_panel(cx)),
                         ),
@@ -131,7 +129,6 @@ impl Render for View {
                                 .bg(surface::PANE_L0_ACTIVE)
                                 .border_1()
                                 .border_color(border::PANE_ACTIVE)
-                                .shadow(pane_active_shadow())
                                 .child(self.settings_view(cx)),
                         ),
                     }),

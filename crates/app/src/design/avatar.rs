@@ -54,10 +54,34 @@ pub fn avatar(member: Member, local: PeerId, size: f32) -> Div {
     } else {
         (surface::PRESSED, text::SECONDARY)
     };
+    disc(size).bg(fill).text_color(label_color).child(label)
+}
+
+fn initials(name: &str) -> String {
+    let mut words = name.split_whitespace();
+    let Some(first) = words.next() else {
+        return "?".into();
+    };
+    [Some(first), words.next_back()]
+        .into_iter()
+        .flatten()
+        .filter_map(|word| word.chars().next())
+        .filter_map(|c| c.to_uppercase().next())
+        .collect()
+}
+
+/// Keep the same name and identity color in the account switcher and directory.
+pub fn profile_avatar(name: &str, peer: PeerId, active: bool, size: f32) -> Div {
+    let hue = if active {
+        peer_color(peer)
+    } else {
+        text::MUTED
+    };
     disc(size)
-        .bg(shade(mix(fill, text::PRIMARY, 0.07), fill))
-        .text_color(label_color)
-        .child(label)
+        .bg(mix(surface::NODE, hue, 0.15))
+        .text_color(mix(hue, text::PRIMARY, 0.22))
+        .text_size(px(size * 0.39))
+        .child(initials(name))
 }
 
 fn disc(size: f32) -> Div {
@@ -128,4 +152,14 @@ pub fn avatar_stack(
             }
             names.into()
         })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn profile_uses_first_and_last_initials() {
+        assert_eq!(super::initials("Kemal"), "K");
+        assert_eq!(super::initials("  özge   deniz  çalışkan "), "ÖÇ");
+        assert_eq!(super::initials("  "), "?");
+    }
 }

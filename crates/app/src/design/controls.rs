@@ -16,7 +16,7 @@ pub fn symbol_tile(glyph: Glyph, color: Rgba, size: f32) -> Div {
         .justify_center()
         .size(px(size))
         .rounded(px(size * 0.3))
-        .bg(shade(fade(color, 0.1), fade(color, 0.04)))
+        .bg(fade(color, 0.07))
         .border_1()
         .border_color(fade(color, 0.12))
         .child(icon(glyph).sized(size * 0.52).color(color))
@@ -68,6 +68,16 @@ pub struct Paint {
 }
 
 impl Paint {
+    pub const WORKSPACE_CARD: Self = Self {
+        rest: Look::new(surface::PANE_L2_ACTIVE, text::PRIMARY).bordered(border::PANE_ACTIVE),
+        hover: Look::new(surface::ELEVATED, text::PRIMARY).bordered(border::STRONG),
+        pressed: surface::PANE_L0_BAR,
+    };
+    pub const CURRENT_WORKSPACE: Self = Self {
+        rest: Look::new(surface::NODE, text::PRIMARY).bordered(border::SELECTED),
+        hover: Look::new(surface::NODE_SELECTED, text::PRIMARY).bordered(border::SELECTED),
+        pressed: surface::PANE_L0_BAR,
+    };
     pub const PRIMARY: Self = Self {
         rest: Look::new(accent::ACTION, text::PRIMARY).bordered(border::STRONG),
         hover: Look::new(accent::ACTION_HOVER, text::PRIMARY).bordered(border::SELECTED),

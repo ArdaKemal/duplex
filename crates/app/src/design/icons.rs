@@ -35,6 +35,8 @@ icons! {
     ICON_CHEVRON = "chevron",
     ICON_CHEVRON_LEFT = "chevron-left",
     ICON_CHEVRON_DOWN = "chevron-down",
+    ICON_SWITCH = "chevrons-up-down",
+    ICON_MONITOR = "monitor",
     ICON_SPARKLES = "sparkles",
     ICON_SEARCH = "search",
     ICON_SETTINGS = "settings",

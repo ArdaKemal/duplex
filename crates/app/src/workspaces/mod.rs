@@ -1,0 +1,339 @@
+//! Keep each workspace in its own entity so outstanding jobs, drafts, editors and
+//! network callbacks always refer to the workspace that created them.
+mod gallery;
+mod join;
+mod storage;
+#[cfg(test)]
+mod tests;
+
+use super::*;
+use duplex_sync::MemberInfo;
+use std::path::PathBuf;
+use storage::Loaded;
+
+pub(super) enum Request {
+    Browse,
+    OpenJoin,
+}
+
+impl EventEmitter<Request> for View {}
+
+struct Session {
+    id: Uuid,
+    view: Entity<View>,
+    connection: Option<network::Connection>,
+    offline_member: Option<MemberInfo>,
+}
+
+impl Session {
+    fn member(&self, cx: &App) -> Option<MemberInfo> {
+        if self.connection.is_none() {
+            return self.offline_member.clone();
+        }
+        let changes = &self.view.read(cx).changes;
+        changes
+            .workspace_state()?
+            .member_by_device(&changes.local_public_key()?)
+            .cloned()
+    }
+
+    fn accessible(&self, cx: &App) -> bool {
+        self.connection.is_none() || self.view.read(cx).changes.local_user_id().is_some()
+    }
+}
+
+struct Workspaces {
+    root: PathBuf,
+    settings: settings::AppSettings,
+    sessions: Vec<Session>,
+    active: Option<usize>,
+    gallery: bool,
+    focus: FocusHandle,
+    previous_focus: Option<FocusHandle>,
+    join: Option<join::JoinModal>,
+    pending: Option<Task<()>>,
+    status: Option<String>,
+    error: Option<String>,
+    creating: Option<(Entity<InputState>, Subscription)>,
+    saving: bool,
+    write_selection: Option<Task<()>>,
+}
+
+pub(super) fn open(root: PathBuf, settings: settings::AppSettings, cx: &mut App) {
+    let executor = cx.background_executor().clone();
+    let dir = root.clone();
+    // Start showing the last workspace as soon as it's ready. Other databases
+    // may need to migrate or scan large project lists.
+    let (tx, rx) = async_channel::bounded(1);
+    executor
+        .clone()
+        .spawn(async move {
+            let dirs = match storage::discover(&dir) {
+                Ok(dirs) => dirs,
+                Err(e) => {
+                    let _ = tx.send(Err(e)).await;
+                    vec![(dir, None)]
+                }
+            };
+            for (path, expected) in dirs {
+                if let Some(result) = storage::load(&path, expected, executor.clone()).transpose()
+                    && tx.send(result).await.is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    cx.spawn(async move |cx| {
+        let first = rx.recv().await.ok();
+        cx.open_window(
+            WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Duplex".into()),
+                    ..Default::default()
+                }),
+                window_min_size: Some(size(px(860.), px(560.))),
+                ..Default::default()
+            },
+            move |window, cx| {
+                let host = cx.new(|cx| {
+                    let mut host = Workspaces::new(root, settings, cx);
+                    match first {
+                        Some(Ok(data)) => host.active = Some(host.attach(data, window, cx)),
+                        Some(Err(e)) => host.error = Some(format!("{e:#}")),
+                        None => {}
+                    }
+                    if host.active.is_none() {
+                        host.browse(window, cx);
+                    }
+                    cx.spawn_in(window, async move |weak, cx| {
+                        while let Ok(result) = rx.recv().await {
+                            if weak
+                                .update_in(cx, |host, window, cx| {
+                                    match result {
+                                        Ok(data) => {
+                                            host.attach(data, window, cx);
+                                        }
+                                        Err(e) => host.error = Some(format!("{e:#}")),
+                                    }
+                                    if host.gallery {
+                                        cx.notify();
+                                    }
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    })
+                    .detach();
+                    host
+                });
+                cx.new(|cx| Root::new(host, window, cx))
+            },
+        )
+        .await
+        .expect("Open Duplex");
+    })
+    .detach();
+}
+
+impl Workspaces {
+    fn new(root: PathBuf, settings: settings::AppSettings, cx: &App) -> Self {
+        Self {
+            root,
+            settings,
+            sessions: Vec::new(),
+            active: None,
+            gallery: false,
+            focus: cx.focus_handle(),
+            previous_focus: None,
+            join: None,
+            pending: None,
+            status: None,
+            error: None,
+            creating: None,
+            saving: false,
+            write_selection: None,
+        }
+    }
+
+    fn current(&self) -> Option<&Session> {
+        self.active.and_then(|i| self.sessions.get(i))
+    }
+
+    fn attach(&mut self, data: Loaded, window: &mut Window, cx: &mut Context<Self>) -> usize {
+        let id = data.db.workspace().0;
+        if let Some(index) = self.sessions.iter().position(|s| s.id == id) {
+            return index;
+        }
+        let changes = data
+            .connection
+            .as_ref()
+            .map(|c| c.changes.clone())
+            .unwrap_or_default();
+        let view = cx.new(|cx| {
+            let mut view = View::new(
+                data.db,
+                data.channels,
+                data.messages,
+                data.snapshot,
+                changes,
+                data.updates,
+                self.root.clone(),
+                self.settings.clone(),
+                window,
+                cx,
+            );
+            if data.error.is_some() {
+                view.error = data.error;
+            }
+            view
+        });
+        cx.subscribe_in(&view, window, |host, _, request, window, cx| {
+            host.browse(window, cx);
+            if matches!(request, Request::OpenJoin) && host.pending.is_none() {
+                host.open_join_dialog(window, cx);
+            }
+        })
+        .detach();
+        cx.observe_in(&view, window, |host, view, window, cx| {
+            if host
+                .current()
+                .is_some_and(|s| s.view == view && !s.accessible(cx))
+            {
+                host.active = None;
+                host.browse(window, cx);
+            } else if host.gallery {
+                cx.notify();
+            }
+        })
+        .detach();
+        self.sessions.push(Session {
+            id,
+            view,
+            connection: data.connection,
+            offline_member: data.offline_member,
+        });
+        self.sessions.len() - 1
+    }
+
+    fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.gallery {
+            self.previous_focus = window.focused(cx);
+            if let Some(session) = self.current() {
+                self.settings = session.view.read(cx).app_settings.clone();
+            }
+        }
+        self.gallery = true;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let session = &self.sessions[index];
+        if !session.accessible(cx) {
+            return;
+        }
+        if self.active != Some(index) {
+            let id = session.id;
+            session.view.update(cx, |v, cx| {
+                if v.app_settings != self.settings {
+                    v.app_settings = self.settings.clone();
+                    v.settings = None;
+                    if v.screen == Screen::Settings {
+                        v.open_settings(false, window, cx);
+                    }
+                }
+                v.broadcast_activity(cx);
+                cx.notify();
+            });
+            let path = self.root.join(storage::LAST);
+            let previous = self.write_selection.take();
+            self.write_selection = Some(cx.background_executor().spawn(async move {
+                if let Some(previous) = previous {
+                    previous.await;
+                }
+                if let Err(e) = std::fs::write(path, id.to_string()) {
+                    eprintln!("Save workspace selection: {e}");
+                }
+            }));
+            self.previous_focus = None;
+        }
+        self.active = Some(index);
+        self.gallery = false;
+        self.creating = None;
+        self.error = None;
+        if let Some(focus) = self.previous_focus.take() {
+            window.focus(&focus, cx);
+        } else {
+            window.blur(cx);
+        }
+        cx.notify();
+    }
+
+    fn begin_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Workspace name"));
+        let enter = cx.subscribe_in(&input, window, |host, _, event, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                host.create(window, cx);
+            }
+        });
+        window.focus(&input.focus_handle(cx), cx);
+        self.creating = Some((input, enter));
+        self.error = None;
+        cx.notify();
+    }
+
+    fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((input, _)) = &self.creating else {
+            return;
+        };
+        if self.saving {
+            return;
+        }
+        let name = input.read(cx).value().to_string();
+        let owner = self
+            .current()
+            .and_then(|s| s.member(cx))
+            .map(|m| m.display_name)
+            .unwrap_or_else(|| std::env::var("USERNAME").unwrap_or_default());
+        let dir = self.root.clone();
+        let executor = cx.background_executor().clone();
+        self.saving = true;
+        self.error = None;
+        cx.notify();
+        let job = executor.clone().spawn(async move {
+            let (path, id) = storage::create(&dir, &name, &owner)?;
+            storage::load(&path, Some(id), executor)?
+                .ok_or_else(|| anyhow::anyhow!("Workspace unavailable"))
+        });
+        cx.spawn_in(window, async move |weak, cx| {
+            let result = job.await;
+            weak.update_in(cx, |host, window, cx| {
+                host.saving = false;
+                host.finish(result, window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn finish(
+        &mut self,
+        result: anyhow::Result<Loaded>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(data) => {
+                let index = self.attach(data, window, cx);
+                if self.gallery {
+                    self.activate(index, window, cx);
+                }
+            }
+            Err(e) => self.error = Some(format!("{e:#}")),
+        }
+        cx.notify();
+    }
+}

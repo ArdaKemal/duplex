@@ -503,11 +503,6 @@ impl View {
             } else {
                 border::PANE_INACTIVE
             })
-            .shadow(if active {
-                pane_active_shadow()
-            } else {
-                pane_inactive_shadow()
-            })
             .bg(if active {
                 surface::PANE_L0_ACTIVE
             } else {
@@ -550,11 +545,6 @@ impl View {
                 border::PANE_ACTIVE
             } else {
                 border::PANE_INACTIVE
-            })
-            .shadow(if active {
-                pane_active_shadow()
-            } else {
-                pane_inactive_shadow()
             })
             .bg(bg)
             .map(|d| if fill { d.flex_1() } else { d.flex_none().w(px(width)) })
@@ -600,11 +590,6 @@ impl View {
                 border::PANE_ACTIVE
             } else {
                 border::PANE_INACTIVE
-            })
-            .shadow(if active {
-                pane_active_shadow()
-            } else {
-                pane_inactive_shadow()
             })
             .bg(bg)
             .on_any_mouse_down(cx.listener(|v, _, _, cx| {

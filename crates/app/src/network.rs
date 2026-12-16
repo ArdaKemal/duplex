@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-struct GpuiRuntime(BackgroundExecutor);
+struct GpuiRuntime(BackgroundExecutor, async_channel::Receiver<()>);
 impl std::fmt::Debug for GpuiRuntime {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("GpuiRuntime")
@@ -20,7 +20,15 @@ impl std::fmt::Debug for GpuiRuntime {
 }
 impl Runtime for GpuiRuntime {
     fn spawn(&self, task: Pin<Box<dyn Future<Output = ()> + Send>>) {
-        self.0.spawn(task).detach();
+        let stop = self.1.clone();
+        self.0
+            .spawn(async move {
+                futures_lite::future::race(task, async move {
+                    let _ = stop.recv().await;
+                })
+                .await;
+            })
+            .detach();
     }
 
     fn new_timer(&self, t: Instant) -> Pin<Box<dyn AsyncTimer>> {
@@ -31,11 +39,18 @@ impl Runtime for GpuiRuntime {
     }
 }
 
+/// Dropping the last sender stops the listener, relay and dialers together.
+pub struct Connection {
+    pub changes: Changes,
+    _lifetime: async_channel::Sender<()>,
+}
+
 pub fn start(
     dir: &Path,
+    primary: bool,
     executor: BackgroundExecutor,
     notify: async_channel::Sender<duplex_sync::Update>,
-) -> Result<Changes> {
+) -> Result<Connection> {
     let identity = Identity::load(&dir.join("identity.pk8"))?;
     fs::write(
         dir.join("fingerprint.txt"),
@@ -48,7 +63,7 @@ pub fn start(
     };
     let mut trusted = std::collections::HashSet::new();
     let mut targets = Vec::new();
-    let mut bind: SocketAddr = "0.0.0.0:47838".parse()?;
+    let mut bind = SocketAddr::from(([0, 0, 0, 0], if primary { 47838 } else { 0 }));
     let mut explicit_bind = false;
     let mut relay: Option<String> = None;
     for line in config.lines() {
@@ -74,7 +89,8 @@ pub fn start(
         ensure!(fields.next().is_none(), "Unexpected field in peers.txt");
     }
     let trusted_vec: Vec<_> = trusted.into_iter().collect();
-    let runtime = Arc::new(GpuiRuntime(executor.clone()));
+    let (lifetime, stop) = async_channel::bounded(1);
+    let runtime = Arc::new(GpuiRuntime(executor.clone(), stop));
     let db_path = dir.join(super::DATABASE);
     let node = match Node::bind_with_options(
         bind,
@@ -93,7 +109,9 @@ pub fn start(
     ) {
         Ok(node) => node,
         Err(e) if !explicit_bind => {
-            eprintln!("Default UDP port {bind} unavailable ({e:#}); falling back to ephemeral port");
+            eprintln!(
+                "Default UDP port {bind} unavailable ({e:#}); falling back to ephemeral port"
+            );
             Node::bind_with_options(
                 "0.0.0.0:0".parse()?,
                 identity,
@@ -101,7 +119,7 @@ pub fn start(
                 relay,
                 None,
                 db_path,
-                runtime,
+                runtime.clone(),
                 move |update| {
                     let _ = notify.try_send(update);
                 },
@@ -109,22 +127,23 @@ pub fn start(
         }
         Err(e) => return Err(e),
     };
-    executor.spawn(node.clone().listen()).detach();
+    runtime.spawn(Box::pin(node.clone().listen()));
     for (addr, pin) in targets {
         let node = node.clone();
         let clock = executor.clone();
-        executor
-            .spawn(async move {
-                loop {
-                    if let Err(e) = node.connect(addr, pin).await {
-                        eprintln!("Peer {addr}: {e:#}");
-                    }
-                    clock.timer(Duration::from_secs(3)).await;
+        runtime.spawn(Box::pin(async move {
+            loop {
+                if let Err(e) = node.connect(addr, pin).await {
+                    eprintln!("Peer {addr}: {e:#}");
                 }
-            })
-            .detach();
+                clock.timer(Duration::from_secs(3)).await;
+            }
+        }));
     }
-    Ok(node.changes())
+    Ok(Connection {
+        changes: node.changes(),
+        _lifetime: lifetime,
+    })
 }
 
 #[cfg(test)]

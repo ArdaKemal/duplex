@@ -65,6 +65,15 @@ impl Chat {
         Ok(())
     }
 
+    /// Read an existing membership without bootstrapping ownership during discovery.
+    pub fn stored_governance(&self) -> Result<Option<Ledger>> {
+        let events = self.load_governance_events()?;
+        if events.is_empty() {
+            return Ok(None);
+        }
+        Ledger::from_events(events).map(Some).map_err(|_| Error::Invalid)
+    }
+
     /// Loads the workspace governance ledger, or bootstraps Genesis with `signer` as Owner.
     pub fn ensure_governance(
         &mut self,
@@ -72,8 +81,9 @@ impl Chat {
         default_owner_name: &str,
         default_device_name: &str,
     ) -> Result<Ledger> {
-        let events = self.load_governance_events()?;
-        if events.is_empty() {
+        if let Some(ledger) = self.stored_governance()? {
+            Ok(ledger)
+        } else {
             let ws_name = self.workspace_name().unwrap_or_else(|_| "Duplex".into());
             let owner_name = if default_owner_name.trim().is_empty() {
                 "Owner"
@@ -95,8 +105,6 @@ impl Chat {
             .map_err(|_| Error::Invalid)?;
             self.save_governance_events(ledger.events())?;
             Ok(ledger)
-        } else {
-            Ledger::from_events(events).map_err(|_| Error::Invalid)
         }
     }
 

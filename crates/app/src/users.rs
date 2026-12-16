@@ -4,8 +4,7 @@
 use super::*;
 use crate::design::*;
 use duplex_sync::{
-    DeviceInfo, InviteCode, JoinStatus, LinkCode, MemberInfo, PendingLinkRequest, Permissions,
-    PublicKey, Role, UserId,
+    DeviceInfo, MemberInfo, PendingLinkRequest, Permissions, PublicKey, Role, UserId,
 };
 use gpui_component::{Sizable, WindowExt};
 use std::collections::HashSet;
@@ -14,7 +13,6 @@ use std::collections::HashSet;
 pub struct UsersUi {
     pub editing_name: Option<(Entity<InputState>, Subscription)>,
     pub code_modal: Option<CodeModal>,
-    pub join: Option<JoinModal>,
 }
 
 pub struct CodeModal {
@@ -24,13 +22,6 @@ pub struct CodeModal {
     pub qr_width: usize,
     pub qr_modules: Vec<bool>,
     pub copied: Option<&'static str>,
-}
-
-pub struct JoinModal {
-    pub name: Entity<InputState>,
-    pub code: Entity<InputState>,
-    pub error: Option<String>,
-    _subs: Vec<Subscription>,
 }
 
 impl View {
@@ -56,15 +47,14 @@ impl View {
         let online_set: HashSet<PeerId> = self.changes.online_peers().into_iter().collect();
         let pending = self.changes.pending_requests();
         let pending_links = self.changes.pending_link_requests();
-        let join_status = self.changes.join_status();
 
         let (members, own_devices, can_accept, is_owner, invites) = match (&state, local_pk) {
             (Some(ws), Some(me)) => {
                 let is_member_online = |m: &MemberInfo| {
                     local_uid == Some(m.user_id)
-                        || m.active_devices()
-                            .iter()
-                            .any(|d| online_set.contains(&d.public_key.peer_id()))
+                        || m.devices
+                            .values()
+                            .any(|d| d.active && online_set.contains(&d.public_key.peer_id()))
                 };
                 let mut list: Vec<MemberInfo> = ws.active_members().into_iter().cloned().collect();
                 list.sort_by(|a, b| {
@@ -89,8 +79,7 @@ impl View {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_secs() as i64)
                     .unwrap_or(0);
-                let active_invites: Vec<_> =
-                    ws.active_invites(now).into_iter().cloned().collect();
+                let active_invites: Vec<_> = ws.active_invites(now).into_iter().cloned().collect();
                 (
                     list,
                     own_devices,
@@ -107,9 +96,9 @@ impl View {
             .iter()
             .filter(|m| {
                 local_uid == Some(m.user_id)
-                    || m.active_devices()
-                        .iter()
-                        .any(|d| online_set.contains(&d.public_key.peer_id()))
+                    || m.devices
+                        .values()
+                        .any(|d| d.active && online_set.contains(&d.public_key.peer_id()))
             })
             .count();
         let summary = match total_count {
@@ -127,7 +116,6 @@ impl View {
             .bg(surface::WORKSPACE)
             .child(self.users_toolbar(summary, can_accept, window, cx))
             .children(self.error_bar(cx))
-            .children(self.join_status_strip(&join_status, cx))
             .child(
                 div()
                     .id("users-scroll")
@@ -135,35 +123,44 @@ impl View {
                     .min_h_0()
                     .overflow_y_scroll()
                     .px_6()
-                    .py_5()
+                    .py_6()
                     .flex()
                     .flex_col()
-                    .gap_5()
-                    .when(!pending_links.is_empty(), |col| {
-                        col.child(self.pending_links_section(&pending_links, cx))
-                    })
-                    .when(can_accept && !pending.is_empty(), |col| {
-                        col.child(self.pending_section(&pending, cx))
-                    })
-                    .child(self.members_section(
-                        &members,
-                        local_uid,
-                        &online_set,
-                        is_owner,
-                        cx,
-                    ))
-                    .when(!own_devices.is_empty(), |col| {
-                        col.child(self.devices_section(
-                            &own_devices,
-                            local_uid,
-                            local_pk,
-                            &online_set,
-                            cx,
-                        ))
-                    })
-                    .when(can_accept && !invites.is_empty(), |col| {
-                        col.child(self.invites_section(&invites, cx))
-                    }),
+                    .items_center()
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(800.))
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .gap_6()
+                            .when(!pending_links.is_empty(), |col| {
+                                col.child(self.pending_links_section(&pending_links, cx))
+                            })
+                            .when(can_accept && !pending.is_empty(), |col| {
+                                col.child(self.pending_section(&pending, cx))
+                            })
+                            .child(self.members_section(
+                                &members,
+                                local_uid,
+                                &online_set,
+                                is_owner,
+                                cx,
+                            ))
+                            .when(!own_devices.is_empty(), |col| {
+                                col.child(self.devices_section(
+                                    &own_devices,
+                                    local_uid,
+                                    local_pk,
+                                    &online_set,
+                                    cx,
+                                ))
+                            })
+                            .when(can_accept && !invites.is_empty(), |col| {
+                                col.child(self.invites_section(&invites, cx))
+                            }),
+                    ),
             )
     }
 
@@ -195,7 +192,7 @@ impl View {
             .child(
                 button("join-workspace", Paint::SECONDARY)
                     .tip("Join a workspace or link this device to an existing account")
-                    .on_click(cx.listener(|v, _, w, cx| v.open_join_dialog(w, cx)))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(workspaces::Request::OpenJoin)))
                     .child(icon(ICON_LINK).small())
                     .child("Join"),
             )
@@ -209,78 +206,7 @@ impl View {
             })
     }
 
-    fn join_status_strip(&self, status: &JoinStatus, cx: &Context<Self>) -> Option<Div> {
-        let (glyph, color, text, action_label) = match status {
-            JoinStatus::Idle => return None,
-            JoinStatus::Requesting { relay, .. } => (
-                STATUS_TRANSFER,
-                semantic::INFO,
-                format!("Sending request via {relay}…"),
-                "Cancel",
-            ),
-            JoinStatus::PendingApproval { .. } => (
-                STATUS_PENDING,
-                semantic::WARNING,
-                "Request sent — waiting for approval…".to_owned(),
-                "Cancel",
-            ),
-            JoinStatus::Accepted { workspace_name } => (
-                STATUS_SYNCED,
-                semantic::SUCCESS,
-                format!("Connected to {workspace_name}"),
-                "Dismiss",
-            ),
-            JoinStatus::Declined => (
-                STATUS_CONFLICT,
-                semantic::ERROR,
-                "Request was declined".to_owned(),
-                "Dismiss",
-            ),
-            JoinStatus::Failed(reason) => (
-                STATUS_CONFLICT,
-                semantic::ERROR,
-                reason.clone(),
-                "Dismiss",
-            ),
-        };
-
-        Some(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap_2()
-                .px_5()
-                .py_2()
-                .bg(surface::ELEVATED)
-                .border_b_1()
-                .border_color(border::SUBTLE)
-                .child(icon(glyph).small().color(color))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .type_style(Type::Body)
-                        .text_color(text::PRIMARY)
-                        .truncate()
-                        .child(text),
-                )
-                .child(
-                    small_button("dismiss-join-status", Paint::GHOST)
-                        .on_click(cx.listener(|v, _, _, cx| {
-                            v.changes.cancel_join();
-                            cx.notify();
-                        }))
-                        .child(action_label),
-                ),
-        )
-    }
-
-    fn pending_links_section(
-        &self,
-        pending: &[PendingLinkRequest],
-        cx: &Context<Self>,
-    ) -> Div {
+    fn pending_links_section(&self, pending: &[PendingLinkRequest], cx: &Context<Self>) -> Div {
         div()
             .flex()
             .flex_col()
@@ -300,9 +226,9 @@ impl View {
                     .flex()
                     .flex_col()
                     .rounded(radius::NODE)
-                    .bg(shade(surface::ELEVATED, surface::PANE_L2_ACTIVE))
+                    .bg(surface::PANE_L2_ACTIVE)
                     .border_1()
-                    .border_color(border::DEFAULT)
+                    .border_color(border::SUBTLE)
                     .children(pending.iter().enumerate().map(|(i, req)| {
                         let dev = req.device;
                         let key = dev.peer_id().0.as_u128() as u64;
@@ -385,16 +311,12 @@ impl View {
                     .flex()
                     .flex_col()
                     .rounded(radius::NODE)
-                    .bg(shade(surface::ELEVATED, surface::PANE_L2_ACTIVE))
+                    .bg(surface::PANE_L2_ACTIVE)
                     .border_1()
-                    .border_color(border::DEFAULT)
+                    .border_color(border::SUBTLE)
                     .children(pending.iter().enumerate().map(|(i, req)| {
                         let pk = req.pubkey;
                         let key = pk.peer_id().0.as_u128() as u64;
-                        let m = Member {
-                            peer: pk.peer_id(),
-                            active: true,
-                        };
                         div()
                             .flex()
                             .items_center()
@@ -402,7 +324,12 @@ impl View {
                             .px_3()
                             .h(px(44.))
                             .when(i > 0, |row| row.border_t_1().border_color(border::SUBTLE))
-                            .child(avatar(m, self.peer, metric::AVATAR))
+                            .child(profile_avatar(
+                                &req.display_name,
+                                pk.peer_id(),
+                                true,
+                                metric::AVATAR,
+                            ))
                             .child(
                                 div()
                                     .flex_1()
@@ -458,31 +385,12 @@ impl View {
         is_owner: bool,
         cx: &Context<Self>,
     ) -> Div {
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h(px(24.))
-                    .type_style(Type::Section)
-                    .text_color(text::PRIMARY)
-                    .child("Members"),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .rounded(radius::NODE)
-                    .bg(shade(surface::ELEVATED, surface::PANE_L2_ACTIVE))
-                    .border_1()
-                    .border_color(border::DEFAULT)
-                    .children(members.iter().enumerate().map(|(i, member)| {
-                        self.member_row(i, member, local_uid, online_set, is_owner, cx)
-                    })),
-            )
+        directory_section("Members", div()).children(
+            members
+                .iter()
+                .enumerate()
+                .map(|(i, member)| self.member_row(i, member, local_uid, online_set, is_owner, cx)),
+        )
     }
 
     fn member_row(
@@ -496,18 +404,13 @@ impl View {
     ) -> Div {
         let uid = member.user_id;
         let is_self = local_uid == Some(uid);
-        let devices = member.active_devices();
+        let devices = member.devices.values().filter(|d| d.active);
         let online = is_self
             || devices
-                .iter()
+                .clone()
                 .any(|d| online_set.contains(&d.public_key.peer_id()));
         let key = uid.peer_id().0.as_u128() as u64;
         let group = SharedString::from(format!("member-row-{key}"));
-        let av = Member {
-            peer: if is_self { self.peer } else { uid.peer_id() },
-            active: online,
-        };
-
         let name_cell = if is_self && self.users_ui.editing_name.is_some() {
             let (input, _) = self.users_ui.editing_name.as_ref().unwrap();
             line()
@@ -532,84 +435,44 @@ impl View {
                 )
                 .into_any_element()
         } else {
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .type_style(Type::Project)
-                        .text_color(if online {
-                            text::PRIMARY
-                        } else {
-                            text::SECONDARY
-                        })
-                        .truncate()
-                        .child(member.display_name.clone()),
-                )
-                .when(is_self, |d| {
-                    d.child(
-                        div()
-                            .type_style(Type::Meta)
-                            .text_color(text::MUTED)
-                            .child("You"),
-                    )
-                    .child(
-                        icon_button_small("edit-own-name", ICON_EDIT, "Rename", Paint::QUIET)
-                            .revealed_by(group.clone())
-                            .on_click(cx.listener(|v, _, w, cx| v.begin_edit_display_name(w, cx))),
-                    )
-                })
-                .when(devices.len() > 1, |d| {
-                    d.child(
-                        div()
-                            .type_style(Type::Meta)
-                            .text_color(text::MUTED)
-                            .child(format!("{} devices", devices.len())),
-                    )
-                })
-                .child(
-                    div()
-                        .type_style(Type::Meta)
-                        .text_color(text::MUTED)
-                        .child(uid.short_id()),
-                )
-                .into_any_element()
-        };
-
-        let status_cell = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(6.))
-            .w(px(76.))
-            .type_style(Type::Status)
-            .text_color(if online {
-                semantic::SUCCESS
-            } else {
-                text::MUTED
-            })
-            .child(
-                div()
-                    .size(px(6.))
-                    .rounded_full()
-                    .bg(if online {
-                        semantic::SUCCESS
-                    } else {
-                        text::DISABLED
+            let device_count = match devices.count() {
+                1 => "1 device".to_owned(),
+                n => format!("{n} devices"),
+            };
+            directory_identity(
+                line()
+                    .min_w_0()
+                    .gap(px(6.))
+                    .child(directory_name(member.display_name.clone()))
+                    .when(is_self, |row| {
+                        row.child(
+                            div()
+                                .flex_none()
+                                .type_style(Type::Meta)
+                                .text_color(text::MUTED)
+                                .child("You"),
+                        )
+                        .child(
+                            icon_button_small("edit-own-name", ICON_EDIT, "Rename", Paint::QUIET)
+                                .debug_selector(|| "edit-own-name".into())
+                                .revealed_by(group.clone())
+                                .on_click(
+                                    cx.listener(|v, _, w, cx| v.begin_edit_display_name(w, cx)),
+                                ),
+                        )
                     }),
+                online,
+                device_count,
             )
-            .child(if online { "Online" } else { "Offline" });
+            .into_any_element()
+        };
 
         let role_cell = if member.role == Role::Owner {
             div()
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(px(5.))
-                .w(px(148.))
+                .gap(px(6.))
                 .justify_end()
                 .type_style(Type::Label)
                 .text_color(accent::BASE)
@@ -620,7 +483,6 @@ impl View {
             let can_accept = member.permissions.accept_users;
             line()
                 .flex_none()
-                .w(px(148.))
                 .justify_end()
                 .child(
                     small_button(("perm-accept", key), Paint::GHOST)
@@ -635,11 +497,11 @@ impl View {
                             }
                             cx.notify();
                         }))
-                        .child(
-                            icon(ICON_SHIELD)
-                                .small()
-                                .color(if can_accept { accent::BASE } else { text::MUTED }),
-                        )
+                        .child(icon(ICON_SHIELD).small().color(if can_accept {
+                            accent::BASE
+                        } else {
+                            text::MUTED
+                        }))
                         .child("Accept users"),
                 )
                 .child(
@@ -664,8 +526,7 @@ impl View {
                 .flex_none()
                 .items_center()
                 .justify_end()
-                .gap(px(5.))
-                .w(px(148.))
+                .gap(px(6.))
                 .type_style(Type::Label)
                 .text_color(if member.permissions.accept_users {
                     text::SECONDARY
@@ -683,17 +544,16 @@ impl View {
                 .into_any_element()
         };
 
-        div()
+        let name = member.display_name.clone();
+        directory_row(index)
             .group(group)
-            .flex()
-            .items_center()
-            .gap_3()
-            .px_3()
-            .h(px(44.))
-            .when(index > 0, |row| row.border_t_1().border_color(border::SUBTLE))
-            .child(avatar(av, self.peer, metric::AVATAR))
+            .debug_selector(|| format!("member-row-{index}"))
+            .child(
+                profile_avatar(&member.display_name, uid.peer_id(), online, 36.)
+                    .id(("member-avatar", key))
+                    .tip_with(move || format!("{name} · Member ID {}", uid.short_id()).into()),
+            )
             .child(name_cell)
-            .child(status_cell)
             .child(role_cell)
     }
 
@@ -706,117 +566,70 @@ impl View {
         cx: &Context<Self>,
     ) -> Div {
         let can_revoke = devices.len() > 1;
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h(px(28.))
+        let link = small_button("link-new-device", Paint::SECONDARY)
+            .debug_selector(|| "link-new-device".into())
+            .on_click(cx.listener(|v, _, w, cx| v.create_and_open_device_link(w, cx)))
+            .child(icon(ICON_QR).small())
+            .child("Link device");
+
+        directory_section("Your devices", link).children(devices.iter().enumerate().map(
+            |(i, dev)| {
+                let pk = dev.public_key;
+                let is_this = local_pk == Some(pk);
+                let online = is_this || online_set.contains(&pk.peer_id());
+                let key = pk.peer_id().0.as_u128() as u64;
+                let group = SharedString::from(format!("device-row-{key}"));
+                let name = dev.name.clone();
+                let linked = chrono::DateTime::from_timestamp(dev.linked_at, 0)
+                    .map(|date| {
+                        date.with_timezone(&chrono::Local)
+                            .format("Linked %b %-d, %Y")
+                            .to_string()
+                    })
+                    .unwrap_or_else(|| pk.short_id());
+                directory_row(i)
+                    .debug_selector(|| format!("device-row-{i}"))
+                    .group(group.clone())
                     .child(
-                        div()
-                            .flex_1()
-                            .type_style(Type::Section)
-                            .text_color(text::PRIMARY)
-                            .child("Your devices"),
+                        symbol_tile(ICON_MONITOR, text::SECONDARY, 36.)
+                            .id(("device-icon", key))
+                            .tip_with(move || {
+                                format!("{name} · Device ID {}", pk.short_id()).into()
+                            }),
                     )
-                    .child(
-                        small_button("link-new-device", Paint::TONAL)
-                            .on_click(cx.listener(|v, _, w, cx| v.create_and_open_device_link(w, cx)))
-                            .child(icon(ICON_QR).small())
-                            .child("Link device"),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .rounded(radius::NODE)
-                    .bg(shade(surface::ELEVATED, surface::PANE_L2_ACTIVE))
-                    .border_1()
-                    .border_color(border::DEFAULT)
-                    .children(devices.iter().enumerate().map(|(i, dev)| {
-                        let pk = dev.public_key;
-                        let is_this = local_pk == Some(pk);
-                        let online = is_this || online_set.contains(&pk.peer_id());
-                        let key = pk.peer_id().0.as_u128() as u64;
-                        let group = SharedString::from(format!("device-row-{key}"));
-                        div()
-                            .group(group.clone())
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .px_3()
-                            .h(px(40.))
-                            .when(i > 0, |row| row.border_t_1().border_color(border::SUBTLE))
-                            .child(
-                                div()
-                                    .size(px(6.))
-                                    .rounded_full()
-                                    .bg(if online {
-                                        semantic::SUCCESS
-                                    } else {
-                                        text::DISABLED
-                                    }),
+                    .child(directory_identity(
+                        line().min_w_0().child(directory_name(dev.name.clone())),
+                        online,
+                        linked,
+                    ))
+                    .when(is_this, |row| {
+                        row.child(
+                            line()
+                                .flex_none()
+                                .gap(px(6.))
+                                .type_style(Type::Label)
+                                .text_color(text::SECONDARY)
+                                .child(icon(ICON_CHECK).small())
+                                .child("This device"),
+                        )
+                    })
+                    .when(can_revoke && !is_this, |row| {
+                        row.when_some(local_uid, |row, uid| {
+                            row.child(
+                                small_button(("revoke-dev", key), Paint::DANGER)
+                                    .revealed_by(group)
+                                    .on_click(cx.listener(move |v, _, _, cx| {
+                                        if let Err(e) = v.changes.revoke_device(uid, pk) {
+                                            v.error = Some(e.to_string());
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child("Revoke"),
                             )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .type_style(Type::Body)
-                                            .text_color(text::PRIMARY)
-                                            .truncate()
-                                            .child(dev.name.clone()),
-                                    )
-                                    .when(is_this, |d| {
-                                        d.child(
-                                            div()
-                                                .type_style(Type::Meta)
-                                                .text_color(accent::BASE)
-                                                .child("This device"),
-                                        )
-                                    })
-                                    .child(
-                                        div()
-                                            .type_style(Type::Meta)
-                                            .text_color(text::MUTED)
-                                            .child(pk.short_id()),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .type_style(Type::Status)
-                                    .text_color(if online {
-                                        semantic::SUCCESS
-                                    } else {
-                                        text::MUTED
-                                    })
-                                    .child(if online { "Online" } else { "Offline" }),
-                            )
-                            .when(can_revoke && !is_this, |row| {
-                                row.when_some(local_uid, |row, uid| {
-                                    row.child(
-                                        small_button(("revoke-dev", key), Paint::DANGER)
-                                            .revealed_by(group)
-                                            .on_click(cx.listener(move |v, _, _, cx| {
-                                                if let Err(e) = v.changes.revoke_device(uid, pk) {
-                                                    v.error = Some(e.to_string());
-                                                }
-                                                cx.notify();
-                                            }))
-                                            .child("Revoke"),
-                                    )
-                                })
-                            })
-                    })),
-            )
+                        })
+                    })
+            },
+        ))
     }
 
     fn invites_section(&self, invites: &[duplex_sync::InviteRecord], cx: &Context<Self>) -> Div {
@@ -838,16 +651,15 @@ impl View {
                     .flex()
                     .flex_col()
                     .rounded(radius::NODE)
-                    .bg(shade(surface::ELEVATED, surface::PANE_L2_ACTIVE))
+                    .bg(surface::PANE_L2_ACTIVE)
                     .border_1()
-                    .border_color(border::DEFAULT)
+                    .border_color(border::SUBTLE)
                     .children(invites.iter().enumerate().map(|(i, inv)| {
                         let id = inv.invite_id;
                         let key = u64::from_be_bytes([
                             id[0], id[1], id[2], id[3], id[4], id[5], id[6], id[7],
                         ]);
-                        let short =
-                            format!("{:02x}{:02x}{:02x}{:02x}", id[0], id[1], id[2], id[3]);
+                        let short = format!("{:02x}{:02x}{:02x}{:02x}", id[0], id[1], id[2], id[3]);
                         let group = SharedString::from(format!("invite-row-{key}"));
                         let uses_label = match inv.max_uses {
                             Some(max) => format!("{}/{max} used", inv.uses),
@@ -929,11 +741,7 @@ impl View {
         cx.notify();
     }
 
-    pub(super) fn create_and_open_invite(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn create_and_open_invite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.changes.relay_url().is_empty() {
             self.error = Some("Set a relay address (host:port) first to create an invite".into());
             self.open_settings(true, window, cx);
@@ -1150,173 +958,67 @@ impl View {
                 )
         });
     }
+}
 
-    pub(super) fn open_join_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.users_ui.join.is_some() {
-            return;
-        }
-        let default_name = self
-            .changes
-            .local_public_key()
-            .and_then(|pk| {
-                self.changes
-                    .workspace_state()?
-                    .member_by_device(&pk)
-                    .map(|m| m.display_name.clone())
-            })
-            .unwrap_or_default();
-        let name = cx.new(|cx| {
-            let mut s = InputState::new(window, cx).placeholder("Name (or device name)");
-            s.set_value(default_name, window, cx);
-            s
-        });
-        let code = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Paste invite or device link code")
-        });
-        let s1 = cx.subscribe_in(&code, window, |this, _, event, w, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                this.submit_join_dialog(w, cx);
-            }
-        });
-        let owner = cx.weak_entity();
-        let name_field = name.clone();
-        let code_field = code.clone();
+fn directory_section(title: &'static str, action: impl IntoElement) -> Div {
+    div().flex().flex_col().flex_none().w_full().child(
+        line()
+            .justify_between()
+            .pb_2()
+            .border_b_1()
+            .border_color(border::DEFAULT)
+            .child(
+                div()
+                    .type_style(Type::Section)
+                    .text_color(text::PRIMARY)
+                    .child(title),
+            )
+            .child(action),
+    )
+}
 
-        window.open_dialog(cx, move |dialog, _, cx| {
-            let err = owner
-                .upgrade()
-                .and_then(|v| v.read(cx).users_ui.join.as_ref()?.error.clone());
-            let close_v = owner.clone();
-            let cancel_v = owner.clone();
-            let submit_v = owner.clone();
-            let ok_v = owner.clone();
-            dialog
-                .w(px(420.))
-                .title("Join or link device")
-                .close_button(false)
-                .on_ok(move |_, w, cx| {
-                    let _ = ok_v.update(cx, |v, cx| v.submit_join_dialog(w, cx));
-                    false
-                })
-                .on_close(move |_, _, cx| {
-                    let _ = close_v.update(cx, |v, _| v.users_ui.join = None);
-                })
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .pt_1()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .type_style(Type::Label)
-                                        .text_color(text::SECONDARY)
-                                        .child("Display / device name"),
-                                )
-                                .child(Input::new(&name_field).rounded(radius::BUTTON)),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .type_style(Type::Label)
-                                        .text_color(text::SECONDARY)
-                                        .child("Invite or device link"),
-                                )
-                                .child(Input::new(&code_field).rounded(radius::BUTTON)),
-                        )
-                        .when_some(err, |d, e| {
-                            d.child(
-                                div()
-                                    .type_style(Type::Meta)
-                                    .text_color(semantic::ERROR)
-                                    .child(e),
-                            )
-                        }),
-                )
-                .footer(
-                    line()
-                        .justify_end()
-                        .child(
-                            button("cancel-join", Paint::GHOST)
-                                .on_click(move |_, w, cx| {
-                                    let _ = cancel_v.update(cx, |v, _| v.users_ui.join = None);
-                                    w.close_dialog(cx);
-                                })
-                                .child("Cancel"),
-                        )
-                        .child(
-                            button("submit-join", Paint::PRIMARY)
-                                .on_click(move |_, w, cx| {
-                                    let _ =
-                                        submit_v.update(cx, |v, cx| v.submit_join_dialog(w, cx));
-                                })
-                                .child("Send request"),
-                        ),
-                )
-        });
-        window.focus(&code.focus_handle(cx), cx);
-        self.users_ui.join = Some(JoinModal {
-            name,
-            code,
-            error: None,
-            _subs: vec![s1],
-        });
-    }
+fn directory_row(index: usize) -> Div {
+    line()
+        .flex_none()
+        .h(px(64.))
+        .gap_3()
+        .when(index > 0, |row| {
+            row.border_t_1().border_color(border::SUBTLE)
+        })
+}
 
-    fn submit_join_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(modal) = &mut self.users_ui.join else {
-            return;
-        };
-        let label = modal.name.read(cx).value().trim().to_owned();
-        let raw_code = modal.code.read(cx).value().trim().to_owned();
-        if raw_code.is_empty() {
-            modal.error = Some("Paste an invite or device link code".into());
-            cx.notify();
-            return;
-        }
-        // Automatically detect device link vs workspace invite.
-        let result = if LinkCode::is_link_format(&raw_code) {
-            match LinkCode::parse(&raw_code) {
-                Ok(link) => self.changes.request_device_link(link, label),
-                Err(_) => {
-                    modal.error = Some("Invalid device link code".into());
-                    cx.notify();
-                    return;
-                }
-            }
-        } else if let Ok(invite) = InviteCode::parse(&raw_code) {
-            if label.is_empty() {
-                modal.error = Some("Enter your display name".into());
-                cx.notify();
-                return;
-            }
-            self.changes.request_join(invite, label)
-        } else if let Ok(link) = LinkCode::parse(&raw_code) {
-            self.changes.request_device_link(link, label)
-        } else {
-            modal.error = Some("Invalid invite or device link code".into());
-            cx.notify();
-            return;
-        };
+fn directory_name(name: String) -> Div {
+    div()
+        .min_w_0()
+        .truncate()
+        .type_style(Type::Project)
+        .text_color(text::PRIMARY)
+        .child(name)
+}
 
-        if let Err(e) = result {
-            modal.error = Some(e.to_string());
-            cx.notify();
-            return;
-        }
-        self.users_ui.join = None;
-        window.close_dialog(cx);
-        cx.notify();
-    }
+fn directory_identity(name: Div, online: bool, detail: String) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .child(name.h(px(24.)))
+        .child(
+            line()
+                .min_w_0()
+                .gap(px(6.))
+                .type_style(Type::Meta)
+                .text_color(text::MUTED)
+                .child(div().flex_none().size(px(6.)).rounded_full().bg(if online {
+                    semantic::SUCCESS
+                } else {
+                    text::DISABLED
+                }))
+                .child(if online { "Online" } else { "Offline" })
+                .child("·")
+                .child(div().min_w_0().truncate().child(detail)),
+        )
 }
 
 /// Crisp, device-pixel-snapped QR code rendered with high-contrast theme tokens.

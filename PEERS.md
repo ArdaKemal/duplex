@@ -1,5 +1,9 @@
 # Connecting Duplex peers
 
+Select your profile at the bottom of the sidebar to switch, create or join a workspace. The gallery lists memberships available on this device. Each workspace stays connected while you switch. Duplex reopens the last selection on startup.
+
+The original workspace stays in `%LOCALAPPDATA%\Duplex`. Additional workspaces keep their own database, device key, peer configuration and files under `%LOCALAPPDATA%\Duplex\workspaces\<workspace-id>`. For manual pairing, use the fingerprint and `peers.txt` in the corresponding directory. Additional workspaces use an automatically assigned UDP port unless you set a distinct `listen` address.
+
 Every authenticated connection starts two-way synchronization automatically. Pair only devices that belong to the same team workspace. A paired device receives existing and future local messages across all channels, including project channels. Equal project and channel names within the same scope merge.
 
 ## Pair two installations

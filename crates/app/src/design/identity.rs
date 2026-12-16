@@ -77,10 +77,7 @@ pub fn project_badge(identity: ProjectIdentity, size: f32) -> Div {
         .justify_center()
         .size(px(size))
         .rounded(px(size * 0.29))
-        .bg(shade(
-            fade(identity.color, 0.13),
-            fade(identity.color, 0.06),
-        ))
+        .bg(fade(identity.color, 0.09))
         .border_1()
         .border_color(fade(identity.color, 0.08))
         .child(icon(identity.icon).sized(size * 0.62).color(identity.color))

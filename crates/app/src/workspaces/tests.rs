@@ -1,0 +1,270 @@
+use super::*;
+use ::core::prelude::v1::test;
+use anyhow::Result;
+use duplex_sync::Identity;
+use std::fs;
+
+#[test]
+fn accepted_invitation_adds_a_workspace_without_adopting_the_original_database() -> Result<()> {
+    use duplex_relay::RelayServer;
+    use std::time::Duration;
+
+    let app = gpui_platform::application();
+    let executor = app.background_executor().clone();
+    let foreground = app.foreground_executor();
+    let relay = foreground.block_on(RelayServer::bind("127.0.0.1:0".parse()?))?;
+    let addr = relay.local_addr();
+    let runtime = executor.clone();
+    let _relay = executor.spawn(relay.serve(move |task| runtime.spawn(task).detach()));
+    let owner = tempfile::tempdir()?;
+    let (owner_dir, id) = storage::create(owner.path(), "Design", "Ari")?;
+    let (tx, events) = async_channel::unbounded();
+    let owner_connection = network::start(&owner_dir, false, executor.clone(), tx)?;
+    let changes = &owner_connection.changes;
+    changes.set_relay_url(addr.to_string())?;
+    let root = tempfile::tempdir()?;
+    let mut original = Chat::open(root.path().join(DATABASE))?;
+    let original_id = original.workspace();
+    original.create_project("Private")?;
+    let timeout = Duration::from_secs(12);
+    let joined = foreground
+        .block_with_timeout(timeout, async {
+            while !changes.relay_connected() {
+                events.recv().await?;
+            }
+            let invite = changes.create_invite(Some(3600), Some(1))?;
+            let (tx, _progress) = async_channel::unbounded();
+            let joining = executor.spawn(join::Invitation::Join(invite, "Mira".into()).accept(
+                root.path().to_owned(),
+                executor.clone(),
+                tx,
+            ));
+            while changes.pending_requests().is_empty() {
+                events.recv().await?;
+            }
+            changes.accept_join_request(changes.pending_requests()[0].pubkey)?;
+            joining.await
+        })
+        .unwrap_or_else(|_| panic!("Timed out joining the local relay"))?;
+    assert_eq!(joined.db.workspace().0, id);
+    assert_eq!(joined.snapshot.0, "Design");
+    assert!(joined.snapshot.1.is_empty());
+    assert!(
+        joined
+            .connection
+            .as_ref()
+            .unwrap()
+            .changes
+            .local_user_id()
+            .is_some()
+    );
+    let reopened = Chat::open(root.path().join(DATABASE))?;
+    assert_eq!(reopened.workspace(), original_id);
+    assert_eq!(reopened.projects()?[0].name, "Private");
+    assert!(reopened.stored_governance()?.is_none());
+    assert_eq!(storage::discover(root.path())?.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn workspaces_keep_separate_membership_projects_and_history() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut original = Chat::open(root.path().join(DATABASE))?;
+    let channel = original.channels()?[0].id;
+    original.send(channel, "private draft", None, &[])?;
+    original.create_project("Engine")?;
+    let (dir, id) = storage::create(root.path(), " Studio ", "Mira")?;
+    let mut other = Chat::open(dir.join(DATABASE))?;
+    assert_ne!(original.workspace(), other.workspace());
+    assert_eq!(id, other.workspace().0);
+    assert_eq!(other.workspace_name()?, "Studio");
+    assert!(other.history(other.channels()?[0].id, None, 50)?.is_empty());
+    assert!(other.projects()?.is_empty());
+    other.create_project("Engine")?;
+    assert_ne!(
+        original.projects()?[0].root_dir,
+        other.projects()?[0].root_dir
+    );
+    assert_eq!(original.history(channel, None, 50)?.len(), 1);
+    assert_eq!(storage::discover(root.path())?.len(), 2);
+    fs::write(root.path().join(storage::LAST), id.to_string())?;
+    assert_eq!(storage::discover(root.path())?[0].1, Some(id));
+    fs::write(root.path().join(storage::LAST), Uuid::new_v4().to_string())?;
+    assert_eq!(storage::discover(root.path())?[0].1, None);
+    assert!(storage::create(root.path(), "  ", "Mira").is_err());
+    assert!(storage::prepare_join(root.path(), id).is_err());
+    Ok(())
+}
+
+#[test]
+fn pending_and_unrecognized_devices_are_excluded() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = TestApp::new();
+    let executor = app.background_executor().clone();
+    let target = Uuid::new_v4();
+    let pending = storage::prepare_join(root.path(), target)?;
+    assert_eq!(storage::prepare_join(root.path(), target)?, pending);
+    assert!(storage::load(&pending, Some(target), executor.clone())?.is_none());
+    let (dir, id) = storage::create(root.path(), "Lab", "Uma")?;
+    fs::rename(dir.join("identity.pk8"), dir.join("original.key"))?;
+    Identity::load(&dir.join("identity.pk8"))?;
+    assert!(storage::load(&dir, Some(id), executor)?.is_none());
+    Ok(())
+}
+
+fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    let bounds = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("Missing {selector}"));
+    assert!(bounds.size.width > px(0.) && bounds.size.height > px(0.));
+    let position = bounds.center();
+    cx.simulate_mouse_move(position, None, Modifiers::default());
+    cx.simulate_click(position, Modifiers::default());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn directory_and_sidebar_share_the_profile_without_overlapping_actions(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    app.update(|cx| {
+        gpui_component::init(cx);
+        design::apply_theme(None, None, cx);
+    });
+    let (folder, id) = storage::create(dir.path(), "Atria Sense", "Kemal").unwrap();
+    let data = storage::load(&folder, Some(id), app.background_executor.clone())
+        .unwrap()
+        .unwrap();
+    let mut view = None;
+    let (_, window) = app.add_window_view(|window, cx| {
+        let host = cx.new(|cx| {
+            let mut host = Workspaces::new(dir.path().to_owned(), Default::default(), cx);
+            let index = host.attach(data, window, cx);
+            host.active = Some(index);
+            view = Some(host.sessions[index].view.clone());
+            host
+        });
+        Root::new(host, window, cx)
+    });
+    let view = view.unwrap();
+    window.run_until_parked();
+    click(window, "nav-users");
+    for width in [860., 1440.] {
+        window.simulate_resize(size(px(width), px(640.)));
+        window.run_until_parked();
+        let profile = window.debug_bounds("switch-workspace").unwrap();
+        let settings = window.debug_bounds("open-settings").unwrap();
+        assert!(profile.right() < settings.left());
+        assert_eq!(profile.center().y, settings.center().y);
+        let member = window.debug_bounds("member-row-0").unwrap();
+        let device = window.debug_bounds("device-row-0").unwrap();
+        let link = window.debug_bounds("link-new-device").unwrap();
+        assert_eq!(member.size, device.size);
+        assert_eq!(member.left(), device.left());
+        assert!(member.size.width <= px(800.) && member.size.width > px(500.));
+        assert!(member.bottom() < link.top() && link.bottom() < device.top());
+        assert_eq!(link.right(), device.right());
+        assert!(device.right() < px(width));
+    }
+    click(window, "edit-own-name");
+    assert!(window.read(|cx| view.read(cx).users_ui.editing_name.is_some()));
+    window.simulate_keystrokes("escape");
+    assert!(window.read(|cx| view.read(cx).users_ui.editing_name.is_none()));
+    click(window, "open-settings");
+    assert!(window.read(|cx| view.read(cx).screen == Screen::Settings));
+    click(window, "switch-workspace");
+    assert!(window.debug_bounds("workspace-card-0").is_some());
+}
+
+#[gpui::test]
+fn profile_opens_gallery_and_cards_restore_their_own_draft(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+
+    app.update(|cx| {
+        gpui_component::init(cx);
+        design::apply_theme(None, None, cx);
+    });
+    let mut loaded = Vec::new();
+    for name in ["Workshop", "Studio"] {
+        let (folder, _) = storage::create(dir.path(), name, "Dana").unwrap();
+        let db = Chat::open(folder.join(DATABASE)).unwrap();
+        loaded.push(Loaded::read(db, None, async_channel::bounded(1).1).unwrap());
+    }
+    let mut host = None;
+    let (_, window) = app.add_window_view(|window, cx| {
+        let entity = cx.new(|cx| {
+            let mut host = Workspaces::new(dir.path().to_owned(), Default::default(), cx);
+            for data in loaded {
+                host.attach(data, window, cx);
+            }
+            host.active = Some(0);
+            let first = host.sessions[0].view.read(cx).input.clone();
+            first.update(cx, |input, cx| input.set_value("unsent", window, cx));
+            host
+        });
+        host = Some(entity.clone());
+        Root::new(entity, window, cx)
+    });
+    let host = host.unwrap();
+    window.simulate_resize(size(px(860.), px(560.)));
+    window.run_until_parked();
+    let profile = window.debug_bounds("switch-workspace").unwrap();
+    let avatar = point(profile.left() + px(20.), profile.center().y);
+    window.simulate_mouse_move(avatar, None, Modifiers::default());
+    window.simulate_click(avatar, Modifiers::default());
+    window.run_until_parked();
+    assert!(window.read(|cx| host.read(cx).gallery));
+    let first = window.debug_bounds("workspace-card-0").unwrap();
+    let second = window.debug_bounds("workspace-card-1").unwrap();
+    assert_eq!(first.top(), second.top());
+    assert!(first.right() < second.left() && second.right() < px(860.));
+    window.simulate_keystrokes("escape");
+    window.run_until_parked();
+    assert!(!window.read(|cx| host.read(cx).gallery));
+    click(window, "switch-workspace");
+    click(window, "workspace-card-1");
+    window.read(|cx| {
+        let host = host.read(cx);
+        assert_eq!(host.active, Some(1));
+        let view = host.current().unwrap().view.read(cx);
+        assert_eq!(view.sync.workspace_name, "Studio");
+        assert!(view.input.read(cx).value().is_empty());
+    });
+    window.run_until_parked();
+    assert_eq!(
+        fs::read_to_string(dir.path().join(storage::LAST)).unwrap(),
+        window.read(|cx| host.read(cx).sessions[1].id.to_string())
+    );
+    click(window, "switch-workspace");
+    click(window, "workspace-card-0");
+    window.read(|cx| {
+        let host = host.read(cx);
+        assert_eq!(host.active, Some(0));
+        let view = host.current().unwrap().view.read(cx);
+        assert_eq!(view.input.read(cx).value().as_ref(), "unsent");
+    });
+    click(window, "switch-workspace");
+    click(window, "gallery-join");
+    assert!(window.read(|cx| host.read(cx).join.is_some()));
+    window.simulate_keystrokes("escape");
+    window.run_until_parked();
+    assert!(window.read(|cx| host.read(cx).join.is_none()));
+    click(window, "gallery-create");
+    window.simulate_input("Archive");
+    window.simulate_keystrokes("enter");
+    window.run_until_parked();
+    window.read(|cx| {
+        let host = host.read(cx);
+        assert_eq!(host.active, Some(2), "{:?}", host.error);
+        assert_eq!(
+            host.current().unwrap().view.read(cx).sync.workspace_name,
+            "Archive"
+        );
+    });
+    window.simulate_resize(size(px(1200.), px(700.)));
+    window.run_until_parked();
+    click(window, "switch-workspace");
+    let first = window.debug_bounds("workspace-card-0").unwrap();
+    let third = window.debug_bounds("workspace-card-2").unwrap();
+    assert_eq!(first.top(), third.top());
+    assert!(first.right() < third.left() && third.right() < px(1200.));
+}
