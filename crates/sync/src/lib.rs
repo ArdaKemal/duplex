@@ -1,6 +1,7 @@
 mod document;
 mod governance;
 mod live;
+mod punch;
 mod relay_socket;
 mod socket;
 mod tls;
@@ -37,6 +38,12 @@ use std::{
 };
 
 const MAX_FRAME: usize = 4 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeerRoute {
+    Direct,
+    Relay,
+}
 
 #[derive(Clone, Default)]
 pub struct Changes(
@@ -130,8 +137,8 @@ impl Node {
 
         let socket = UdpSocket::bind(addr)?;
         let ipv6 = socket.local_addr()?.is_ipv6();
-        let router = RelayRouter::new(relay_url, Some(ws_id), can_accept, ipv6);
-        let mux = wrap_mux_socket(socket, router.clone())?;
+        let router = RelayRouter::new(relay_url, Some(ws_id), can_accept, ipv6, Arc::new(async_io::Async::new(socket)?));
+        let mux = wrap_mux_socket(router.clone())?;
         let server = identity.server_dynamic()?;
         let endpoint = Endpoint::new_with_abstract_socket(
             Default::default(),
@@ -270,7 +277,7 @@ impl Node {
         let _online = self.register(peer, &connection);
         self.send_initial_activity(&connection).await;
         self.send_governance_snapshot(&connection).await;
-        future::race(
+        let sync = future::race(
             future::race(
                 self.serve_files(&connection),
                 self.receive_uni(&connection, peer),
@@ -279,8 +286,11 @@ impl Node {
                 self.send_loop(&mut writer, send, after),
                 self.receive_loop(&mut reader, recv, peer),
             ),
-        )
-        .await
+        );
+        future::race(sync, async {
+            self.punch(&connection, pin, initiator).await;
+            std::future::pending().await
+        }).await
     }
 
     async fn send_loop(&self, db: &mut Chat, mut send: SendStream, mut after: i64) -> Result<()> {

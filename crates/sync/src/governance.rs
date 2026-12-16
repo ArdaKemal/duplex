@@ -1272,6 +1272,16 @@ async fn send_gov_events(conn: &Connection, events: &[Event]) -> Result<()> {
 
 // Convenience methods on `Changes` so the UI never needs to pass `Arc<Node>` around separately.
 impl Changes {
+    /// The currently selected transport for the most recent session with a device.
+    pub fn peer_route(&self, peer: PeerId) -> Option<PeerRoute> {
+        let addr = self.1.read().unwrap().get(&peer)?.last()?.remote_address();
+        let node = self.5.node()?;
+        Some(match node.router.pin_for(addr) {
+            Some(pin) if node.router.paths.direct(pin).is_none() => PeerRoute::Relay,
+            _ => PeerRoute::Direct,
+        })
+    }
+
     pub fn local_public_key(&self) -> Option<PublicKey> {
         Some(self.5.node()?.local_public_key())
     }

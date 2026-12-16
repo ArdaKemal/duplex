@@ -6,7 +6,17 @@ The original workspace stays in `%LOCALAPPDATA%\Duplex`. Additional workspaces k
 
 Every authenticated connection starts two-way synchronization automatically. Pair only devices that belong to the same team workspace. A paired device receives existing and future local messages across all channels, including project channels. Equal project and channel names within the same scope merge.
 
-## Pair two installations
+## Connect through a workspace invite
+
+Run `cargo run -p duplex-relay` on a reachable host and open **TCP and UDP on port 47840**. To use a different port, pass the same listen address for both protocols with `cargo run -p duplex-relay -- 0.0.0.0:50000`. Configure the relay in Settings or put `relay example.org:47840` in the workspace's `peers.txt`.
+
+TCP handles registration, invitations and the initial encrypted QUIC connection. The relay also answers UDP STUN binding requests. Each device uses its existing QUIC socket to discover its mapped address. After authentication, peers exchange local and mapped addresses inside QUIC and run ICE connectivity checks in both directions. Workspace peers can therefore see each other's network addresses.
+
+In **Users**, **Direct** means sync packets go straight between devices. **Relayed** means they travel through the TCP relay. A member with devices on both paths shows **Direct + relay**. The relay connection stays open for rendezvous and fallback. Switching paths preserves existing QUIC streams.
+
+If a firewall or NAT prevents direct UDP, synchronization continues through the relay and Duplex retries the direct path. A TCP-only relay still supports sync and peers can try local addresses. For mapped address discovery, use the updated relay and a UDP listener with the same IP family as the relay connection.
+
+## Pair two installations manually
 
 1. Run Duplex on both machines. Each creates a private Ed25519 key in `%LOCALAPPDATA%\Duplex\identity.pk8` and a public fingerprint in `fingerprint.txt` alongside it. Keep the private key on that machine. Exchange and verify the public fingerprints through a trusted channel.
 2. Create `peers.txt` beside each fingerprint. Use one line per peer. On A, put B's 64-character fingerprint followed by B's reachable IP and UDP port. On B, put A's fingerprint alone. Replace the placeholders below.
@@ -31,7 +41,7 @@ On B
 - Each side checks the other device's Ed25519 public key against its configured BLAKE3 fingerprint. A remote workspace change under the same key stops synchronization.
 - A single bidirectional QUIC stream carries ordered chat metadata. A SQLite transaction commits the inbound revision with the message. Reconnection resumes from that revision.
 - Each device publishes its own authored history. This includes replies, edits, deletion markers, and attachment names, sizes and hashes. File bytes transfer only on request.
-- No relay, automatic discovery or NAT traversal is provided. Diagnostics go to stderr. Start with `cargo run -p duplex-app` to see them.
+- Manually configured addresses use direct QUIC. Diagnostics go to stderr. Start with `cargo run -p duplex-app` to see them.
 
 ## Sharing files
 

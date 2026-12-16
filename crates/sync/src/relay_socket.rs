@@ -104,6 +104,7 @@ impl AddrBook {
 
 /// Shared router between the Quinn `AsyncUdpSocket` and the background TCP relay client.
 pub struct RelayRouter {
+    pub(crate) paths: crate::punch::Paths,
     book: RwLock<AddrBook>,
     out_tx: Sender<(Pin, Vec<u8>)>,
     out_rx: Receiver<(Pin, Vec<u8>)>,
@@ -126,11 +127,13 @@ impl RelayRouter {
         workspace: Option<Uuid>,
         can_accept: bool,
         ipv6: bool,
+        socket: Arc<Async<UdpSocket>>,
     ) -> Arc<Self> {
         let (out_tx, out_rx) = async_channel::bounded(QUEUE_CAP);
         let (in_tx, in_rx) = async_channel::bounded(QUEUE_CAP);
         let (ctrl_tx, ctrl_rx) = async_channel::bounded(32);
         Arc::new(Self {
+            paths: crate::punch::Paths::new(socket),
             book: RwLock::new(AddrBook::new(ipv6)),
             out_tx,
             out_rx,
@@ -309,6 +312,8 @@ impl RelayRouter {
         )
         .await?;
         let _ = stream.set_nodelay(true);
+        let interface = stream.local_addr()?.ip();
+        let server = stream.peer_addr()?;
         let mut reader = stream.clone();
         let mut writer = stream;
         let mut rbuf = Vec::with_capacity(2048);
@@ -399,7 +404,10 @@ impl RelayRouter {
             Ok::<(), anyhow::Error>(())
         };
 
-        future::race(read_loop, write_loop).await
+        future::race(future::race(read_loop, write_loop), async {
+            self.paths.discover(interface, server).await;
+            std::future::pending().await
+        }).await
     }
 }
 
@@ -432,13 +440,13 @@ impl std::fmt::Debug for RelayRouter {
 }
 
 pub fn wrap_mux_socket(
-    socket: UdpSocket,
     router: Arc<RelayRouter>,
 ) -> io::Result<Arc<dyn AsyncUdpSocket>> {
-    let state = UdpSocketState::new((&socket).into())?;
+    let socket = router.paths.socket.clone();
+    let state = UdpSocketState::new(socket.get_ref().into())?;
     Ok(Arc::new(MuxSocket {
         state,
-        socket: Arc::new(Async::new(socket)?),
+        socket,
         router,
     }))
 }
@@ -476,6 +484,7 @@ impl AsyncUdpSocket for MuxSocket {
     fn try_send(&self, packet: &Transmit) -> io::Result<()> {
         if is_virtual_addr(packet.destination) {
             if let Some(dst) = self.router.pin_for(packet.destination) {
+                if self.router.paths.try_direct(dst, packet) { return Ok(()); }
                 if let Some(seg) = packet.segment_size {
                     for chunk in packet.contents.chunks(seg) {
                         let _ = self.router.out_tx.try_send((dst, chunk.to_vec()));
@@ -498,7 +507,7 @@ impl AsyncUdpSocket for MuxSocket {
         bufs: &mut [IoSliceMut<'_>],
         meta: &mut [RecvMeta],
     ) -> Poll<io::Result<usize>> {
-        loop {
+        for _ in 0..32 {
             // 1. Drain any ready relayed datagram first.
             if let Some(n) = self.try_recv_relay(bufs, meta) {
                 return Poll::Ready(Ok(n));
@@ -513,9 +522,16 @@ impl AsyncUdpSocket for MuxSocket {
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                     ready!(self.socket.poll_readable(cx))?;
                 }
-                result => return Poll::Ready(result),
+                Ok(n) => {
+                    let kept = self.router.paths.filter(bufs, meta, n);
+                    if kept != 0 { return Poll::Ready(Ok(kept)); }
+                }
+                Err(e) => return Poll::Ready(Err(e)),
             }
         }
+        // Yield even under a continuous stream of discovery or ICE packets.
+        cx.waker().wake_by_ref();
+        Poll::Pending
     }
 
     fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -527,7 +543,7 @@ impl AsyncUdpSocket for MuxSocket {
     }
 
     fn max_receive_segments(&self) -> usize {
-        1
+        self.state.gro_segments()
     }
 
     fn may_fragment(&self) -> bool {

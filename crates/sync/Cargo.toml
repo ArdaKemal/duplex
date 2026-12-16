@@ -21,5 +21,6 @@ serde_json = "1"
 blake3 = "1"
 event-listener = "5"
 async-io = "2"
+ice = { package = "is", version = "0.12.1" }
 yrs = { version = "0.28", features = ["sync"] }
 postcard = { version = "1", default-features = false, features = ["alloc"] }

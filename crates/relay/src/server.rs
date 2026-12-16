@@ -1,7 +1,7 @@
 use crate::protocol::{Frame, auth_message, read_frame, write_frame};
 use anyhow::{Result, bail};
 use async_channel::{Receiver, Sender};
-use async_net::{SocketAddr, TcpListener, TcpStream};
+use async_net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
 use duplex_core::Uuid;
 use futures_lite::future;
 use std::{
@@ -104,6 +104,7 @@ impl State {
 /// Stateless-ish, zero-trust opaque datagram relay for Duplex peers behind CGNAT.
 pub struct RelayServer {
     listener: TcpListener,
+    discovery: Option<UdpSocket>,
     addr: SocketAddr,
     state: Arc<State>,
 }
@@ -112,8 +113,16 @@ impl RelayServer {
     pub async fn bind(addr: SocketAddr) -> Result<Self> {
         let listener = TcpListener::bind(addr).await?;
         let addr = listener.local_addr()?;
+        let discovery = match UdpSocket::bind(addr).await {
+            Ok(socket) => Some(socket),
+            Err(e) => {
+                eprintln!("UDP discovery unavailable on {addr}: {e}; TCP relay remains available");
+                None
+            }
+        };
         Ok(Self {
             listener,
+            discovery,
             addr,
             state: Arc::new(State::default()),
         })
@@ -128,14 +137,23 @@ impl RelayServer {
     where
         F: Fn(std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>) + Send + Sync + 'static,
     {
-        let state = self.state;
-        loop {
-            let (stream, _) = self.listener.accept().await?;
-            let _ = stream.set_nodelay(true);
-            let state = state.clone();
-            spawn(Box::pin(async move {
-                let _ = handle_client(stream, state).await;
-            }));
+        let tcp = async {
+            loop {
+                let (stream, _) = self.listener.accept().await?;
+                let _ = stream.set_nodelay(true);
+                let state = self.state.clone();
+                spawn(Box::pin(async move {
+                    let _ = handle_client(stream, state).await;
+                }));
+            }
+        };
+        if let Some(socket) = self.discovery {
+            future::race(tcp, async {
+                crate::stun::serve(socket).await;
+                Ok(())
+            }).await
+        } else {
+            tcp.await
         }
     }
 }

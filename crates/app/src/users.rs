@@ -4,7 +4,7 @@
 use super::*;
 use crate::design::*;
 use duplex_sync::{
-    DeviceInfo, MemberInfo, PendingLinkRequest, Permissions, PublicKey, Role, UserId,
+    DeviceInfo, MemberInfo, PeerRoute, PendingLinkRequest, Permissions, PublicKey, Role, UserId,
 };
 use gpui_component::{Sizable, WindowExt};
 use std::collections::HashSet;
@@ -435,6 +435,13 @@ impl View {
                 )
                 .into_any_element()
         } else {
+            let route = if online && !is_self {
+                route_label(devices.clone().filter_map(|device| {
+                    self.changes.peer_route(device.public_key.peer_id())
+                }))
+            } else {
+                None
+            };
             let device_count = match devices.count() {
                 1 => "1 device".to_owned(),
                 n => format!("{n} devices"),
@@ -462,6 +469,7 @@ impl View {
                         )
                     }),
                 online,
+                route,
                 device_count,
             )
             .into_any_element()
@@ -600,6 +608,7 @@ impl View {
                     .child(directory_identity(
                         line().min_w_0().child(directory_name(dev.name.clone())),
                         online,
+                        route_label(self.changes.peer_route(pk.peer_id()).into_iter()),
                         linked,
                     ))
                     .when(is_this, |row| {
@@ -996,7 +1005,19 @@ fn directory_name(name: String) -> Div {
         .child(name)
 }
 
-fn directory_identity(name: Div, online: bool, detail: String) -> Div {
+fn route_label(mut routes: impl Iterator<Item = PeerRoute>) -> Option<&'static str> {
+    let first = routes.next()?;
+    Some(if routes.any(|route| route != first) {
+        "Direct + relay"
+    } else {
+        match first {
+            PeerRoute::Direct => "Direct",
+            PeerRoute::Relay => "Relayed",
+        }
+    })
+}
+
+fn directory_identity(name: Div, online: bool, route: Option<&'static str>, detail: String) -> Div {
     div()
         .flex_1()
         .min_w_0()
@@ -1016,6 +1037,7 @@ fn directory_identity(name: Div, online: bool, detail: String) -> Div {
                     text::DISABLED
                 }))
                 .child(if online { "Online" } else { "Offline" })
+                .when_some(route, |row, path| row.child("·").child(path))
                 .child("·")
                 .child(div().min_w_0().truncate().child(detail)),
         )

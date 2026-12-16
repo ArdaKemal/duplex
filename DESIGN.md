@@ -110,6 +110,7 @@ Build hierarchy with weight and color before size.
 - Center the directory in an 800 px column. Use flat 64 px rows with a 36 px avatar or device icon, and hairlines between rows.
 - Use the same display initials and identity color in the directory and sidebar. Group presence and device details below the name. Keep roles and actions on the right.
 - Hover a member avatar or device icon to see its short ID.
+- Show the current route beside online peers. Use Direct, Relayed, or Direct + relay for a member with both kinds of connections.
 
 ## Vertical panes & project graph
 

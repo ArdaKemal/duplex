@@ -1,5 +1,6 @@
 pub mod protocol;
 pub mod server;
+pub mod stun;
 
 pub use protocol::{Frame, MAX_FRAME, auth_message, read_frame, write_frame};
 pub use server::RelayServer;

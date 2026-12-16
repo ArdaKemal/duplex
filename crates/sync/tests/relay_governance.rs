@@ -1,47 +1,11 @@
 use anyhow::Result;
 use duplex_chat::Chat;
 use duplex_governance::{InviteCode, LinkCode, Permissions, UserId};
-use duplex_relay::RelayServer;
-use duplex_sync::{AsyncTimer, AsyncUdpSocket, Identity, JoinStatus, Node, Runtime, Update};
-use std::{
-    fs,
-    future::Future,
-    io,
-    net::UdpSocket,
-    pin::Pin,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use duplex_sync::{Identity, JoinStatus, Node, PeerRoute, Runtime, Update, wrap_socket};
+use std::{fs, sync::Arc, time::Duration};
 
-#[derive(Debug)]
-struct ThreadRuntime;
-
-impl Runtime for ThreadRuntime {
-    fn spawn(&self, task: Pin<Box<dyn Future<Output = ()> + Send>>) {
-        std::thread::spawn(move || {
-            futures_lite::future::block_on(task);
-        });
-    }
-
-    fn new_timer(&self, t: Instant) -> Pin<Box<dyn AsyncTimer>> {
-        Box::pin(duplex_sync::Timer::at(t))
-    }
-
-    fn wrap_udp_socket(&self, socket: UdpSocket) -> io::Result<Arc<dyn AsyncUdpSocket>> {
-        duplex_sync::wrap_socket(socket)
-    }
-}
-
-fn wait_until(timeout: Duration, mut pred: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if pred() {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(30));
-    }
-    pred()
-}
+mod common;
+use common::{ThreadRuntime, start_relay, wait_until};
 
 #[test]
 fn relay_invite_accept_delegate_and_chat_sync() -> Result<()> {
@@ -50,21 +14,7 @@ fn relay_invite_accept_delegate_and_chat_sync() -> Result<()> {
     let rt: Arc<dyn Runtime> = Arc::new(ThreadRuntime);
 
     // 1. Start embedded relay server.
-    let (relay_tx, relay_rx) = async_channel::bounded(1);
-    std::thread::spawn(move || {
-        let _ = futures_lite::future::block_on(async move {
-            let server = RelayServer::bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
-            let _ = relay_tx.send(server.local_addr()).await;
-            let _ = server
-                .serve(|fut| {
-                    std::thread::spawn(move || {
-                        futures_lite::future::block_on(fut);
-                    });
-                })
-                .await;
-        });
-    });
-    let relay_addr = futures_lite::future::block_on(relay_rx.recv())?.to_string();
+    let relay_addr = start_relay(rt.clone())?;
 
     // 2. Start Owner Alice on the relay (no peers.txt, no direct IP sharing).
     let a_id = Identity::load(&dir.join("a.pk8"))?;
@@ -158,6 +108,29 @@ fn relay_invite_accept_delegate_and_chat_sync() -> Result<()> {
         }),
         "Chat message did not sync over relay"
     );
+
+    // ICE upgrades the established QUIC session. Prove that data goes over UDP by
+    // taking both TCP connections down before sending a multi-packet message.
+    let alice = a_node.local_public_key().peer_id();
+    let bob = b_pk.peer_id();
+    assert!(wait_until(Duration::from_secs(6), || {
+        a_node.changes().peer_route(bob) == Some(PeerRoute::Direct)
+            && b_node.changes().peer_route(alice) == Some(PeerRoute::Direct)
+    }), "ICE did not nominate a direct path");
+    a_node.set_relay_url(String::new())?;
+    b_node.set_relay_url(String::new())?;
+    assert!(wait_until(Duration::from_secs(2), || !a_node.relay_connected() && !b_node.relay_connected()));
+    let body = "direct UDP ".repeat(1024);
+    let sent = a_chat.send(a_chan, &body, None, &[])?;
+    a_node.changes().wake();
+    assert!(wait_until(Duration::from_secs(5), || {
+        let db = Chat::open(&b_db_path).unwrap();
+        db.history(db.channels().unwrap()[0].id, None, 10).unwrap().iter()
+            .any(|m| m.id == sent && m.body == body)
+    }), "direct sync stalled with the relay disconnected");
+    a_node.set_relay_url(relay_addr.clone())?;
+    b_node.set_relay_url(relay_addr.clone())?;
+    assert!(wait_until(Duration::from_secs(5), || a_node.relay_connected() && b_node.relay_connected()));
 
     // 9. Alice grants Bob permission to accept users -> gossips to Bob.
     a_node.set_member_permissions(UserId(b_pk), Permissions { accept_users: true })?;
