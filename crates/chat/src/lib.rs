@@ -1,6 +1,7 @@
 mod governance;
 mod images;
 mod ledger;
+mod merge;
 mod projects;
 mod reconcile;
 mod versions;
@@ -143,6 +144,14 @@ impl Chat {
             tx.commit()?;
             ids
         };
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS file_bases (
+                id INTEGER PRIMARY KEY, project BLOB NOT NULL, path TEXT NOT NULL,
+                hash BLOB NOT NULL, size INTEGER NOT NULL, clock TEXT NOT NULL,
+                UNIQUE(project, path, clock)
+            );
+            CREATE INDEX IF NOT EXISTS file_bases_by_path ON file_bases(project, path, id);",
+        )?;
         let chat = Self {
             db,
             chat_folder,
@@ -254,7 +263,10 @@ impl Chat {
     }
 
     pub fn shared_size(&self, hash: blake3::Hash) -> Result<u64> {
-        Ok(self.db.query_row("SELECT a.size FROM attachments a JOIN messages m ON m.id=a.message WHERE a.hash=? AND m.author=? AND m.deleted IS NULL LIMIT 1",params![hash.as_bytes(),self.peer.0],|r|r.get(0))?)
+        Ok(self.db.prepare_cached(
+            "SELECT a.size FROM attachments a JOIN messages m ON m.id=a.message
+             WHERE a.hash=? AND m.deleted IS NULL LIMIT 1"
+        )?.query_row([hash.as_bytes()], |r| r.get(0))?)
     }
 
     /// Newest first. Pass the last sequence number to fetch older messages.

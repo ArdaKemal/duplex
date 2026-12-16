@@ -119,6 +119,18 @@ impl Chat {
         let mut new = Vec::new();
         // Whatever changed a file since it was read is about to be reported as well.
         for file in files.iter().filter(|file| file.is_current(&root)) {
+            // A watched file may be overwritten by another program before we
+            // learn about a competing version. Keep its verified text as a base.
+            if file.size <= duplex_files::diff::MAX_DIFF_BYTES
+                && !self.files.contains(file.hash, file.size)
+                && let Ok(path) = safe_join(&root, &file.path)
+                && let Ok(bytes) = std::fs::read(path)
+                && !bytes.contains(&0)
+                && std::str::from_utf8(&bytes).is_ok()
+                && duplex_files::hash_bytes(&bytes) == file.hash
+            {
+                self.files.import_reader(bytes.as_slice())?;
+            }
             let Some(entry) = ledger.entry(&file.path)? else {
                 new.push(file);
                 continue;
@@ -175,71 +187,60 @@ impl Chat {
         choice: Resolution,
     ) -> Result<bool> {
         let path = normalize(path)?;
-        let Some(conflict) = self
-            .project_files(project)?
-            .into_iter()
-            .find(|file| file.path == path && !file.deleted)
-            .and_then(|file| file.conflict)
-        else {
-            return Ok(false);
-        };
-        let root = self.project_root(project)?.ok_or(Error::NoFolder)?;
+        let Some(file) = self.project_files(project)?.into_iter()
+            .find(|f| f.path == path && !f.deleted && f.conflict.is_some())
+        else { return Ok(false) };
+        self.resolve_reviewed(&file, choice)
+    }
+
+    pub fn resolve_reviewed(&mut self, file: &ProjectFile, choice: Resolution) -> Result<bool> {
+        let path = normalize(&file.path)?;
+        let conflict = file.conflict.as_ref().ok_or(Error::Changed)?;
+        let tx = self.db.transaction_with_behavior(Immediate)?;
+        let ledger = Ledger { tx: &tx, project: file.project.0, me: self.peer };
+        let entry = ledger.reviewed(file)?;
+        let root = ledger.root()?.ok_or(Error::NoFolder)?;
         let full = safe_join(&root, &path)?;
         let (theirs, size) = (conflict.remote_hash, conflict.remote_size);
-        match choice {
-            Resolution::Local => {
-                let found = full.is_file().then(|| hash_file(&full)).transpose()?;
-                let tx = self.db.transaction_with_behavior(Immediate)?;
-                let ledger = Ledger {
-                    tx: &tx,
-                    project: project.0,
-                    me: self.peer,
-                };
-                // Announced even if nothing changed here. Both sides would look settled
-                // otherwise, with a different file each.
-                match (found, ledger.entry(&path)?) {
-                    (Some((hash, size, modified)), _) => {
-                        ledger.record(&path, hash, size, modified, true)?;
-                    }
-                    (None, Some(entry)) if entry.base.is_none() => ledger.insist(&path, entry)?,
-                    (None, Some(entry)) => {
-                        ledger.delete(&path, entry)?;
-                    }
-                    (None, None) => {}
-                }
-                tx.commit()?;
-                return Ok(true);
-            }
-            Resolution::Both if full.is_file() => {
-                let (mine, mine_size) = self.files.import(&full)?;
-                let kept =
-                    |file: &ProjectFile| !file.deleted && file.path != path && file.hash == mine;
-                if mine != theirs && !self.project_files(project)?.iter().any(kept) {
-                    let tag = self.peer.0.to_string();
-                    let copy =
-                        write_conflict_copy(&root, &path, &tag[..8], &self.files, mine, mine_size)?;
-                    let (hash, size, modified) = hash_file(&safe_join(&root, &copy)?)?;
-                    self.record_local_file(project, &copy, hash, size, modified, false)?;
-                }
-                let placed = apply_atomic_from_store(
-                    &root,
-                    &path,
-                    &self.files,
-                    theirs,
-                    size,
-                    Some(mine),
-                    false,
-                )?;
-                if matches!(placed, ApplyOutcome::Conflict { .. }) {
-                    return Err(Error::Changed);
-                }
-            }
-            Resolution::Remote | Resolution::Both => {
-                apply_atomic_from_store(&root, &path, &self.files, theirs, size, None, true)?;
-            }
+        let mine = full.is_file().then(|| hash_file(&full)).transpose()?;
+        if mine.is_some_and(|(hash, _, _)| hash != file.hash) || (mine.is_none() && entry.base.is_some()) {
+            return Err(Error::Changed);
         }
-        let (hash, size, modified) = hash_file(&full)?;
-        self.record_local_file(project, &path, hash, size, modified, false)?;
+        if choice == Resolution::Local {
+            if let Some((hash, size, modified)) = mine {
+                ledger.record(&path, hash, size, modified, true)?;
+            } else {
+                ledger.insist(&path, entry)?;
+            }
+        } else {
+            if choice == Resolution::Both && let Some((hash, mine_size, _)) = mine {
+                let kept: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM project_files WHERE project=? AND path<>? AND hash=? AND deleted=0)",
+                    rusqlite::params![file.project.0, path, hash.as_bytes()], |row| row.get(0),
+                )?;
+                if !kept {
+                    if self.files.import(&full)? != (hash, mine_size) {
+                        return Err(Error::Changed);
+                    }
+                    let tag = self.peer.0.to_string();
+                    let copy = write_conflict_copy(&root, &path, &tag[..8], &self.files, hash, mine_size)?;
+                    let (hash, size, modified) = hash_file(&safe_join(&root, &copy)?)?;
+                    ledger.record(&copy, hash, size, modified, false)?;
+                }
+            }
+            let placed = apply_atomic_from_store(
+                &root, &path, &self.files, theirs, size, mine.map(|m| m.0), false,
+            )?;
+            if matches!(placed, ApplyOutcome::Conflict { .. }) {
+                return Err(Error::Changed);
+            }
+            let (hash, size, modified) = hash_file(&full)?;
+            if hash != theirs {
+                return Err(Error::Changed);
+            }
+            ledger.record(&path, hash, size, modified, false)?;
+        }
+        tx.commit()?;
         Ok(true)
     }
 }

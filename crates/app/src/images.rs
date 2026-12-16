@@ -28,7 +28,7 @@ enum Preview {
     },
     /// The file to show, and the size it takes in a message when its header gives one.
     Ready(PathBuf, Option<Size<Pixels>>),
-    Offline,
+    OnDemand(PeerId),
     Failed,
 }
 
@@ -37,6 +37,8 @@ pub struct Images {
     previews: HashMap<Hash, Preview>,
     slots: Arc<async_lock::Semaphore>,
     pub lightbox: Option<PathBuf>,
+    peers: HashSet<PeerId>,
+    sources: Option<Task<()>>,
 }
 
 impl Images {
@@ -46,6 +48,8 @@ impl Images {
             previews: HashMap::new(),
             slots: Arc::new(async_lock::Semaphore::new(3)),
             lightbox: None,
+            peers: HashSet::new(),
+            sources: None,
         }
     }
 }
@@ -135,12 +139,48 @@ fn display_path(store: &Store, image: &ChatImage) -> anyhow::Result<PathBuf> {
 }
 
 impl View {
+    pub fn check_attachment_sources(&mut self, cx: &mut Context<Self>) {
+        let peers = self.changes.online_peers().into_iter().collect();
+        if self.images.peers == peers {
+            return;
+        }
+        self.images.peers = peers;
+        self.probe_attachments(cx);
+    }
+
+    fn probe_attachments(&mut self, cx: &mut Context<Self>) {
+        let mut wanted = HashSet::new();
+        for message in &self.messages {
+            wanted.extend(message.attachments.iter().map(|a| a.hash));
+            wanted.extend(message.images.iter().map(ChatImage::digest));
+        }
+        let hashes: Vec<_> = wanted.into_iter().collect();
+        let changes = self.changes.clone();
+        self.images.peers = changes.online_peers().into_iter().collect();
+        if hashes.is_empty() || self.images.peers.is_empty() {
+            self.images.sources = None;
+            return;
+        }
+        let task = cx.background_executor().spawn(async move { changes.probe_sources(&hashes).await });
+        self.images.sources = Some(cx.spawn(async move |weak, cx| {
+            task.await;
+            weak.update(cx, |_, cx| cx.notify()).ok();
+        }));
+    }
+
     pub fn load_images(&mut self, cx: &mut Context<Self>) {
+        self.prepare_images(None, cx);
+    }
+
+    fn prepare_images(&mut self, requested: Option<Hash>, cx: &mut Context<Self>) {
         let Some(db) = self.db.as_ref() else { return };
         if self.images.channel != self.active {
             self.images = Images::new(self.active);
         }
         let store = db.images(self.active);
+        if requested.is_none() {
+            self.probe_attachments(cx);
+        }
         let mut visible = HashSet::new();
         for m in &self.messages {
             for image in &m.images {
@@ -153,7 +193,7 @@ impl View {
                 }
                 let author = m.author;
                 match self.images.previews.get(&hash) {
-                    Some(Preview::Offline) if self.changes.online(author) => {}
+                    Some(Preview::OnDemand(_) | Preview::Failed) if requested == Some(hash) => {}
                     Some(_) => continue,
                     None => {}
                 }
@@ -168,11 +208,11 @@ impl View {
                         if local {
                             return Preview::Failed;
                         }
-                        if !changes.online(author) {
-                            return Preview::Offline;
+                        if requested != Some(hash) {
+                            return Preview::OnDemand(author);
                         }
                         if changes
-                            .fetch(&store, author, hash, image.size)
+                            .fetch_available(&store, author, hash, image.size)
                             .await
                             .is_err()
                         {
@@ -269,13 +309,18 @@ impl View {
             Some(Preview::Loading { .. }) => notice(CAT_MEDIA, "Loading image…")
                 .disabled(true)
                 .into_any_element(),
-            Some(Preview::Offline) => notice(STATUS_OFFLINE, "Sender offline")
+            Some(Preview::OnDemand(peer)) if !self.changes.available(*peer, hash) => notice(STATUS_OFFLINE, "Image offline")
                 .disabled(true)
+                .into_any_element(),
+            Some(Preview::OnDemand(_)) => notice(ICON_DOWNLOAD, "Load image")
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    v.prepare_images(Some(hash), cx);
+                    cx.notify();
+                }))
                 .into_any_element(),
             Some(Preview::Failed) => notice(ICON_REFRESH, "Retry image")
                 .on_click(cx.listener(move |v, _, _, cx| {
-                    v.images.previews.remove(&hash);
-                    v.load_images(cx);
+                    v.prepare_images(Some(hash), cx);
                     cx.notify();
                 }))
                 .into_any_element(),

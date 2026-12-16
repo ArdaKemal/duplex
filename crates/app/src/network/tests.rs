@@ -70,6 +70,9 @@ fn authenticated_loopback() -> Result<()> {
     assert!(!right.files.contains(hash, size));
     let files = server.changes();
     assert!(files.online(remote.author));
+    app.foreground_executor().block_on(files.probe_sources(&[hash]));
+    assert!(files.available(remote.author, hash));
+    assert!(!right.files.contains(hash, size), "Availability must not transfer contents");
     let (signal, events) = async_channel::unbounded();
     let store = right.files.clone();
     let source_node = client.clone();
@@ -141,6 +144,19 @@ fn authenticated_loopback() -> Result<()> {
         )
         .unwrap_or_else(|_| panic!("Image fetch timed out"))?;
     assert_eq!(fs::read(right.images(cb).path(img_hash))?, image_bytes);
+    // A fresh cache on the left can retrieve either digest from the right
+    // even with no connection at all to the nominated original sender.
+    let replica = client.changes();
+    let offline = duplex_core::PeerId::generate();
+    assert!(!replica.available(offline, hash));
+    app.foreground_executor().block_on(replica.probe_sources(&[hash, img_hash]));
+    assert!(replica.available(offline, hash));
+    assert!(replica.available(offline, img_hash));
+    let extra = duplex_files::Store::new(dir.join("extra-cache"));
+    app.foreground_executor().block_on(replica.fetch_available(&extra, offline, hash, size))?;
+    assert_eq!(fs::read(extra.path(hash))?, data);
+    app.foreground_executor().block_on(replica.fetch_available(&extra, offline, img_hash, img_size))?;
+    assert_eq!(fs::read(extra.path(img_hash))?, image_bytes);
     app.foreground_executor()
         .block_on(client.changes().set_typing(ca, true));
     let mut saw_typing = false;
@@ -307,6 +323,34 @@ fn authenticated_loopback() -> Result<()> {
         duplex_sync::apply_edit(initial_src, &received_live[0].edit).as_deref(),
         Some(edited_src)
     );
+
+    let mut live_a = duplex_sync::LiveDocument::new(initial_src)?;
+    let mut live_b = duplex_sync::LiveDocument::new(initial_src)?;
+    let change = live_a.edit(&[duplex_sync::Replacement { range: 0..0, insert: "// café\n".into() }])?;
+    let position = duplex_sync::Selection { anchor: 3, head: 8 };
+    let update = live_a.frame("Renderer", "main.rs", change, position);
+    assert_eq!(app.foreground_executor().block_on(replica.send_live_edit(&update)), 1);
+    let read_edit = || {
+        for _ in 0..100 {
+            if let Some(incoming) = files.drain_live_edits().pop() {
+                assert_eq!(incoming.peer, remote.author);
+                return incoming.edit;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("Missing collaboration message")
+    };
+    let change = live_b.receive(&read_edit())?;
+    assert_eq!(live_b.value(), live_a.value());
+    assert_eq!(live_b.resolve(&change.cursor.unwrap()), Some(position));
+    let moved = duplex_sync::Selection { anchor: 9, head: 9 };
+    let cursor = live_a.frame("Renderer", "main.rs", duplex_sync::Operation::Cursor, moved);
+    assert!(app.foreground_executor().block_on(replica.send_live_edit_to(replica.online_peers()[0], &cursor)));
+    let cursor = live_b.receive(&read_edit())?;
+    assert!(cursor.edits.is_empty());
+    assert_eq!(live_b.resolve(&cursor.cursor.unwrap()), Some(moved));
+    let other = live_a.frame("Renderer", "unopened", duplex_sync::Operation::Cursor, moved);
+    assert!(!app.foreground_executor().block_on(replica.send_live_edit_to(replica.online_peers()[0], &other)));
 
     assert!(right.edit(first, "spoof").is_err());
     right.send(cb, "reply", Some(first), &[])?;

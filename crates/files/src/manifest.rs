@@ -165,8 +165,8 @@ pub(crate) fn scan_folder(root: &Path, folder: PathBuf, rules: &IgnoreRules, sca
     }
 }
 
-fn check_conflict(dest: &Path, incoming_hash: Option<Hash>, base_hash: Option<Hash>) -> Result<Option<ApplyOutcome>> {
-    if !dest.exists() {
+pub(super) fn check_conflict(dest: &Path, incoming_hash: Option<Hash>, base_hash: Option<Hash>) -> Result<Option<ApplyOutcome>> {
+    if !dest.try_exists()? {
         return Ok(None);
     }
     let (local_hash, local_size, _) = hash_file(dest)?;
@@ -184,7 +184,7 @@ fn check_conflict(dest: &Path, incoming_hash: Option<Hash>, base_hash: Option<Ha
 
 /// Atomically writes `bytes` to `root/rel`, verifying BLAKE3 integrity and refusing
 /// silent overwrites when an existing file's hash differs from `base_hash`.
-/// Pass `force = true` only when the user explicitly resolves a conflict or saves their own edit.
+/// Pass `force = true` only for an explicitly requested unconditional replacement.
 pub fn apply_atomic_bytes(
     root: &Path,
     rel: &str,
@@ -208,8 +208,7 @@ pub fn apply_atomic_bytes(
     let mut tmp = temp_in(parent)?;
     tmp.as_file_mut().write_all(bytes)?;
     tmp.as_file().sync_all()?;
-    tmp.persist(&dest).map_err(|e| e.error)?;
-    Ok(ApplyOutcome::Applied)
+    crate::commit::install(tmp, &dest, expected_hash, base_hash, force)
 }
 
 /// Atomically installs a file from the local content-addressed `Store` into `root/rel`
@@ -238,8 +237,7 @@ pub fn apply_atomic_from_store(
         "Cached blob failed BLAKE3 verification"
     );
     tmp.as_file().sync_all()?;
-    tmp.persist(&dest).map_err(|e| e.error)?;
-    Ok(ApplyOutcome::Applied)
+    crate::commit::install(tmp, &dest, expected_hash, base_hash, force)
 }
 
 /// Removes `root/rel` only if it still matches `base_hash` (unless `force` is true).

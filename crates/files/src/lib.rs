@@ -1,3 +1,5 @@
+mod commit;
+pub mod diff;
 mod ignore;
 mod manifest;
 mod observe;
@@ -15,6 +17,14 @@ use anyhow::{Result, ensure};
 pub use blake3::Hash;
 pub fn hash_bytes(data: &[u8]) -> Hash {
     blake3::hash(data)
+}
+
+pub fn hash_chunks<'a>(chunks: impl IntoIterator<Item = &'a str>) -> Hash {
+    let mut hasher = blake3::Hasher::new();
+    for chunk in chunks {
+        hasher.update(chunk.as_bytes());
+    }
+    hasher.finalize()
 }
 use std::{
     fs::{self, File, OpenOptions},

@@ -235,6 +235,52 @@ impl Drop for Computer {
     }
 }
 
+#[test]
+fn clean_merge_records_both_parents_and_converges() {
+    let mut peers = team(2);
+    let base = "a\nb\nc\n";
+    peers[0].write("src/a", base);
+    sync(&mut peers);
+    assert!(peers[1].fetch("src/a", base));
+    let (ours, theirs) = ("A\nb\nc\n", "a\nb\nC\n");
+    peers[0].write("src/a", ours);
+    peers[1].write("src/a", theirs);
+    sync(&mut peers);
+    peers[0].receive(theirs);
+    let review = peers[0].entry("src/a").unwrap();
+    let diff = peers[0].chat.compare_conflict(&review).unwrap();
+    assert!(matches!(diff.merge, duplex_files::diff::Merge::Clean(_)));
+    assert!(peers[0].chat.auto_merge(&review).unwrap());
+    assert_eq!(peers[0].text("src/a"), "A\nb\nC\n");
+    assert!(peers[0].chat.auto_merge(&review).is_err());
+    sync(&mut peers);
+    assert!(peers.iter().all(|peer| peer.conflicts().is_empty()));
+    assert!(peers[1].fetch("src/a", "A\nb\nC\n"));
+    assert_eq!(peers[0].listed(), peers[1].listed());
+}
+
+#[test]
+fn overlapping_edits_and_stale_review_do_not_replace_files() {
+    let mut peers = team(2);
+    peers[0].write("a", "one");
+    sync(&mut peers);
+    assert!(peers[1].fetch("a", "one"));
+    peers[0].write("a", "two");
+    peers[1].write("a", "three");
+    sync(&mut peers);
+    peers[0].receive("three");
+    let file = peers[0].entry("a").unwrap();
+    assert!(!peers[0].chat.auto_merge(&file).unwrap());
+    assert_eq!(peers[0].text("a"), "two");
+    assert_eq!(peers[0].conflicts(), ["a"]);
+    fs::write(peers[0].root.join("a"), "unseen").unwrap();
+    assert!(peers[0].chat.resolve_reviewed(&file, Resolution::Remote).is_err());
+    assert_eq!(peers[0].text("a"), "unseen");
+    peers[0].write("a", "new");
+    assert!(peers[0].chat.resolve_reviewed(&file, Resolution::Both).is_err());
+    assert_eq!(peers[0].text("a"), "new");
+}
+
 fn hash(text: &str) -> String {
     hash_bytes(text.as_bytes()).to_hex().to_string()
 }

@@ -137,11 +137,15 @@ fn chat_images_metadata_replication_and_delete() -> Result<()> {
     assert_eq!(remote.len(), 1);
     assert_eq!(remote[0].images, [image]);
     assert!(!b.images(cb).contains(hash, size));
+    assert!(b.open_shared_content(hash).is_err());
+    b.images(cb).import_reader(payload.as_slice()).unwrap();
+    assert!(b.open_shared_content(hash).is_ok());
 
     a.delete(id)?;
     assert!(a.shared_content(hash).is_err());
     catch_up(&a, &mut b)?;
     assert!(b.history(cb, None, 10)?[0].images.is_empty());
+    assert!(b.open_shared_content(hash).is_err());
 
     drop((a, b));
     let _ = std::fs::remove_dir_all(dir);

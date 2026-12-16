@@ -245,7 +245,7 @@ impl View {
         let key = (m.seq as usize) << 8 | index;
         let local = m.cached.contains(&hash);
         let transfer = self.files.transfers.get(&hash).map(|(status, _)| status);
-        let available = local || self.changes.online(peer);
+        let available = local || self.changes.available(peer, hash);
         let usable = available || transfer.is_some();
         let state = if let Some(progress) = transfer {
             Some((Status::Transferring, progress.clone()))

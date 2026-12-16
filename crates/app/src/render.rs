@@ -23,6 +23,13 @@ impl View {
 
     fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let modifiers = e.keystroke.modifiers;
+        if self.conflicts.review.is_some() {
+            if e.keystroke.key == "escape" {
+                self.conflicts.review = None;
+                cx.notify();
+            }
+            return;
+        }
         if e.keystroke.key == "s" && (modifiers.control || modifiers.platform) {
             if self.editor.is_some() {
                 self.save_editor(window, cx);
@@ -130,5 +137,6 @@ impl Render for View {
                     }),
             )
             .children(self.image_lightbox(cx))
+            .children(self.conflict_dialog(cx))
     }
 }

@@ -1,7 +1,7 @@
 use super::{Chat, Error, Result};
 use duplex_core::{ChannelId, Uuid};
 use duplex_files::{Hash, Store};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -57,12 +57,23 @@ impl Chat {
     }
 
     pub fn shared_content(&self, hash: Hash) -> Result<(Store, u64)> {
-        let image=self.db.query_row("SELECT m.channel,i.size FROM chat_images i JOIN messages m ON m.id=i.message WHERE i.hash=? AND m.author=? AND m.deleted IS NULL LIMIT 1",
-            params![hash.as_bytes(),self.peer.0],|r|Ok((ChannelId(r.get(0)?),r.get(1)?))).optional()?;
-        if let Some((channel, size)) = image {
-            return Ok((self.images(channel), size));
+        let mut stmt = self.db.prepare_cached(
+            "SELECT DISTINCT m.channel,i.size FROM chat_images i JOIN messages m ON m.id=i.message
+             WHERE i.hash=? AND m.deleted IS NULL"
+        )?;
+        let rows = stmt.query_map([hash.as_bytes()], |r| Ok((ChannelId(r.get(0)?), r.get(1)?)))?;
+        for row in rows {
+            let (channel, size) = row?;
+            let store = self.images(channel);
+            if store.contains(hash, size) {
+                return Ok((store, size));
+            }
         }
-        Ok((self.files.clone(), self.shared_size(hash)?))
+        let size = self.shared_size(hash)?;
+        if !self.files.contains(hash, size) {
+            return Err(Error::Unavailable);
+        }
+        Ok((self.files.clone(), size))
     }
 
     pub fn open_shared_content(&self, hash: Hash) -> Result<(std::fs::File, u64)> {

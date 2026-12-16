@@ -4,6 +4,7 @@ mod agent_tools;
 mod board;
 mod chat;
 mod commands;
+mod conflicts;
 mod creation;
 mod editor;
 mod images;
@@ -46,6 +47,7 @@ struct View {
     creation: Option<Creation>,
     images: images::Images,
     inspector: Option<inspector::Inspector>,
+    conflicts: conflicts::Conflicts,
     files: files::Files,
     sync: project_sync::ProjectSync,
     board_ui: board::BoardUi,
@@ -54,6 +56,7 @@ struct View {
     app_settings: settings::AppSettings,
     data_dir: std::path::PathBuf,
     editor: Option<editor::OpenEditor>,
+    opening_file: Option<(ProjectId, String)>,
     /// Away while a job uses it.
     db: Option<Chat>,
     waiting: std::collections::VecDeque<jobs::Job>,
@@ -112,6 +115,7 @@ impl View {
                         view.drain_live_edits(window, cx);
                     }
                     duplex_sync::Update::Presence => {
+                        view.check_attachment_sources(cx);
                         view.schedule_typing_tick(cx);
                         view.sync_new_editor_peers(cx);
                         cx.notify();
@@ -144,6 +148,7 @@ impl View {
             agent_chat,
             images: images::Images::new(channels[0].id),
             inspector: None,
+            conflicts: Default::default(),
             changes,
             sending: Default::default(),
             scroll,
@@ -156,6 +161,7 @@ impl View {
             app_settings,
             data_dir,
             editor: None,
+            opening_file: None,
             peer: db.peer(),
 
             db: Some(db),
@@ -176,6 +182,7 @@ impl View {
         view.start_watch_listener(watch_rx, window, cx);
         view.start_scanner(scan_rx, window, cx);
         view.load_images(cx);
+        view.merge_cached_conflicts(window, cx);
         view.broadcast_activity(cx);
         view
     }

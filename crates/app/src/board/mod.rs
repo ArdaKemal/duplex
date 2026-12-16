@@ -208,6 +208,7 @@ impl View {
         self.screen = Screen::Board;
         let changed = self.sync.selected != Some(project);
         if changed {
+            self.opening_file = None;
             self.sync.selected = Some(project);
             self.board_ui.editing_exclusions = None;
             self.board_ui.creating_file = None;
@@ -226,6 +227,7 @@ impl View {
     }
 
     pub fn close_project_pane(&mut self, cx: &mut Context<Self>) {
+        self.opening_file = None;
         let closing = self.sync.selected.take();
         self.board_ui.editing_exclusions = None;
         self.board_ui.creating_file = None;
@@ -248,6 +250,7 @@ impl View {
     }
 
     pub fn close_detail(&mut self, cx: &mut Context<Self>) {
+        self.opening_file = None;
         self.stop_typing(cx);
         self.panes.detail = None;
         self.inspector = None;

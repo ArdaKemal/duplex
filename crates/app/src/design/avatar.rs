@@ -36,17 +36,18 @@ pub fn peer_name(peer: PeerId, local: PeerId) -> String {
     }
 }
 
+pub fn peer_color(peer: PeerId) -> Rgba {
+    let bytes = peer.0.as_bytes();
+    HUES[(bytes[0] ^ bytes[1]) as usize % HUES.len()]
+}
+
 /// A tinted disc rather than a solid one: presence is frequent, so it stays quiet.
 pub fn avatar(member: Member, local: PeerId, size: f32) -> Div {
     let (hue, label) = if member.peer == local {
         (accent::BASE, "Y".to_owned())
     } else {
-        let bytes = member.peer.0.as_bytes();
         let hex = member.peer.0.simple().to_string().to_ascii_uppercase();
-        (
-            HUES[(bytes[0] ^ bytes[1]) as usize % HUES.len()],
-            hex[..2].to_owned(),
-        )
+        (peer_color(member.peer), hex[..2].to_owned())
     };
     let (fill, label_color) = if member.active {
         (mix(surface::NODE, hue, 0.26), mix(hue, text::PRIMARY, 0.25))

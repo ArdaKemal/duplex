@@ -15,6 +15,7 @@ pub struct FileConflict {
     pub remote_hash: Hash,
     pub remote_size: u64,
     pub remote_author: PeerId,
+    pub stored: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -315,6 +316,7 @@ impl Chat {
                         remote_hash: Hash::from_bytes(ch),
                         remote_size: cs,
                         remote_author: PeerId(ca),
+                        stored: self.files.contains(Hash::from_bytes(ch), cs),
                     }),
                     _ => None,
                 };

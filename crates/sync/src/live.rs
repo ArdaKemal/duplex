@@ -8,6 +8,8 @@ use std::{
 pub(super) const TAG_TYPING: u8 = 1;
 pub(super) const TAG_ACTIVITY: u8 = 2;
 pub(super) const TAG_LIVE_EDIT: u8 = 3;
+const TAG_SHARED: u8 = 5;
+const MAX_LIVE_FRAME: usize = MAX_DOCUMENT_BYTES * 2;
 const MAX_INBOX: usize = 256;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -24,6 +26,7 @@ pub enum EditPayload {
         insert: String,
     },
     Snapshot(String),
+    Shared(SessionMessage),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -79,7 +82,8 @@ pub fn compute_edit(old: &str, new: &str) -> EditPayload {
 /// `base_hash` does not match `current` (e.g., missed packet or divergence).
 pub fn apply_edit(current: &str, edit: &LiveEdit) -> Option<String> {
     match &edit.payload {
-        EditPayload::Snapshot(full) => Some(full.clone()),
+        EditPayload::Shared(_) => None,
+        EditPayload::Snapshot(full) => (*blake3::hash(current.as_bytes()).as_bytes() == edit.base_hash).then(|| full.clone()),
         EditPayload::Delta { start, end, insert } => {
             if *blake3::hash(current.as_bytes()).as_bytes() != edit.base_hash {
                 return None;
@@ -112,10 +116,24 @@ pub(super) type SharedLive = Arc<LiveState>;
 async fn send_tagged_json<T: Serialize>(conn: &Connection, tag: u8, value: &T) -> Result<()> {
     let body = serde_json::to_vec(value)?;
     ensure!(body.len() <= MAX_FRAME, "Live frame exceeds 4 MiB");
+    send_frame(conn, tag, &body).await
+}
+
+async fn send_edit(conn: &Connection, edit: &LiveEdit) -> Result<()> {
+    if matches!(edit.payload, EditPayload::Shared(_)) {
+        let body = postcard::to_allocvec(edit)?;
+        ensure!(body.len() <= MAX_LIVE_FRAME, "Live operation too large");
+        send_frame(conn, TAG_SHARED, &body).await
+    } else {
+        send_tagged_json(conn, TAG_LIVE_EDIT, edit).await
+    }
+}
+
+async fn send_frame(conn: &Connection, tag: u8, body: &[u8]) -> Result<()> {
     let mut send = conn.open_uni().await?;
     send.write_all(&[tag]).await?;
     send.write_all(&(body.len() as u32).to_be_bytes()).await?;
-    send.write_all(&body).await?;
+    send.write_all(body).await?;
     send.finish()?;
     Ok(())
 }
@@ -186,7 +204,7 @@ impl Changes {
         };
         let mut sent = 0;
         for conn in conns {
-            if send_tagged_json(&conn, TAG_LIVE_EDIT, edit).await.is_ok() {
+            if send_edit(&conn, edit).await.is_ok() {
                 sent += 1;
             }
         }
@@ -194,9 +212,12 @@ impl Changes {
     }
 
     pub async fn send_live_edit_to(&self, peer: PeerId, edit: &LiveEdit) -> bool {
+        if !self.file_peers(&edit.project, &edit.path).contains(&peer) {
+            return false;
+        }
         let conn = self.1.read().unwrap().get(&peer).and_then(|v| v.last().cloned());
         let Some(conn) = conn else { return false };
-        send_tagged_json(&conn, TAG_LIVE_EDIT, edit).await.is_ok()
+        send_edit(&conn, edit).await.is_ok()
     }
 
     pub fn drain_live_edits(&self) -> Vec<IncomingEdit> {
@@ -241,11 +262,21 @@ impl Node {
                         (self.received)(Update::Presence);
                     }
                 }
-                TAG_LIVE_EDIT => {
-                    let Some(buf) = read_framed(&mut recv, MAX_FRAME).await else {
+                TAG_LIVE_EDIT | TAG_SHARED => {
+                    let shared = tag[0] == TAG_SHARED;
+                    let limit = if shared { MAX_LIVE_FRAME } else { MAX_FRAME };
+                    let Some(buf) = read_framed(&mut recv, limit).await else {
                         continue;
                     };
-                    if let Ok(edit) = serde_json::from_slice::<LiveEdit>(&buf) {
+                    let edit: Option<LiveEdit> = if shared {
+                        postcard::from_bytes(&buf).ok()
+                    } else {
+                        serde_json::from_slice(&buf).ok()
+                    };
+                    if let Some(edit) = edit
+                        && self.changes.local_activity().open_file.is_some_and(|(project, path)|
+                            project.eq_ignore_ascii_case(&edit.project) && path == edit.path)
+                    {
                         let mut inbox = self.changes.4.inbox.lock().unwrap();
                         if inbox.len() >= MAX_INBOX {
                             inbox.pop_front();

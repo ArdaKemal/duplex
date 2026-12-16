@@ -235,12 +235,24 @@ impl Ledger<'_> {
 
     /// Notes that this disk holds `hash` now.
     pub fn synced(&self, path: &str, hash: Hash) -> Result<()> {
-        let clock = self
+        let current = self
             .entry(path)?
             .and_then(|entry| entry.heads.current().cloned())
-            .filter(|current| current.hash == hash)
-            .map(|current| current.clock)
-            .unwrap_or_default();
+            .filter(|current| current.hash == hash);
+        if let Some(version) = &current
+            && version.size <= duplex_files::diff::MAX_DIFF_BYTES
+        {
+            let inserted = self.tx.prepare_cached(
+                "INSERT OR IGNORE INTO file_bases(project,path,hash,size,clock) VALUES(?,?,?,?,?)"
+            )?.execute(params![self.project, path, hash.as_bytes(), version.size, text(&version.clock)?])?;
+            if inserted > 0 {
+                self.tx.prepare_cached(
+                    "DELETE FROM file_bases WHERE project=?1 AND path=?2 AND id <=
+                     (SELECT id FROM file_bases WHERE project=?1 AND path=?2 ORDER BY id DESC LIMIT 1 OFFSET 32)"
+                )?.execute(params![self.project, path])?;
+            }
+        }
+        let clock = current.map(|current| current.clock).unwrap_or_default();
         self.set_base(path, Some((hash, &clock)))
     }
 
@@ -322,7 +334,7 @@ impl Ledger<'_> {
     }
 
     /// Stores and announces a version that comes after everything in its clock.
-    fn publish(
+    pub(super) fn publish(
         &self,
         path: &str,
         entry: Option<Entry>,

@@ -177,6 +177,7 @@ impl View {
         self.channels = loaded.channels;
         self.more = loaded.more;
         self.follow_open_file(window, cx);
+        self.merge_cached_conflicts(window, cx);
         self.schedule_typing_tick(cx);
         self.sync_new_editor_peers(cx);
         loaded.messages

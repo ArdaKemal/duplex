@@ -1,6 +1,6 @@
 use super::*;
 use crate::watching::ScanRequest;
-use duplex_chat::{Chat, ProjectFile, Resolution};
+use duplex_chat::{Chat, ProjectFile};
 use duplex_core::{PeerId, Project, ProjectId};
 use duplex_files::{
     ApplyOutcome, Hash, IgnoreRules, ProjectWatcher, SuppressedWrites, WatchEvent,
@@ -332,7 +332,7 @@ impl View {
                     if let Some(sup) = suppressed {
                         sup.suppress_write(&rel, hash);
                     }
-                    duplex_files::apply_atomic_bytes(root, &rel, empty, hash, None, true)?;
+                    duplex_files::apply_atomic_bytes(root, &rel, empty, hash, None, false)?;
                 }
                 let (h, s, m) = hash_file(&dest)?;
                 db.files.import(&dest)?;
@@ -380,7 +380,11 @@ impl View {
                     if let Some(sup) = &suppressed {
                         sup.suppress_write(fname, hash);
                     }
-                    apply_atomic_from_store(root, fname, &store, hash, size, None, true)?;
+                    if let ApplyOutcome::Conflict { .. } =
+                        apply_atomic_from_store(root, fname, &store, hash, size, None, false)?
+                    {
+                        anyhow::bail!("{fname} already exists with different contents");
+                    }
                     let (hash, size, modified) = hash_file(&safe_join(root, fname)?)?;
                     copied.push((fname.to_owned(), hash, size, modified));
                 }
@@ -614,7 +618,8 @@ impl View {
                             this.error = Some(e.to_string());
                         }
                         this.run(Command::Refresh, window, cx);
-                        if open_after {
+                        if open_after && this.opening_file.as_ref().is_some_and(|(id, path)|
+                            *id == project && *path == file.path) {
                             this.open_file_in_editor(project, file.path, window, cx);
                         }
                     },
@@ -635,84 +640,5 @@ impl View {
             }
         }
         cx.notify();
-    }
-
-    pub fn resolve_conflict(
-        &mut self,
-        project: ProjectId,
-        path: String,
-        choice: Resolution,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let file = self.sync.file(project, &path);
-        let Some(conflict) = file.and_then(|file| file.conflict.clone()) else {
-            return;
-        };
-        if choice == Resolution::Local {
-            return self.settle(project, path, choice, window, cx);
-        }
-        let (hash, size) = (conflict.remote_hash, conflict.remote_size);
-        let store = self.files.store.clone();
-        // Waiting for someone who is away could take days.
-        if !store.contains(hash, size) && !self.changes.online(conflict.remote_author) {
-            self.error = Some(format!("The other version of {path} is offline"));
-            cx.notify();
-            return;
-        }
-        if !self.sync.settling.insert((project, path.clone())) {
-            return;
-        }
-        cx.notify();
-        let changes = self.changes.clone();
-        let fetch = cx.background_executor().spawn(async move {
-            changes
-                .fetch(&store, conflict.remote_author, hash, size)
-                .await
-        });
-        cx.spawn_in(window, async move |weak, cx| {
-            let fetched = fetch.await;
-            weak.update_in(cx, |this, window, cx| match fetched {
-                Ok(()) => this.settle(project, path, choice, window, cx),
-                Err(e) => {
-                    this.sync.settling.remove(&(project, path));
-                    this.error = Some(format!("Conflict resolution failed: {e}"));
-                    cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn settle(
-        &mut self,
-        project: ProjectId,
-        path: String,
-        choice: Resolution,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let key = (project, path.clone());
-        self.sync.settling.insert(key.clone());
-        let changes = self.changes.clone();
-        self.with_db(
-            window,
-            cx,
-            move |db| {
-                let settled = db.resolve_conflict(project, &path, choice)?;
-                if settled {
-                    changes.wake();
-                }
-                anyhow::Ok(())
-            },
-            move |this, settled, window, cx| {
-                this.sync.settling.remove(&key);
-                if let Err(e) = settled {
-                    this.error = Some(format!("Conflict resolution failed: {e}"));
-                }
-                this.run(Command::Refresh, window, cx);
-            },
-        );
     }
 }

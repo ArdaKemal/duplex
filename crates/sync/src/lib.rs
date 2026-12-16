@@ -1,3 +1,4 @@
+mod document;
 mod governance;
 mod live;
 mod relay_socket;
@@ -7,6 +8,7 @@ mod transfer;
 mod typing;
 
 pub use async_io::Timer;
+pub use document::{Anchors, LiveDocument, MAX_DOCUMENT_BYTES, Operation, Received, Replacement, Selection, SessionMessage};
 pub use duplex_chat::PendingJoinRequest;
 pub use duplex_governance::{
     DeviceInfo, InviteCode, InviteRecord, LinkCode, MemberInfo, Permissions, PublicKey, Role,
@@ -44,6 +46,7 @@ pub struct Changes(
     typing::TypingMap,
     live::SharedLive,
     governance::GovHandle,
+    transfer::Sources,
 );
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

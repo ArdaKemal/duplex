@@ -594,17 +594,7 @@ impl View {
     ) -> Div {
         let settling = (project, file.path.clone());
         let settling = self.sync.settling.contains(&settling);
-        let choice = |id: &'static str, label: &'static str, tip, action: Resolution| {
-            let path = file.path.clone();
-            small_button((id, index), Paint::CHOICE)
-                .tip(tip)
-                .disabled(settling)
-                .on_click(cx.listener(move |v, _, w, cx| {
-                    cx.stop_propagation();
-                    v.resolve_conflict(project, path.clone(), action, w, cx);
-                }))
-                .child(label)
-        };
+        let target = file.clone();
         div()
             .flex()
             .flex_none()
@@ -613,24 +603,14 @@ impl View {
             .when(!compact, |d| {
                 d.child(status(Status::Conflict, "Conflict", 1.).mr_2())
             })
-            .child(choice(
-                "keep-local",
-                "Local",
-                "Keep your version",
-                Resolution::Local,
-            ))
-            .child(choice(
-                "take-remote",
-                "Remote",
-                "Use their version",
-                Resolution::Remote,
-            ))
-            .child(choice(
-                "keep-both",
-                "Both",
-                "Keep both versions",
-                Resolution::Both,
-            ))
+            .child(small_button(("review-conflict", index), Paint::TONAL)
+                .tip("Compare and resolve versions")
+                .disabled(settling)
+                .on_click(cx.listener(move |v, _, w, cx| {
+                    cx.stop_propagation();
+                    v.review_conflict(target.clone(), w, cx);
+                }))
+                .child(if settling { "Working…" } else { "View diff" }))
     }
 
     fn file_status(
@@ -762,7 +742,12 @@ fn file_menu(
         );
     }
     if file.conflict.is_some() {
-        menu = menu.separator();
+        let target = file.clone();
+        menu = menu.separator().item(
+            menu_item(STATUS_CONFLICT, "View diff", view, move |v, w, cx| {
+                v.review_conflict(target.clone(), w, cx);
+            }).disabled(settling),
+        );
         for (glyph, label, action) in [
             (ICON_FILE, "Keep local", Resolution::Local),
             (

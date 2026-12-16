@@ -11,6 +11,10 @@ use std::collections::BTreeMap;
 pub struct Clock(BTreeMap<Uuid, u64>);
 
 impl Clock {
+    pub fn includes(&self, other: &Self) -> bool {
+        !other.0.is_empty() && other.0.iter().all(|(id, n)| self.get(PeerId(*id)) >= *n)
+    }
+
     pub fn new(peer: PeerId, count: u64) -> Self {
         Self(BTreeMap::from([(peer.0, count)]))
     }
