@@ -127,18 +127,3 @@ CREATE TABLE IF NOT EXISTS meta_changes (
     kind TEXT NOT NULL,
     payload TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS governance_events (
-    hash BLOB PRIMARY KEY NOT NULL,
-    height INTEGER NOT NULL,
-    payload TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS pending_join_requests (
-    pubkey BLOB PRIMARY KEY NOT NULL,
-    display_name TEXT NOT NULL,
-    invite_id BLOB NOT NULL,
-    requested_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS network_config (
-    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-    relay_url TEXT NOT NULL DEFAULT ''
-);

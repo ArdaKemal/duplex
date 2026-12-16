@@ -286,9 +286,6 @@ impl Node {
                         (self.received)(Update::LiveEdit);
                     }
                 }
-                governance::TAG_GOVERNANCE => {
-                    self.handle_governance_stream(&mut recv).await;
-                }
                 _ => {}
             }
         }

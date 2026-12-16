@@ -139,6 +139,9 @@ fn exercise_routes(start_blocked: bool) -> Result<()> {
     let a = bind("alice.db", alice, b_pin)?;
     let b = bind("bob.db", bob, a_pin)?;
     assert!(wait_until(WAIT, || a.relay_connected() && b.relay_connected()));
+    // A standalone relay pairing requires a prior pinned key exchange.
+    a.pair_device(b.local_public_key(), b.gov.route_key.public)?;
+    b.pair_device(a.local_public_key(), a.gov.route_key.public)?;
     let blocked = gateways([&a, &b], rt.as_ref())?;
     blocked.store(true, Ordering::SeqCst);
     rt.spawn(Box::pin(b.clone().listen()));

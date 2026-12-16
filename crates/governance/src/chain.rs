@@ -93,6 +93,10 @@ pub enum Action {
     /// Revokes a linked device from a user's account.
     /// Signed by any active device of `user` (cannot leave user with 0 devices) or by Owner.
     RevokeDevice { user: UserId, device: PublicKey },
+    /// Authenticated X25519 public key for pairwise rendezvous only.
+    BindRoute { device: PublicKey, key: [u8; 32] },
+    /// Local owner grants a configured standalone pairing after pinned QUIC.
+    PairDevice { device: PublicKey, key: [u8; 32] },
 }
 
 fn default_device_name() -> String {
@@ -165,7 +169,15 @@ impl Event {
                 &self.action,
                 true,
             );
-            if self.hash == v1_hash && !matches!(self.action, Action::LinkDevice { .. } | Action::RevokeDevice { .. }) {
+            if self.hash == v1_hash
+                && !matches!(
+                    self.action,
+                    Action::LinkDevice { .. }
+                        | Action::RevokeDevice { .. }
+                        | Action::BindRoute { .. }
+                        | Action::PairDevice { .. }
+                )
+            {
                 GOV_DOMAIN_V1
             } else {
                 return Err(Error::InvalidHash);
@@ -309,6 +321,15 @@ fn hash_action(h: &mut blake3::Hasher, action: &Action, v1: bool) {
             h.update(&device.0);
             hash_str(h, device_name);
         }
+        Action::BindRoute { device, key } | Action::PairDevice { device, key } => {
+            h.update(&[if matches!(action, Action::BindRoute { .. }) {
+                9
+            } else {
+                10
+            }]);
+            h.update(&device.0);
+            h.update(key);
+        }
         Action::RevokeDevice { user, device } => {
             h.update(&[8]);
             h.update(&user.0.0);
@@ -347,7 +368,11 @@ impl MemberInfo {
 
     pub fn active_devices(&self) -> Vec<&DeviceInfo> {
         let mut list: Vec<&DeviceInfo> = self.devices.values().filter(|d| d.active).collect();
-        list.sort_by(|a, b| a.linked_at.cmp(&b.linked_at).then_with(|| a.public_key.cmp(&b.public_key)));
+        list.sort_by(|a, b| {
+            a.linked_at
+                .cmp(&b.linked_at)
+                .then_with(|| a.public_key.cmp(&b.public_key))
+        });
         list
     }
 
@@ -396,6 +421,10 @@ pub struct WorkspaceState {
     pub owner: UserId,
     pub members: BTreeMap<UserId, MemberInfo>,
     pub invites: BTreeMap<[u8; 16], InviteRecord>,
+    routes: HashMap<blake3::Hash, [u8; 32]>,
+    paired: HashMap<blake3::Hash, [u8; 32]>,
+    admissions: HashMap<blake3::Hash, [u8; 32]>,
+    membership_revision: [u8; 32],
     by_device: HashMap<PublicKey, UserId>,
     by_pin: HashMap<blake3::Hash, PublicKey>,
     by_peer: HashMap<duplex_core::PeerId, PublicKey>,
@@ -448,6 +477,38 @@ impl WorkspaceState {
         self.member_by_device(device)
     }
 
+    pub fn route_key(&self, pin: &blake3::Hash) -> Option<[u8; 32]> {
+        self.routes
+            .get(pin)
+            .copied()
+            .filter(|_| self.is_active_pin(pin))
+    }
+
+    pub fn membership_revision(&self) -> [u8; 32] {
+        self.membership_revision
+    }
+
+    pub fn admission(&self, pin: &blake3::Hash) -> Option<[u8; 32]> {
+        self.admissions
+            .get(pin)
+            .copied()
+            .filter(|_| self.is_active_pin(pin))
+    }
+
+    pub fn can_pair(&self, local: PublicKey, pin: &blake3::Hash) -> bool {
+        self.owner.0 == local
+            && self.is_owner_device(&local)
+            && self.by_device.len() == 1
+            && !self.by_pin.contains_key(pin)
+    }
+
+    pub fn paired_key(&self, local: PublicKey, pin: &blake3::Hash) -> Option<[u8; 32]> {
+        self.paired
+            .get(pin)
+            .copied()
+            .filter(|_| self.can_pair(local, pin))
+    }
+
     pub fn is_active_pin(&self, pin: &blake3::Hash) -> bool {
         self.member_by_pin(pin).is_some()
     }
@@ -497,12 +558,26 @@ impl WorkspaceState {
 #[derive(Clone, Debug)]
 pub struct Ledger {
     events: Vec<Event>,
+    checkpoints: Vec<[u8; 32]>,
     by_hash: HashMap<[u8; 32], usize>,
     tips: BTreeSet<[u8; 32]>,
     state: WorkspaceState,
 }
 
+fn extend_checkpoint(checkpoints: &mut Vec<[u8; 32]>, event: &Event) {
+    let mut h = blake3::Hasher::new_derive_key("duplex/governance/prefix/v1");
+    h.update(checkpoints.last().unwrap_or(&[0; 32]));
+    h.update(&event.hash);
+    checkpoints.push(*h.finalize().as_bytes());
+}
+
 impl Ledger {
+    pub fn checkpoint(&self, count: usize) -> Option<[u8; 32]> {
+        count
+            .checked_sub(1)
+            .and_then(|i| self.checkpoints.get(i).copied())
+    }
+
     pub fn create_genesis(
         signer: &Signer,
         workspace_id: Uuid,
@@ -536,7 +611,12 @@ impl Ledger {
             .enumerate()
             .map(|(i, e)| (e.hash, i))
             .collect();
+        let mut checkpoints = Vec::with_capacity(ordered.len());
+        for event in &ordered {
+            extend_checkpoint(&mut checkpoints, event);
+        }
         Ok(Self {
+            checkpoints,
             events: ordered,
             by_hash,
             tips,
@@ -572,47 +652,96 @@ impl Ledger {
         self.by_hash.contains_key(hash)
     }
 
-    /// Creates, signs, validates, and appends a new governance event on top of current DAG tips.
-    pub fn append(&mut self, signer: &Signer, action: Action) -> Result<Event> {
-        let parents: Vec<[u8; 32]> = self.tips.iter().copied().collect();
-        let max_parent_height = parents
-            .iter()
-            .filter_map(|p| self.by_hash.get(p).map(|&i| self.events[i].height))
-            .max()
-            .unwrap_or(0);
-        let height = max_parent_height + 1;
-        let event = Event::sign(signer, parents, height, unix_now(), action);
-        self.merge(vec![event.clone()])?;
-        Ok(event)
+    pub fn position(&self, hash: &[u8; 32]) -> Option<usize> {
+        self.by_hash.get(hash).copied()
     }
 
-    /// Merges remote governance events into the ledger, verifying every hash, signature,
-    /// parent link, and permission rule. Returns the newly added events.
+    pub fn sign_actions(
+        &self,
+        signer: &Signer,
+        actions: impl IntoIterator<Item = Action>,
+    ) -> Vec<Event> {
+        let mut parents = self.tips();
+        let mut height = self.events.last().unwrap().height;
+        actions
+            .into_iter()
+            .map(|action| {
+                height += 1;
+                let ev = Event::sign(
+                    signer,
+                    std::mem::take(&mut parents),
+                    height,
+                    unix_now(),
+                    action,
+                );
+                parents.push(ev.hash);
+                ev
+            })
+            .collect()
+    }
+
+    pub fn append(&mut self, signer: &Signer, action: Action) -> Result<Event> {
+        let events = self.sign_actions(signer, [action]);
+        Ok(self.merge(events)?.pop().unwrap())
+    }
+
     pub fn merge(&mut self, incoming: Vec<Event>) -> Result<Vec<Event>> {
-        let mut added = Vec::new();
-        let mut combined = self.events.clone();
-        let mut seen: HashSet<[u8; 32]> = self.by_hash.keys().copied().collect();
-        for ev in incoming {
-            if seen.insert(ev.hash) {
-                added.push(ev.clone());
-                combined.push(ev);
-            }
-        }
-        if added.is_empty() {
-            return Ok(Vec::new());
-        }
-        let (ordered, tips, state) = verify_and_replay(combined)?;
-        if state.owner != self.state.owner || state.workspace_id != self.state.workspace_id {
-            return Err(Error::OwnerMismatch);
-        }
-        self.by_hash = ordered
-            .iter()
-            .enumerate()
-            .map(|(i, e)| (e.hash, i))
+        self.merge_persisted(incoming, |_, _| Ok(()))
+    }
+
+    /// Stage changes, persist the validated delta, then publish. A normal append
+    /// reuses the verified prefix. Only historical forks need a canonical replay.
+    pub fn merge_persisted<E: From<Error>>(
+        &mut self,
+        incoming: Vec<Event>,
+        persist: impl FnOnce(&[Event], &WorkspaceState) -> std::result::Result<(), E>,
+    ) -> std::result::Result<Vec<Event>, E> {
+        let mut seen = HashSet::new();
+        let mut added: Vec<_> = incoming
+            .into_iter()
+            .filter(|e| !self.contains(&e.hash) && seen.insert(e.hash))
             .collect();
-        self.events = ordered;
-        self.tips = tips;
+        if added.is_empty() {
+            return Ok(added);
+        }
+        added.sort_by_key(|e| (e.height, e.hash));
+        let last = self.events.last().unwrap();
+        if (added[0].height, added[0].hash) < (last.height, last.hash) {
+            let candidate = Self::from_events(self.events.iter().chain(&added).cloned().collect())?;
+            persist(&added, &candidate.state)?;
+            *self = candidate;
+            return Ok(added);
+        }
+        let mut state = self.state.clone();
+        let mut tips = self.tips.clone();
+        let mut heights = HashMap::new();
+        for event in &added {
+            event.verify_crypto()?;
+            let mut max = None;
+            for parent in &event.parents {
+                let height = self
+                    .position(parent)
+                    .map(|i| self.events[i].height)
+                    .or_else(|| heights.get(parent).copied())
+                    .ok_or(Error::MissingParent)?;
+                max = Some(max.unwrap_or(0).max(height));
+                tips.remove(parent);
+            }
+            if max.ok_or(Error::MissingParent)?.checked_add(1) != Some(event.height) {
+                return Err(Error::InvalidHeight.into());
+            }
+            apply_action(&mut state, event)?;
+            heights.insert(event.hash, event.height);
+            tips.insert(event.hash);
+        }
+        persist(&added, &state)?;
         self.state = state;
+        self.tips = tips;
+        for event in &added {
+            self.by_hash.insert(event.hash, self.events.len());
+            extend_checkpoint(&mut self.checkpoints, event);
+            self.events.push(event.clone());
+        }
         Ok(added)
     }
 }
@@ -695,6 +824,10 @@ fn verify_and_replay(
         owner: owner_uid,
         members: BTreeMap::new(),
         invites: BTreeMap::new(),
+        routes: HashMap::new(),
+        paired: HashMap::new(),
+        admissions: HashMap::new(),
+        membership_revision: first.hash,
         by_device: HashMap::new(),
         by_pin: HashMap::new(),
         by_peer: HashMap::new(),
@@ -725,6 +858,7 @@ fn verify_and_replay(
         },
     );
     index_device(&mut state, owner_uid, first.actor);
+    state.admissions.insert(first.actor.pin(), first.hash);
 
     for ev in &ordered[1..] {
         apply_action(&mut state, ev)?;
@@ -740,10 +874,30 @@ fn index_device(state: &mut WorkspaceState, user: UserId, device: PublicKey) {
 }
 
 fn apply_action(state: &mut WorkspaceState, ev: &Event) -> Result<()> {
-    let actor_uid = state.user_for_device(&ev.actor).ok_or(Error::Unauthorized)?;
+    let actor_uid = state
+        .user_for_device(&ev.actor)
+        .ok_or(Error::Unauthorized)?;
 
     match &ev.action {
         Action::Genesis { .. } => return Err(Error::MultipleGenesis),
+        Action::BindRoute { device, key } => {
+            let info = state
+                .member_by_device(device)
+                .and_then(|m| m.devices.get(device))
+                .ok_or(Error::UnknownDevice)?;
+            if *device != ev.actor
+                && (info.linked_by != ev.actor || state.routes.contains_key(&device.pin()))
+            {
+                return Err(Error::Unauthorized);
+            }
+            state.routes.insert(device.pin(), *key);
+        }
+        Action::PairDevice { device, key } => {
+            if actor_uid != state.owner || state.by_device.contains_key(device) {
+                return Err(Error::Unauthorized);
+            }
+            state.paired.insert(device.pin(), *key);
+        }
         Action::AcceptMember {
             member,
             display_name,
@@ -807,6 +961,7 @@ fn apply_action(state: &mut WorkspaceState, ev: &Event) -> Result<()> {
                 },
             );
             index_device(state, uid, *member);
+            state.admissions.insert(member.pin(), ev.hash);
         }
         Action::SetPermissions { user, permissions } => {
             if actor_uid != state.owner || *user == state.owner {
@@ -831,6 +986,7 @@ fn apply_action(state: &mut WorkspaceState, ev: &Event) -> Result<()> {
             entry.active = false;
             entry.permissions = Permissions::default();
             for dev in entry.devices.values_mut() {
+                state.routes.remove(&dev.public_key.pin());
                 dev.active = false;
             }
         }
@@ -909,6 +1065,7 @@ fn apply_action(state: &mut WorkspaceState, ev: &Event) -> Result<()> {
                 },
             );
             index_device(state, *user, *device);
+            state.admissions.insert(device.pin(), ev.hash);
         }
         Action::RevokeDevice { user, device } => {
             if actor_uid != *user && actor_uid != state.owner {
@@ -928,8 +1085,21 @@ fn apply_action(state: &mut WorkspaceState, ev: &Event) -> Result<()> {
             if active_count <= 1 {
                 return Err(Error::CannotRevokeLastDevice);
             }
+            state.routes.remove(&device.pin());
             dev.active = false;
         }
+    }
+    if matches!(
+        ev.action,
+        Action::AcceptMember { .. }
+            | Action::RemoveMember { .. }
+            | Action::LinkDevice { .. }
+            | Action::RevokeDevice { .. }
+    ) {
+        let mut h = blake3::Hasher::new_derive_key("duplex/membership/revision/v1");
+        h.update(&state.membership_revision);
+        h.update(&ev.hash);
+        state.membership_revision = *h.finalize().as_bytes();
     }
     Ok(())
 }

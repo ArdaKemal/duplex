@@ -9,7 +9,8 @@ use common::{ThreadRuntime, start_relay, wait_until};
 
 #[test]
 fn relay_invite_accept_delegate_and_chat_sync() -> Result<()> {
-    let dir = std::env::temp_dir().join(format!("duplex-relay-test-{}", duplex_core::Uuid::new_v4()));
+    let dir =
+        std::env::temp_dir().join(format!("duplex-relay-test-{}", duplex_core::Uuid::new_v4()));
     fs::create_dir_all(&dir)?;
     let rt: Arc<dyn Runtime> = Arc::new(ThreadRuntime);
 
@@ -63,9 +64,13 @@ fn relay_invite_accept_delegate_and_chat_sync() -> Result<()> {
     let mut bad_invite = InviteCode::parse(&link)?;
     bad_invite.token[0] ^= 0xff;
     b_node.request_join(bad_invite, "Bob".into())?;
-    assert!(wait_until(Duration::from_secs(8), || {
-        matches!(b_node.join_status(), JoinStatus::Failed(_))
-    }), "Expected an unreachable invite, got {:?}", b_node.join_status());
+    assert!(
+        wait_until(Duration::from_secs(8), || {
+            matches!(b_node.join_status(), JoinStatus::Failed(_))
+        }),
+        "Expected an unreachable invite, got {:?}",
+        b_node.join_status()
+    );
     assert!(a_node.pending_requests().is_empty());
 
     // 6. Now Bob uses the real invite link -> automatic join request arrives at Alice.
@@ -109,24 +114,36 @@ fn relay_invite_accept_delegate_and_chat_sync() -> Result<()> {
     // taking both TCP connections down before sending a multi-packet message.
     let alice = a_node.local_public_key().peer_id();
     let bob = b_pk.peer_id();
-    assert!(wait_until(Duration::from_secs(6), || {
-        a_node.changes().peer_route(bob) == Some(PeerRoute::Direct)
-            && b_node.changes().peer_route(alice) == Some(PeerRoute::Direct)
-    }), "ICE did not nominate a direct path");
+    assert!(
+        wait_until(Duration::from_secs(6), || {
+            a_node.changes().peer_route(bob) == Some(PeerRoute::Direct)
+                && b_node.changes().peer_route(alice) == Some(PeerRoute::Direct)
+        }),
+        "ICE did not nominate a direct path"
+    );
     a_node.set_relay_url(String::new())?;
     b_node.set_relay_url(String::new())?;
-    assert!(wait_until(Duration::from_secs(2), || !a_node.relay_connected() && !b_node.relay_connected()));
+    assert!(wait_until(Duration::from_secs(2), || !a_node
+        .relay_connected()
+        && !b_node.relay_connected()));
     let body = "direct UDP ".repeat(1024);
     let sent = a_chat.send(a_chan, &body, None, &[])?;
     a_node.changes().wake();
-    assert!(wait_until(Duration::from_secs(5), || {
-        let db = Chat::open(&b_db_path).unwrap();
-        db.history(db.channels().unwrap()[0].id, None, 10).unwrap().iter()
-            .any(|m| m.id == sent && m.body == body)
-    }), "direct sync stalled with the relay disconnected");
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            let db = Chat::open(&b_db_path).unwrap();
+            db.history(db.channels().unwrap()[0].id, None, 10)
+                .unwrap()
+                .iter()
+                .any(|m| m.id == sent && m.body == body)
+        }),
+        "direct sync stalled with the relay disconnected"
+    );
     a_node.set_relay_url(relay_addr.clone())?;
     b_node.set_relay_url(relay_addr.clone())?;
-    assert!(wait_until(Duration::from_secs(5), || a_node.relay_connected() && b_node.relay_connected()));
+    assert!(wait_until(Duration::from_secs(5), || a_node
+        .relay_connected()
+        && b_node.relay_connected()));
 
     // 9. Alice grants Bob permission to accept users -> gossips to Bob.
     a_node.set_member_permissions(UserId(b_pk), Permissions { accept_users: true })?;
@@ -139,7 +156,10 @@ fn relay_invite_accept_delegate_and_chat_sync() -> Result<()> {
 
     // 10. Bob invites and accepts Carol -> gossips back to Alice!
     let delegated = a_node.create_invite(None, Some(1))?;
-    assert_eq!(InviteCode::parse(&delegated.to_link()?)?.fallbacks, vec![b_pk.pin()]);
+    assert_eq!(
+        InviteCode::parse(&delegated.to_link()?)?.fallbacks,
+        vec![b_pk.pin()]
+    );
     let bob_invite = b_node.create_invite(None, Some(1))?;
     let c_id = Identity::load(&dir.join("c.pk8"))?;
     let c_pk = c_id.public_key();
@@ -280,6 +300,88 @@ fn relay_invite_accept_delegate_and_chat_sync() -> Result<()> {
     a_node.close();
     b_node.close();
     c_node.close();
+    let _ = fs::remove_dir_all(dir);
+    Ok(())
+}
+
+#[test]
+fn join_and_reconnect_beyond_single_frame_limit() -> Result<()> {
+    use duplex_governance::Action;
+    let dir = std::env::temp_dir().join(format!("duplex-large-{}", duplex_core::Uuid::new_v4()));
+    fs::create_dir_all(&dir)?;
+    let rt: Arc<dyn Runtime> = Arc::new(ThreadRuntime);
+    let relay = start_relay(rt.clone())?;
+    let alice = Identity::load(&dir.join("alice.pk8"))?;
+    let bob = Identity::load(&dir.join("bob.pk8"))?;
+    let (alice_pk, bob_pk) = (alice.public_key(), bob.public_key());
+    let mut db = Chat::open(dir.join("alice.db"))?;
+    let ledger = db.ensure_governance(alice.signer(), "Alice", "Laptop")?;
+    let history = ledger.sign_actions(
+        alice.signer(),
+        (0..3000).map(|n| Action::SetDisplayName {
+            user: UserId(alice_pk),
+            display_name: format!("Alice {n}"),
+        }),
+    );
+    assert!(serde_json::to_vec(&history)?.len() > 2 * 1024 * 1024);
+    db.save_governance_events(&history)?;
+    let bind = |identity, path, pins| {
+        Node::bind_with_options(
+            "127.0.0.1:0".parse()?,
+            identity,
+            pins,
+            Some(relay.clone()),
+            None,
+            dir.join(path),
+            rt.clone(),
+            |_| {},
+        )
+    };
+    let a = bind(alice, "alice.db", vec![bob_pk.pin()])?;
+    let b = bind(bob, "bob.db", vec![])?;
+    rt.spawn(Box::pin(a.clone().listen()));
+    rt.spawn(Box::pin(b.clone().listen()));
+    b.request_join(a.create_invite(None, Some(1))?, "Bob".into())?;
+    let timeout = Duration::from_secs(30);
+    assert!(wait_until(timeout, || !a.pending_requests().is_empty()));
+    a.accept_join_request(bob_pk)?;
+    assert!(
+        wait_until(timeout, || matches!(
+            b.join_status(),
+            JoinStatus::Accepted { .. }
+        )),
+        "{:?}",
+        b.join_status()
+    );
+    assert!(wait_until(timeout, || b
+        .changes()
+        .online(alice_pk.peer_id())));
+    b.close();
+    assert!(wait_until(timeout, || !a
+        .changes()
+        .online(bob_pk.peer_id())));
+    b.set_relay_url(String::new())?;
+    a.set_display_name("Alice updated".into())?;
+    let b = bind(Identity::load(&dir.join("bob.pk8"))?, "bob.db", vec![])?;
+    rt.spawn(Box::pin(b.clone().listen()));
+    assert!(wait_until(timeout, || b
+        .workspace_state()
+        .member(&UserId(alice_pk))
+        .unwrap()
+        .display_name
+        == "Alice updated"));
+    a.remove_member(UserId(bob_pk))?;
+    assert!(!a.workspace_state().is_active_pin(&bob_pk.pin()));
+    let result = futures_lite::future::block_on(a.connect(b.address()?, bob_pk.pin()));
+    assert!(
+        result.unwrap_err().to_string().contains("Unknown peer"),
+        "configured pin bypassed removal"
+    );
+    let persisted = db.stored_governance()?.unwrap();
+    assert!(!persisted.state().is_active_pin(&bob_pk.pin()));
+    a.close();
+    b.close();
+    drop(db);
     let _ = fs::remove_dir_all(dir);
     Ok(())
 }

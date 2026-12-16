@@ -1,4 +1,6 @@
 mod admission;
+mod persistence;
+mod replication;
 pub(super) use admission::Admission;
 
 use super::*;
@@ -16,7 +18,6 @@ use std::{
     time::Instant,
 };
 
-pub(super) const TAG_GOVERNANCE: u8 = 4;
 const MAX_JOIN_FRAME: usize = 2 * 1024 * 1024;
 const RATE_LIMIT_WINDOW: Duration = Duration::from_secs(60);
 const RATE_LIMIT_MAX_FAILS: u32 = 8;
@@ -26,6 +27,7 @@ const LINK_TOKEN_TTL_SECS: i64 = 600;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingLinkRequest {
     pub device: PublicKey,
+    pub route_key: [u8; 32],
     pub device_name: String,
     pub requested_at: i64,
 }
@@ -52,12 +54,13 @@ pub enum JoinStatus {
 
 #[derive(Clone, Debug)]
 enum JoinDecision {
-    Accepted(Vec<Event>),
+    Accepted,
     Declined,
 }
 
 #[derive(Serialize, Deserialize)]
 struct JoinWireRequest {
+    route_key: [u8; 32],
     workspace_id: Uuid,
     display_name: String,
     #[serde(default)]
@@ -66,6 +69,7 @@ struct JoinWireRequest {
 
 #[derive(Serialize, Deserialize)]
 struct LinkWireRequest {
+    route_key: [u8; 32],
     workspace_id: Uuid,
     user_id: UserId,
     device_name: String,
@@ -74,19 +78,17 @@ struct LinkWireRequest {
 #[derive(Serialize, Deserialize)]
 enum JoinWireReply {
     Pending,
-    Accepted { events: Vec<Event> },
+    Accepted,
     Declined,
     Rejected(String),
 }
 
-#[derive(Serialize, Deserialize)]
-struct GovWireEvents {
-    events: Vec<Event>,
-}
-
 pub(super) struct GovernanceHub {
     pub(super) ledger: RwLock<Ledger>,
-    pub(super) legacy_trusted: RwLock<HashSet<Pin>>,
+    pub(super) configured: HashSet<Pin>,
+    pub(super) local: PublicKey,
+    pub(super) route_key: crate::rendezvous::RouteKey,
+    changed: event_listener::Event,
     pub(super) pending: RwLock<HashMap<PublicKey, PendingJoinRequest>>,
     waiters: Mutex<HashMap<PublicKey, Sender<JoinDecision>>>,
     /// Active ephemeral link tokens created by this device: token_hash -> expires_at.
@@ -102,13 +104,18 @@ pub(super) struct GovernanceHub {
 impl GovernanceHub {
     pub(super) fn new(
         ledger: Ledger,
-        legacy_trusted: Vec<Pin>,
+        configured: Vec<Pin>,
+        local: PublicKey,
+        route_key: crate::rendezvous::RouteKey,
         pending_list: Vec<PendingJoinRequest>,
     ) -> Arc<Self> {
         let pending = pending_list.into_iter().map(|r| (r.pubkey, r)).collect();
         Arc::new(Self {
             ledger: RwLock::new(ledger),
-            legacy_trusted: RwLock::new(legacy_trusted.into_iter().collect()),
+            configured: configured.into_iter().collect(),
+            local,
+            route_key,
+            changed: event_listener::Event::new(),
             pending: RwLock::new(pending),
             waiters: Mutex::new(HashMap::new()),
             link_tokens: Mutex::new(HashMap::new()),
@@ -122,10 +129,24 @@ impl GovernanceHub {
     }
 
     pub(super) fn is_trusted(&self, pin: &Pin) -> bool {
-        if self.legacy_trusted.read().unwrap().contains(pin) {
-            return true;
-        }
-        self.ledger.read().unwrap().state().is_active_pin(pin)
+        let ledger = self.ledger.read().unwrap();
+        self.authorized(ledger.state(), pin)
+    }
+
+    fn authorized(&self, state: &WorkspaceState, pin: &Pin) -> bool {
+        state.is_active_pin(&self.local.pin())
+            && (state.is_active_pin(pin)
+                || (self.configured.contains(pin) && state.paired_key(self.local, pin).is_some()))
+    }
+
+    pub(super) fn can_bootstrap(&self, pin: &Pin) -> bool {
+        self.configured.contains(pin)
+            && self
+                .ledger
+                .read()
+                .unwrap()
+                .state()
+                .can_pair(self.local, pin)
     }
 
     fn check_rate_limit(&self, pin: Pin) -> bool {
@@ -249,42 +270,35 @@ impl Node {
             );
             let owner = state.owner_pin();
             let me = self.identity.fingerprint();
-            let fallbacks = state.active_device_pins().into_iter()
+            let fallbacks = state
+                .active_device_pins()
+                .into_iter()
                 .filter(|p| {
-                    *p != owner && *p != me
+                    *p != owner
+                        && *p != me
                         && state.member_by_pin(p).is_some_and(|m| m.can_accept_users())
                 })
                 .take(duplex_governance::MAX_FALLBACKS)
                 .collect();
             (state.workspace_id, owner, fallbacks)
         };
-        let mut invite = InviteCode::generate(ws_id, owner_pin, self.identity.fingerprint(), relay)?;
+        let mut invite =
+            InviteCode::generate(ws_id, owner_pin, self.identity.fingerprint(), relay)?;
         invite.fallbacks = fallbacks;
         let expires_at = expires_in_secs.map(|s| unix_now().saturating_add(s));
-        let event = {
-            let mut ledger = self.gov.ledger.write().unwrap();
-            ledger.append(
-                self.identity.signer(),
-                Action::PublishInvite {
-                    invite_id: invite.invite_id(),
-                    code_hash: invite.code_hash(),
-                    expires_at,
-                    max_uses,
-                },
-            )?
-        };
-        Chat::open(&self.path)?.save_governance_events(&[event])?;
+        self.commit_actions([Action::PublishInvite {
+            invite_id: invite.invite_id(),
+            code_hash: invite.code_hash(),
+            expires_at,
+            max_uses,
+        }])?;
         self.broadcast_governance();
         (self.received)(Update::Governance);
         Ok(invite)
     }
 
     pub fn revoke_invite(self: &Arc<Self>, invite_id: [u8; 16]) -> Result<()> {
-        let event = {
-            let mut ledger = self.gov.ledger.write().unwrap();
-            ledger.append(self.identity.signer(), Action::RevokeInvite { invite_id })?
-        };
-        Chat::open(&self.path)?.save_governance_events(&[event])?;
+        self.commit_actions([Action::RevokeInvite { invite_id }])?;
         self.broadcast_governance();
         (self.received)(Update::Governance);
         Ok(())
@@ -299,28 +313,22 @@ impl Node {
             .get(&pubkey)
             .cloned()
             .context("Join request no longer pending")?;
-        let (event, all_events) = {
-            let mut ledger = self.gov.ledger.write().unwrap();
-            let ev = ledger.append(
-                self.identity.signer(),
-                Action::AcceptMember {
-                    member: req.pubkey,
-                    display_name: req.display_name.clone(),
-                    device_name: "Primary device".into(),
-                    invite_id: req.invite_id,
-                    approval: Approval::Direct,
-                },
-            )?;
-            (ev, ledger.events().to_vec())
-        };
-        let mut db = Chat::open(&self.path)?;
-        db.save_governance_events(&[event])?;
-        db.remove_pending_join_request(&pubkey)?;
-        self.gov.pending.write().unwrap().remove(&pubkey);
-
-        if let Some(waiter) = self.gov.waiters.lock().unwrap().remove(&pubkey) {
-            let _ = waiter.try_send(JoinDecision::Accepted(all_events));
-        }
+        let key = req.route_key;
+        self.gov.route_key.validate(key)?;
+        self.commit_actions([
+            Action::AcceptMember {
+                member: req.pubkey,
+                display_name: req.display_name,
+                device_name: "Primary device".into(),
+                invite_id: req.invite_id,
+                approval: Approval::Direct,
+            },
+            Action::BindRoute {
+                device: pubkey,
+                key,
+            },
+        ])?;
+        self.disconnect_inactive();
         self.broadcast_governance();
         self.ensure_member_dialers();
         (self.received)(Update::Governance);
@@ -328,8 +336,8 @@ impl Node {
     }
 
     pub fn decline_join_request(self: &Arc<Self>, pubkey: PublicKey) -> Result<()> {
-        self.gov.pending.write().unwrap().remove(&pubkey);
         Chat::open(&self.path)?.remove_pending_join_request(&pubkey)?;
+        self.gov.pending.write().unwrap().remove(&pubkey);
         if let Some(waiter) = self.gov.waiters.lock().unwrap().remove(&pubkey) {
             let _ = waiter.try_send(JoinDecision::Declined);
         }
@@ -378,24 +386,24 @@ impl Node {
         let user = self
             .local_user_id()
             .context("Local device is not active in this workspace")?;
-        let (event, all_events) = {
-            let mut ledger = self.gov.ledger.write().unwrap();
-            let ev = ledger.append(
-                self.identity.signer(),
-                Action::LinkDevice {
-                    user,
-                    device: req.device,
-                    device_name: req.device_name,
-                },
-            )?;
-            (ev, ledger.events().to_vec())
-        };
-        Chat::open(&self.path)?.save_governance_events(&[event])?;
+        self.gov.route_key.validate(req.route_key)?;
+        self.commit_actions([
+            Action::LinkDevice {
+                user,
+                device: req.device,
+                device_name: req.device_name,
+            },
+            Action::BindRoute {
+                device,
+                key: req.route_key,
+            },
+        ])?;
         self.gov.pending_links.write().unwrap().remove(&device);
 
         if let Some(waiter) = self.gov.link_waiters.lock().unwrap().remove(&device) {
-            let _ = waiter.try_send(JoinDecision::Accepted(all_events));
+            let _ = waiter.try_send(JoinDecision::Accepted);
         }
+        self.disconnect_inactive();
         self.broadcast_governance();
         self.ensure_member_dialers();
         (self.received)(Update::Governance);
@@ -412,15 +420,8 @@ impl Node {
     }
 
     pub fn revoke_device(self: &Arc<Self>, user: UserId, device: PublicKey) -> Result<()> {
-        let event = {
-            let mut ledger = self.gov.ledger.write().unwrap();
-            ledger.append(
-                self.identity.signer(),
-                Action::RevokeDevice { user, device },
-            )?
-        };
-        Chat::open(&self.path)?.save_governance_events(&[event])?;
-        self.disconnect_peer(device.peer_id());
+        self.commit_actions([Action::RevokeDevice { user, device }])?;
+        self.disconnect_inactive();
         self.broadcast_governance();
         (self.received)(Update::Governance);
         Ok(())
@@ -431,37 +432,15 @@ impl Node {
         user: UserId,
         permissions: Permissions,
     ) -> Result<()> {
-        let event = {
-            let mut ledger = self.gov.ledger.write().unwrap();
-            ledger.append(
-                self.identity.signer(),
-                Action::SetPermissions { user, permissions },
-            )?
-        };
-        Chat::open(&self.path)?.save_governance_events(&[event])?;
+        self.commit_actions([Action::SetPermissions { user, permissions }])?;
         self.broadcast_governance();
         (self.received)(Update::Governance);
         Ok(())
     }
 
     pub fn remove_member(self: &Arc<Self>, user: UserId) -> Result<()> {
-        let devices_to_drop: Vec<PeerId> = self
-            .gov
-            .ledger
-            .read()
-            .unwrap()
-            .state()
-            .member(&user)
-            .map(|m| m.active_devices().iter().map(|d| d.public_key.peer_id()).collect())
-            .unwrap_or_default();
-        let event = {
-            let mut ledger = self.gov.ledger.write().unwrap();
-            ledger.append(self.identity.signer(), Action::RemoveMember { user })?
-        };
-        Chat::open(&self.path)?.save_governance_events(&[event])?;
-        for pid in devices_to_drop {
-            self.disconnect_peer(pid);
-        }
+        self.commit_actions([Action::RemoveMember { user }])?;
+        self.disconnect_inactive();
         self.broadcast_governance();
         (self.received)(Update::Governance);
         Ok(())
@@ -471,17 +450,10 @@ impl Node {
         let user = self
             .local_user_id()
             .context("Local device is not active in this workspace")?;
-        let event = {
-            let mut ledger = self.gov.ledger.write().unwrap();
-            ledger.append(
-                self.identity.signer(),
-                Action::SetDisplayName {
-                    user,
-                    display_name: name,
-                },
-            )?
-        };
-        Chat::open(&self.path)?.save_governance_events(&[event])?;
+        self.commit_actions([Action::SetDisplayName {
+            user,
+            display_name: name,
+        }])?;
         self.broadcast_governance();
         (self.received)(Update::Governance);
         Ok(())
@@ -560,12 +532,7 @@ impl Node {
         *self.gov.join_generation.lock().unwrap() == epoch
     }
 
-    async fn run_join_loop(
-        self: Arc<Self>,
-        epoch: u64,
-        invite: InviteCode,
-        display_name: String,
-    ) {
+    async fn run_join_loop(self: Arc<Self>, epoch: u64, invite: InviteCode, display_name: String) {
         while self.is_join_current(epoch) {
             if !self.router.wait_connected(Duration::from_secs(6)).await {
                 if !self.is_join_current(epoch) {
@@ -671,6 +638,7 @@ impl Node {
         self.start_rendezvous(&connection, Admission::Invite(invite.token), async {
             let (mut send, recv) = connection.open_bi().await?;
             let req = JoinWireRequest {
+                route_key: self.gov.route_key.public,
                 workspace_id: invite.workspace_id,
                 display_name: display_name.to_owned(),
                 device_name: default_local_device_name(),
@@ -688,7 +656,8 @@ impl Node {
                 None,
             )
             .await
-        }).await
+        })
+        .await
     }
 
     async fn try_link_peer(
@@ -697,7 +666,9 @@ impl Node {
         link: &LinkCode,
         device_name: &str,
     ) -> Result<bool> {
-        let route = self.router.bootstrap(link.token_hash(), link.host_device_pin)?;
+        let route = self
+            .router
+            .bootstrap(link.token_hash(), link.host_device_pin)?;
         let addr = route.addr;
         let connecting = self.endpoint.connect_with(
             self.identity.client_peer(link.host_device_pin)?,
@@ -716,6 +687,7 @@ impl Node {
         self.start_rendezvous(&connection, Admission::Link(link.token), async {
             let (mut send, recv) = connection.open_bi().await?;
             let req = LinkWireRequest {
+                route_key: self.gov.route_key.public,
                 workspace_id: link.workspace_id,
                 user_id: link.user_id,
                 device_name: device_name.to_owned(),
@@ -733,7 +705,8 @@ impl Node {
                 Some(link.user_id),
             )
             .await
-        }).await
+        })
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -766,8 +739,21 @@ impl Node {
                     };
                     (self.received)(Update::Governance);
                 }
-                JoinWireReply::Accepted { events } => {
-                    let ledger = Ledger::from_events_anchored(events, owner_pin)?;
+                JoinWireReply::Accepted => {
+                    let ledger =
+                        future::race(replication::read_accepted(&mut recv, owner_pin), async {
+                            Timer::after(Duration::from_secs(300)).await;
+                            anyhow::bail!("Governance transfer timed out")
+                        })
+                        .await?;
+                    if !self.is_join_current(epoch) {
+                        return Ok(true);
+                    }
+                    ensure!(
+                        ledger.state().route_key(&self.identity.fingerprint())
+                            == Some(self.gov.route_key.public),
+                        "Rendezvous key mismatch"
+                    );
                     ensure!(
                         ledger.state().workspace_id == workspace_id,
                         "Workspace ID mismatch in accepted chain"
@@ -781,8 +767,12 @@ impl Node {
                         ensure!(linked_uid == expected, "Linked user ID mismatch");
                     }
                     let ws_name = ledger.state().workspace_name.clone();
-                    Chat::open(&self.path)?.adopt_workspace(&ledger, relay)?;
-                    *self.gov.ledger.write().unwrap() = ledger;
+                    {
+                        let mut live = self.gov.ledger.write().unwrap();
+                        Chat::open(&self.path)?.adopt_workspace(&ledger, relay)?;
+                        *live = ledger;
+                    }
+                    self.disconnect_inactive();
                     self.gov.pending.write().unwrap().clear();
                     self.gov.pending_links.write().unwrap().clear();
                     *self.gov.join_status.write().unwrap() = JoinStatus::Accepted {
@@ -831,7 +821,7 @@ impl Node {
         enum Check {
             WrongWorkspace,
             NotApprover,
-            AlreadyMember(Vec<Event>),
+            AlreadyMember,
             ValidInvite([u8; 16]),
             InvalidInvite,
         }
@@ -841,7 +831,7 @@ impl Node {
             if state.workspace_id != req.workspace_id {
                 Check::WrongWorkspace
             } else if state.is_active_pin(&pin) {
-                Check::AlreadyMember(ledger.events().to_vec())
+                Check::AlreadyMember
             } else if !state.can_accept_device(&self.identity.public_key()) {
                 Check::NotApprover
             } else if let Some(id) = state.validate_invite_token(&token, unix_now()) {
@@ -854,8 +844,11 @@ impl Node {
         let invite_id = match check {
             Check::WrongWorkspace => {
                 self.gov.record_failed_join(pin);
-                write_join_frame(&mut send, &JoinWireReply::Rejected("Wrong workspace".into()))
-                    .await?;
+                write_join_frame(
+                    &mut send,
+                    &JoinWireReply::Rejected("Wrong workspace".into()),
+                )
+                .await?;
                 let _ = send.finish();
                 return Ok(());
             }
@@ -868,8 +861,8 @@ impl Node {
                 let _ = send.finish();
                 return Ok(());
             }
-            Check::AlreadyMember(events) => {
-                write_join_frame(&mut send, &JoinWireReply::Accepted { events }).await?;
+            Check::AlreadyMember => {
+                self.send_accepted(&mut send).await?;
                 let _ = send.finish();
                 return Ok(());
             }
@@ -893,33 +886,32 @@ impl Node {
             display_name.chars().take(64).collect()
         };
 
+        self.gov.route_key.validate(req.route_key)?;
         let pending = PendingJoinRequest {
+            route_key: req.route_key,
             pubkey,
             display_name,
             invite_id,
             requested_at: unix_now(),
         };
         Chat::open(&self.path)?.upsert_pending_join_request(&pending)?;
-        self.gov.pending.write().unwrap().insert(pubkey, pending);
         let (tx, rx) = async_channel::bounded(1);
         self.gov.waiters.lock().unwrap().insert(pubkey, tx);
+        self.gov.pending.write().unwrap().insert(pubkey, pending);
         (self.received)(Update::Governance);
 
         write_join_frame(&mut send, &JoinWireReply::Pending).await?;
 
-        let decision = future::race(
-            async { rx.recv().await.ok() },
-            async {
-                connection.closed().await;
-                None
-            },
-        )
+        let decision = future::race(async { rx.recv().await.ok() }, async {
+            connection.closed().await;
+            None
+        })
         .await;
 
         if let Some(decision) = decision {
             match decision {
-                JoinDecision::Accepted(events) => {
-                    write_join_frame(&mut send, &JoinWireReply::Accepted { events }).await?;
+                JoinDecision::Accepted => {
+                    self.send_accepted(&mut send).await?;
                 }
                 JoinDecision::Declined => {
                     write_join_frame(&mut send, &JoinWireReply::Declined).await?;
@@ -951,7 +943,7 @@ impl Node {
         enum Check {
             WrongWorkspace,
             WrongUser,
-            AlreadyLinked(Vec<Event>),
+            AlreadyLinked,
             DeviceInUse,
             ValidToken,
             InvalidToken,
@@ -965,7 +957,7 @@ impl Node {
             } else if my_uid != Some(req.user_id) {
                 Check::WrongUser
             } else if state.user_for_device(&device_pk) == Some(req.user_id) {
-                Check::AlreadyLinked(ledger.events().to_vec())
+                Check::AlreadyLinked
             } else if state.user_for_device(&device_pk).is_some() {
                 Check::DeviceInUse
             } else if self.gov.validate_link_token(&token, unix_now()) {
@@ -978,8 +970,11 @@ impl Node {
         match check {
             Check::WrongWorkspace => {
                 self.gov.record_failed_join(pin);
-                write_join_frame(&mut send, &JoinWireReply::Rejected("Wrong workspace".into()))
-                    .await?;
+                write_join_frame(
+                    &mut send,
+                    &JoinWireReply::Rejected("Wrong workspace".into()),
+                )
+                .await?;
                 let _ = send.finish();
                 return Ok(());
             }
@@ -993,8 +988,8 @@ impl Node {
                 let _ = send.finish();
                 return Ok(());
             }
-            Check::AlreadyLinked(events) => {
-                write_join_frame(&mut send, &JoinWireReply::Accepted { events }).await?;
+            Check::AlreadyLinked => {
+                self.send_accepted(&mut send).await?;
                 let _ = send.finish();
                 return Ok(());
             }
@@ -1027,7 +1022,9 @@ impl Node {
             device_name.chars().take(64).collect()
         };
 
+        self.gov.route_key.validate(req.route_key)?;
         let pending = PendingLinkRequest {
+            route_key: req.route_key,
             device: device_pk,
             device_name,
             requested_at: unix_now(),
@@ -1043,19 +1040,16 @@ impl Node {
 
         write_join_frame(&mut send, &JoinWireReply::Pending).await?;
 
-        let decision = future::race(
-            async { rx.recv().await.ok() },
-            async {
-                connection.closed().await;
-                None
-            },
-        )
+        let decision = future::race(async { rx.recv().await.ok() }, async {
+            connection.closed().await;
+            None
+        })
         .await;
 
         if let Some(decision) = decision {
             match decision {
-                JoinDecision::Accepted(events) => {
-                    write_join_frame(&mut send, &JoinWireReply::Accepted { events }).await?;
+                JoinDecision::Accepted => {
+                    self.send_accepted(&mut send).await?;
                 }
                 JoinDecision::Declined => {
                     write_join_frame(&mut send, &JoinWireReply::Declined).await?;
@@ -1067,98 +1061,9 @@ impl Node {
         Ok(())
     }
 
-    pub(super) async fn send_governance_snapshot(&self, connection: &Connection) {
-        let events = self.gov.ledger.read().unwrap().events().to_vec();
-        let _ = send_gov_events(connection, &events).await;
-    }
-
-    pub(super) fn broadcast_governance(self: &Arc<Self>) {
+    fn broadcast_governance(&self) {
         self.router.refresh_routes();
-        let events = self.gov.ledger.read().unwrap().events().to_vec();
-        let conns: Vec<Connection> = self
-            .changes
-            .1
-            .read()
-            .unwrap()
-            .values()
-            .filter_map(|list| list.last().cloned())
-            .collect();
-        for conn in conns {
-            let events = events.clone();
-            self.runtime.spawn(Box::pin(async move {
-                let _ = send_gov_events(&conn, &events).await;
-            }));
-        }
-    }
-
-    pub(super) async fn handle_governance_stream(self: &Arc<Self>, recv: &mut RecvStream) {
-        let mut len_buf = [0u8; 4];
-        if recv.read_exact(&mut len_buf).await.is_err() {
-            return;
-        }
-        let n = u32::from_be_bytes(len_buf) as usize;
-        if n == 0 || n > MAX_JOIN_FRAME {
-            return;
-        }
-        let mut buf = vec![0u8; n];
-        if recv.read_exact(&mut buf).await.is_err() {
-            return;
-        }
-        let Ok(msg) = serde_json::from_slice::<GovWireEvents>(&buf) else {
-            return;
-        };
-        let added = {
-            let mut ledger = self.gov.ledger.write().unwrap();
-            match ledger.merge(msg.events) {
-                Ok(added) => added,
-                Err(e) => {
-                    eprintln!("Rejected invalid governance events: {e}");
-                    return;
-                }
-            }
-        };
-        if added.is_empty() {
-            return;
-        }
-        if let Ok(mut db) = Chat::open(&self.path) {
-            let _ = db.save_governance_events(&added);
-            let state = self.gov.ledger.read().unwrap().state().clone();
-            let mut pending = self.gov.pending.write().unwrap();
-            let accepted_keys: Vec<PublicKey> = pending
-                .keys()
-                .copied()
-                .filter(|k| state.member_by_device(k).is_some())
-                .collect();
-            for k in accepted_keys {
-                pending.remove(&k);
-                let _ = db.remove_pending_join_request(&k);
-                if let Some(waiter) = self.gov.waiters.lock().unwrap().remove(&k) {
-                    let all = self.gov.ledger.read().unwrap().events().to_vec();
-                    let _ = waiter.try_send(JoinDecision::Accepted(all));
-                }
-            }
-        }
-        // Disconnect any devices that were revoked or whose owning member was removed.
-        let online_peers = self.changes.online_peers();
-        for peer in online_peers {
-            let still_active = {
-                let ledger = self.gov.ledger.read().unwrap();
-                ledger.state().member_by_peer(peer).is_some()
-                    || self
-                        .gov
-                        .legacy_trusted
-                        .read()
-                        .unwrap()
-                        .iter()
-                        .any(|p| peer_id(p) == peer)
-            };
-            if !still_active {
-                self.disconnect_peer(peer);
-            }
-        }
-        self.ensure_member_dialers();
-        self.broadcast_governance();
-        (self.received)(Update::Governance);
+        self.gov.changed.notify(usize::MAX);
     }
 
     /// Spawns background relay dialer tasks for every active device across all members (including our other devices).
@@ -1245,7 +1150,11 @@ pub(crate) fn default_local_device_name() -> String {
     std::env::var("COMPUTERNAME")
         .ok()
         .filter(|s| !s.trim().is_empty())
-        .or_else(|| std::env::var("HOSTNAME").ok().filter(|s| !s.trim().is_empty()))
+        .or_else(|| {
+            std::env::var("HOSTNAME")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })
         .unwrap_or_else(|| "Primary device".to_owned())
 }
 
@@ -1265,19 +1174,6 @@ async fn read_join_frame<T: for<'de> Deserialize<'de>>(recv: &mut RecvStream) ->
     let mut buf = vec![0u8; n];
     recv.read_exact(&mut buf).await?;
     Ok(serde_json::from_slice(&buf)?)
-}
-
-async fn send_gov_events(conn: &Connection, events: &[Event]) -> Result<()> {
-    let body = serde_json::to_vec(&GovWireEvents {
-        events: events.to_vec(),
-    })?;
-    ensure!(body.len() <= MAX_JOIN_FRAME, "Governance frame too large");
-    let mut send = conn.open_uni().await?;
-    send.write_all(&[TAG_GOVERNANCE]).await?;
-    send.write_all(&(body.len() as u32).to_be_bytes()).await?;
-    send.write_all(&body).await?;
-    send.finish()?;
-    Ok(())
 }
 
 // Convenience methods on `Changes` so the UI never needs to pass `Arc<Node>` around separately.

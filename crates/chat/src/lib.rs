@@ -128,6 +128,7 @@ impl Chat {
         } else {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             tx.execute_batch(include_str!("schema.sql"))?;
+            governance::ensure_tables(&tx)?;
             if tx.execute(
                 "INSERT OR IGNORE INTO local VALUES(1,?,?)",
                 params![WorkspaceId::generate().0, PeerId::generate().0],

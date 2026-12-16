@@ -2,10 +2,12 @@
 //! Only the derived verification keys and challenge proofs leave this module.
 use crate::{Pin, governance::GovernanceHub};
 use anyhow::{Result, anyhow};
+use aws_lc_rs::agreement;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use duplex_governance::PublicKey;
 use duplex_relay::{Frame, Route, auth_message};
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 pub(super) const PERIOD: i64 = 900;
 
@@ -31,18 +33,62 @@ fn derive(secret: &[u8; 32], pin: Pin, epoch: i64) -> Result<Ed25519KeyPair> {
     pair(h.finalize().as_bytes())
 }
 
-// Manual pairings share no ledger. This masks fingerprints on the wire,
-// but someone with both public pins can reconstruct these legacy routes.
-fn manual(a: Pin, b: Pin) -> [u8; 32] {
-    let mut h = blake3::Hasher::new_derive_key("duplex/relay/v2/manual");
-    let (a, b) = if a.as_bytes() < b.as_bytes() {
-        (a, b)
-    } else {
-        (b, a)
-    };
-    h.update(a.as_bytes());
-    h.update(b.as_bytes());
-    *h.finalize().as_bytes()
+/// Independent from the signing identity. Only the public half is in the DAG.
+pub(super) struct RouteKey {
+    secret: agreement::PrivateKey,
+    pub public: [u8; 32],
+}
+
+impl RouteKey {
+    pub fn new(seed: [u8; 32]) -> Result<Self> {
+        let secret = agreement::PrivateKey::from_private_key(&agreement::X25519, &seed)
+            .map_err(|_| anyhow!("Invalid rendezvous secret"))?;
+        let public = secret
+            .compute_public_key()
+            .map_err(|_| anyhow!("Invalid rendezvous key"))?
+            .as_ref()
+            .try_into()?;
+        Ok(Self { secret, public })
+    }
+
+    fn shared(
+        &self,
+        remote: [u8; 32],
+        me: Pin,
+        peer: Pin,
+        admissions: Option<[[u8; 32]; 2]>,
+    ) -> Result<[u8; 32]> {
+        let other = agreement::UnparsedPublicKey::new(&agreement::X25519, remote);
+        agreement::agree(
+            &self.secret,
+            &other,
+            anyhow!("Invalid peer route key"),
+            |secret| {
+                let mut h = blake3::Hasher::new_derive_key("duplex/relay/v3/pair");
+                h.update(secret);
+                let pins = [me, peer];
+                let keys = [self.public, remote];
+                let order = if me.as_bytes() < peer.as_bytes() {
+                    [0, 1]
+                } else {
+                    [1, 0]
+                };
+                for i in order {
+                    h.update(pins[i].as_bytes());
+                    h.update(&keys[i]);
+                    if let Some(ids) = admissions {
+                        h.update(&ids[i]);
+                    }
+                }
+                Ok(*h.finalize().as_bytes())
+            },
+        )
+    }
+
+    pub fn validate(&self, key: [u8; 32]) -> Result<()> {
+        self.shared(key, blake3::hash(&self.public), blake3::hash(&key), None)
+            .map(|_| ())
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -58,9 +104,20 @@ impl Attempt {
     }
 }
 
+// A peer that missed a membership change cannot know the new directory-free
+// address yet. Its recovery route is private to that pair and admission, and
+// disappears on revocation just like its regular route.
+struct Recovery {
+    pair: (Route, Route),
+    first_try: Option<Instant>,
+    confirmed: bool,
+    recovering: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Routes {
     outbound: HashMap<Pin, (Route, Route)>,
+    recovery: HashMap<Pin, Recovery>,
     members: HashMap<Route, Pin>,
     listeners: HashSet<Route>,
     return_path: Option<(Route, Pin)>,
@@ -74,7 +131,15 @@ impl Routes {
         self.expires = Some(self.expires.map_or(expiry, |current| current.min(expiry)));
     }
 
-    pub fn outgoing(&self, peer: Pin) -> Option<(Route, Route)> {
+    pub fn outgoing(&mut self, peer: Pin) -> Option<(Route, Route)> {
+        if let Some(other) = self.recovery.get_mut(&peer) {
+            let start = other.first_try.get_or_insert_with(Instant::now);
+            if other.recovering
+                || (!other.confirmed && start.elapsed() >= Duration::from_millis(500))
+            {
+                return Some(other.pair);
+            }
+        }
         self.outbound
             .get(&peer)
             .copied()
@@ -85,7 +150,14 @@ impl Routes {
         if let Some((route, id)) = self.return_path
             && route == dst
         {
+            // Continue on the host session route once it answers. A one-use
+            // invite can disappear while QUIC still needs ACKs for the history.
+            self.outbound.insert(id, (route, src));
             return Some(id);
+        }
+        if dst == self.anonymous {
+            let id = blake3::hash(&src);
+            return (self.replies.get(&id) == Some(&src)).then_some(id);
         }
         if self.listeners.contains(&dst) {
             let id = blake3::hash(&src);
@@ -95,7 +167,16 @@ impl Routes {
             self.replies.insert(id, src);
             return Some(id);
         }
-        self.members.get(&src).copied()
+        let peer = *self.members.get(&src)?;
+        if let Some(other) = self.recovery.get_mut(&peer) {
+            let recovering = other.pair == (dst, src);
+            if !recovering && self.outbound.get(&peer) != Some(&(dst, src)) {
+                return None;
+            }
+            other.recovering = recovering;
+            other.confirmed = true;
+        }
+        Some(peer)
     }
 
     pub fn refresh(
@@ -121,16 +202,17 @@ impl Routes {
         if let Some(a) = attempt {
             let src = publish(derive(&a.seed, a.target, epoch)?);
             next.return_path = Some((src, a.id()));
-            next.outbound
-                .insert(a.id(), (src, public(&derive(&a.secret, a.target, epoch)?)));
+            let dst = match self.outbound.get(&a.id()) {
+                Some((old, dst)) if *old == src => *dst,
+                _ => public(&derive(&a.secret, a.target, epoch)?),
+            };
+            next.outbound.insert(a.id(), (src, dst));
         }
 
         // Snapshot under the locks, then derive and sign outside governance.
-        let (secret, peers, mut offers) = {
+        let (peers, mut offers, revision, active) = {
             let ledger = gov.ledger.read().unwrap();
             let state = ledger.state();
-            let secret =
-                blake3::derive_key("duplex/relay/v2/membership", &ledger.events()[0].signature);
             let mut offers = Vec::new();
             if state.can_accept_device(&me) {
                 for invite in state.invites.values().filter(|i| i.is_valid_at(now)) {
@@ -140,35 +222,62 @@ impl Routes {
                     }
                 }
             }
-            let peers = if state.is_active_pin(&pin) {
-                state.active_device_pins()
-            } else {
-                Vec::new()
-            };
-            (secret, peers, offers)
+            let mut peers = Vec::new();
+            if let Some(ours) = state.admission(&pin) {
+                for peer in state.active_device_pins() {
+                    if peer != pin
+                        && let (Some(key), Some(theirs)) =
+                            (state.route_key(&peer), state.admission(&peer))
+                    {
+                        peers.push((peer, key, Some([ours, theirs])));
+                    }
+                }
+                for &peer in &gov.configured {
+                    if let Some(key) = state.paired_key(me, &peer) {
+                        peers.push((peer, key, None));
+                    }
+                }
+            }
+            (
+                peers,
+                offers,
+                state.membership_revision(),
+                state.is_active_pin(&pin),
+            )
         };
-        for (&hash, &exp) in gov.link_tokens.lock().unwrap().iter() {
-            if exp >= now {
-                offers.push(hash);
-                next.expire_at(exp);
+        if active {
+            for (&hash, &exp) in gov.link_tokens.lock().unwrap().iter() {
+                if exp >= now {
+                    offers.push(hash);
+                    next.expire_at(exp);
+                }
             }
         }
-        let manual_peers = gov.legacy_trusted.read().unwrap().clone();
-        let src = publish(derive(&secret, pin, epoch)?);
-        for &peer in &peers {
-            if peer == pin {
+        for (peer, key, admissions) in peers {
+            let Ok(shared) = gov.route_key.shared(key, pin, peer, admissions) else {
                 continue;
-            }
-            let dst = public(&derive(&secret, peer, epoch)?);
-            next.members.insert(dst, peer);
-            next.outbound.insert(peer, (src, dst));
-        }
-        for peer in manual_peers {
-            let shared = manual(pin, peer);
+            };
+            let shared = if admissions.is_some() {
+                let src = publish(derive(&shared, pin, epoch)?);
+                let dst = public(&derive(&shared, peer, epoch)?);
+                next.members.insert(dst, peer);
+                next.recovery.insert(
+                    peer,
+                    Recovery {
+                        pair: (src, dst),
+                        first_try: None,
+                        confirmed: false,
+                        recovering: false,
+                    },
+                );
+                *blake3::keyed_hash(&shared, &revision).as_bytes()
+            } else {
+                shared
+            };
             let src = publish(derive(&shared, pin, epoch)?);
             let dst = public(&derive(&shared, peer, epoch)?);
             next.members.insert(dst, peer);
-            next.outbound.entry(peer).or_insert((src, dst));
+            next.outbound.insert(peer, (src, dst));
         }
         for offer in offers {
             next.listeners.insert(publish(derive(&offer, pin, epoch)?));
@@ -184,6 +293,25 @@ mod tests {
     use super::*;
     use duplex_core::Uuid;
     use duplex_governance::{Action, Approval, InviteCode, Ledger, Signer, unix_now};
+
+    #[test]
+    fn established_join_survives_withdrawing_an_invite() {
+        let mut caller = Routes::default();
+        let mut host = Routes::default();
+        let (request, offer) = ([1; 32], [2; 32]);
+        let local = blake3::hash(&offer);
+        host.anonymous = [3; 32];
+        host.listeners.insert(offer);
+        caller.return_path = Some((request, local));
+        let id = host.incoming(request, offer).unwrap();
+        let (src, dst) = host.outgoing(id).unwrap();
+        assert_eq!(caller.incoming(src, dst), Some(local));
+        host.listeners.clear();
+        let (src, dst) = caller.outgoing(local).unwrap();
+        assert_eq!(host.incoming(src, dst), Some(id));
+        assert!(host.incoming([4; 32], offer).is_none());
+        assert!(host.incoming([4; 32], host.anonymous).is_none());
+    }
 
     #[test]
     fn registration_is_opaque_and_routes_rotate_together() -> Result<()> {
@@ -212,7 +340,24 @@ mod tests {
                 approval: Approval::Direct,
             },
         )?;
-        let gov = GovernanceHub::new(ledger, vec![], vec![]);
+        let ka = RouteKey::new(random_seed()?)?;
+        let kb = RouteKey::new(random_seed()?)?;
+        ledger.append(
+            &alice,
+            Action::BindRoute {
+                device: alice.public_key(),
+                key: ka.public,
+            },
+        )?;
+        ledger.append(
+            &bob,
+            Action::BindRoute {
+                device: bob.public_key(),
+                key: kb.public,
+            },
+        )?;
+        let other = GovernanceHub::new(ledger.clone(), vec![], bob.public_key(), kb, vec![]);
+        let gov = GovernanceHub::new(ledger, vec![bob.pin()], alice.public_key(), ka, vec![]);
         let mut a = Routes::default();
         let mut b = Routes::default();
         let mut previous = HashSet::new();
@@ -236,7 +381,7 @@ mod tests {
             for (route, _) in keys {
                 assert!(previous.insert(route));
             }
-            b.refresh(&gov, bob.public_key(), None, &[3; 32], &[4; 32], time)?;
+            b.refresh(&other, bob.public_key(), None, &[3; 32], &[4; 32], time)?;
             let (src, dst) = a.outgoing(bob.pin()).unwrap();
             assert_eq!(b.incoming(src, dst), Some(alice.pin()));
             assert_eq!(b.outgoing(alice.pin()), Some((dst, src)));
@@ -268,6 +413,33 @@ mod tests {
         )?;
         a.refresh(&gov, alice.public_key(), None, &[1; 32], &[2; 32], now)?;
         assert!(a.listeners.is_empty());
+        let previous = a.outgoing(bob.pin()).unwrap();
+        let (carol, _) = Signer::generate()?;
+        gov.ledger.write().unwrap().append(
+            &alice,
+            Action::LinkDevice {
+                user: duplex_governance::UserId(alice.public_key()),
+                device: carol.public_key(),
+                device_name: "Other".into(),
+            },
+        )?;
+        a.refresh(&gov, alice.public_key(), None, &[1; 32], &[2; 32], now)?;
+        b.refresh(&other, bob.public_key(), None, &[3; 32], &[4; 32], now)?;
+        assert_ne!(a.outgoing(bob.pin()).unwrap(), previous);
+        assert!(a.incoming(previous.1, previous.0).is_none());
+        let recovery = b.recovery[&alice.pin()].pair;
+        assert_eq!(a.incoming(recovery.0, recovery.1), Some(bob.pin()));
+        assert_eq!(a.outgoing(bob.pin()), Some((recovery.1, recovery.0)));
+        gov.ledger.write().unwrap().append(
+            &alice,
+            Action::RemoveMember {
+                user: duplex_governance::UserId(bob.public_key()),
+            },
+        )?;
+        a.refresh(&gov, alice.public_key(), None, &[1; 32], &[2; 32], now)?;
+        assert!(!gov.is_trusted(&bob.pin()) && !gov.can_bootstrap(&bob.pin()));
+        assert!(a.incoming(recovery.0, recovery.1).is_none());
+        assert!(a.outgoing(bob.pin()).is_none());
         Ok(())
     }
 }

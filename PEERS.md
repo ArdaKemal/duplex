@@ -10,7 +10,7 @@ Every authenticated connection starts two-way synchronization automatically. Pai
 
 Run `cargo run -p duplex-relay` on a reachable host and open **TCP and UDP on port 47840**. To use a different port, pass the same listen address for both protocols with `cargo run -p duplex-relay -- 0.0.0.0:50000`. Configure the relay in Settings or put `relay example.org:47840` in the workspace's `peers.txt`.
 
-Upgrade the relay and all clients together. Protocol v2 rejects the old registration and directory messages. Keep device clocks synchronized. Each device opens a fresh TCP connection with new routing keys every 15 minutes. Clock skew can interrupt relaying near the boundary.
+Use matching client versions. The peer protocol uses `duplex/peer/3` for rendezvous and `duplex/chat/5` for direct addresses. The forwarding protocol remains v2. Keep device clocks synchronized. Each device opens a fresh TCP connection with new routing keys every 15 minutes. Clock skew can interrupt relaying near the boundary.
 
 The relay has no workspace or approver directory. New invites include up to 32 fallback device fingerprints in addition to the inviter and owner. Share codes privately. Issue a new code to include newly delegated approvers. Older invites still target their inviter and owner. An invalid or inactive code looks like an offline peer.
 
@@ -25,11 +25,18 @@ If a firewall or NAT prevents direct UDP, synchronization continues through the 
 ## Relay privacy
 
 - The server maps temporary Ed25519 verification keys to live sockets. It forwards packets directly, drops them on congestion or when the destination is offline, and removes routes on disconnect. There is no payload queue, disk storage, or offline delivery. Network and frame buffers exist during forwarding.
-- Clients derive routing keys locally from the signed genesis record shared by members, or from the invite or device-link token hash. Workspace IDs, roles, permanent device keys, fingerprints and codes are absent from the relay protocol. Peer authentication still uses pinned device keys inside QUIC.
+- Each device stores an independent random X25519 seed in its local workspace database. Only the public key enters signed governance history. Each pair derives its own routes, bound to both devices and their admission events. Membership changes rotate the primary routes. A pair that missed a change can reconnect through a separate time-limited route to catch up. A device drops both routes for a peer when it applies the revocation.
+- Ed25519 identity checks and hybrid TLS key exchange remain mandatory for the QUIC session. The relay protocol contains no workspace IDs, roles, device fingerprints or permanent public keys.
 - The relay sees IPs, ports, route associations, traffic timing, sizes and observable QUIC headers. It can correlate sessions, drop traffic or record ciphertext if modified. Rotation does not guarantee anonymity.
-- Treat governance records and codes as private. Anyone holding the corresponding material can derive related routing keys, including former members with a copy of the genesis record. A routing key alone grants no workspace access. For manually paired devices without a common ledger, someone who knows both public fingerprints can reconstruct the pair's relay routes.
+- Protect the database, identity file and invitation codes. The invitation hash in governance history allows discovery of that invite's temporary route while it remains valid. A routing key alone grants no access to workspace contents.
+
+## Governance synchronization
+
+Peers exchange checkpoints for verified prefixes of the signed event history. A dedicated ordered QUIC stream carries missing events in batches of up to 64, with a 2 MiB maximum per frame. Joining devices receive the full history in batches and verify it against the owner fingerprint before adoption. SQLite commits the event delta and any resolved requests together before in-memory membership changes become visible.
 
 ## Pair two installations manually
+
+Use manual pairing only between standalone, single-device workspaces. The first connection must be direct. Each owner signs a pairing grant after checking the configured fingerprint and exchanging rendezvous public keys over authenticated QUIC. Paired workspaces keep separate governance histories. Once a workspace admits a member or links a device, use workspace invites and links for access. A manual pin cannot restore a revoked membership.
 
 1. Run Duplex on both machines. Each creates a private Ed25519 key in `%LOCALAPPDATA%\Duplex\identity.pk8` and a public fingerprint in `fingerprint.txt` alongside it. Keep the private key on that machine. Exchange and verify the public fingerprints through a trusted channel.
 2. Create `peers.txt` beside each fingerprint. Use one line per peer. On A, put B's 64-character fingerprint followed by B's reachable IP and UDP port. On B, put A's fingerprint alone. Replace the placeholders below.

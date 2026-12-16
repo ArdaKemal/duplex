@@ -9,12 +9,17 @@ pub struct PendingJoinRequest {
     pub pubkey: PublicKey,
     pub display_name: String,
     pub invite_id: [u8; 16],
+    pub route_key: [u8; 32],
     pub requested_at: i64,
 }
 
 pub(crate) fn ensure_tables(db: &Connection) -> Result<()> {
     db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS governance_events (
+        "CREATE TABLE IF NOT EXISTS rendezvous_secret (
+            singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+            seed BLOB NOT NULL CHECK(length(seed)=32)
+        );
+        CREATE TABLE IF NOT EXISTS governance_events (
             hash BLOB PRIMARY KEY NOT NULL,
             height INTEGER NOT NULL,
             payload TEXT NOT NULL
@@ -23,6 +28,7 @@ pub(crate) fn ensure_tables(db: &Connection) -> Result<()> {
             pubkey BLOB PRIMARY KEY NOT NULL,
             display_name TEXT NOT NULL,
             invite_id BLOB NOT NULL,
+            route_key BLOB NOT NULL CHECK(length(route_key)=32),
             requested_at INTEGER NOT NULL
         );
         CREATE TABLE IF NOT EXISTS network_config (
@@ -34,6 +40,15 @@ pub(crate) fn ensure_tables(db: &Connection) -> Result<()> {
 }
 
 impl Chat {
+    pub fn rendezvous_seed(&self, fresh: [u8; 32]) -> Result<[u8; 32]> {
+        self.db.execute("INSERT INTO rendezvous_secret(singleton,seed) VALUES(1,?) ON CONFLICT(singleton) DO NOTHING",[fresh.as_slice()])?;
+        Ok(self.db.query_row(
+            "SELECT seed FROM rendezvous_secret WHERE singleton=1",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn load_governance_events(&self) -> Result<Vec<Event>> {
         let mut stmt = self
             .db
@@ -48,7 +63,11 @@ impl Chat {
     }
 
     pub fn save_governance_events(&mut self, events: &[Event]) -> Result<()> {
-        if events.is_empty() {
+        self.commit_governance(events, &[])
+    }
+
+    pub fn commit_governance(&mut self, events: &[Event], resolved: &[PublicKey]) -> Result<()> {
+        if events.is_empty() && resolved.is_empty() {
             return Ok(());
         }
         let tx = self
@@ -57,8 +76,14 @@ impl Chat {
         for ev in events {
             let payload = serde_json::to_string(ev).map_err(|_| Error::Invalid)?;
             tx.execute(
-                "INSERT OR IGNORE INTO governance_events(hash, height, payload) VALUES(?, ?, ?)",
+                "INSERT INTO governance_events(hash, height, payload) VALUES(?, ?, ?) ON CONFLICT(hash) DO NOTHING",
                 params![ev.hash.as_slice(), ev.height as i64, payload],
+            )?;
+        }
+        for key in resolved {
+            tx.execute(
+                "DELETE FROM pending_join_requests WHERE pubkey=?",
+                [key.0.as_slice()],
             )?;
         }
         tx.commit()?;
@@ -71,7 +96,9 @@ impl Chat {
         if events.is_empty() {
             return Ok(None);
         }
-        Ledger::from_events(events).map(Some).map_err(|_| Error::Invalid)
+        Ledger::from_events(events)
+            .map(Some)
+            .map_err(|_| Error::Invalid)
     }
 
     /// Loads the workspace governance ledger, or bootstraps Genesis with `signer` as Owner.
@@ -95,14 +122,9 @@ impl Chat {
             } else {
                 default_device_name.trim()
             };
-            let ledger = Ledger::create_genesis(
-                signer,
-                self.workspace.0,
-                ws_name,
-                owner_name,
-                device_name,
-            )
-            .map_err(|_| Error::Invalid)?;
+            let ledger =
+                Ledger::create_genesis(signer, self.workspace.0, ws_name, owner_name, device_name)
+                    .map_err(|_| Error::Invalid)?;
             self.save_governance_events(ledger.events())?;
             Ok(ledger)
         }
@@ -164,7 +186,7 @@ impl Chat {
 
     pub fn pending_join_requests(&self) -> Result<Vec<PendingJoinRequest>> {
         let mut stmt = self.db.prepare(
-            "SELECT pubkey, display_name, invite_id, requested_at
+            "SELECT pubkey, display_name, invite_id, requested_at, route_key
              FROM pending_join_requests ORDER BY requested_at ASC",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -183,6 +205,7 @@ impl Chat {
                 display_name: r.get(1)?,
                 invite_id: inv_arr,
                 requested_at: r.get(3)?,
+                route_key: r.get(4)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -190,28 +213,26 @@ impl Chat {
 
     pub fn upsert_pending_join_request(&self, req: &PendingJoinRequest) -> Result<()> {
         self.db.execute(
-            "INSERT INTO pending_join_requests(pubkey, display_name, invite_id, requested_at)
-             VALUES(?, ?, ?, ?)
+            "INSERT INTO pending_join_requests(pubkey, display_name, invite_id, requested_at, route_key)
+             VALUES(?, ?, ?, ?, ?)
              ON CONFLICT(pubkey) DO UPDATE SET
                display_name=excluded.display_name,
                invite_id=excluded.invite_id,
-               requested_at=excluded.requested_at",
+               requested_at=excluded.requested_at,
+               route_key=excluded.route_key",
             params![
                 req.pubkey.0.as_slice(),
                 &req.display_name,
                 req.invite_id.as_slice(),
                 req.requested_at,
+                req.route_key.as_slice(),
             ],
         )?;
         Ok(())
     }
 
-    pub fn remove_pending_join_request(&self, pubkey: &PublicKey) -> Result<()> {
-        self.db.execute(
-            "DELETE FROM pending_join_requests WHERE pubkey=?",
-            [pubkey.0.as_slice()],
-        )?;
-        Ok(())
+    pub fn remove_pending_join_request(&mut self, pubkey: &PublicKey) -> Result<()> {
+        self.commit_governance(&[], &[*pubkey])
     }
 }
 
@@ -220,6 +241,70 @@ mod tests {
     use super::*;
     use duplex_core::Uuid;
     use duplex_governance::Event;
+
+    #[test]
+    fn failed_governance_write_rolls_back_approval_and_checkpoint() -> anyhow::Result<()> {
+        use duplex_governance::{Action, Approval};
+        let (owner, _) = Signer::generate()?;
+        let (guest, _) = Signer::generate()?;
+        let mut db = Chat::open(":memory:")?;
+        let mut ledger = db.ensure_governance(&owner, "Owner", "Desktop")?;
+        let pending = PendingJoinRequest {
+            pubkey: guest.public_key(),
+            display_name: "Guest".into(),
+            invite_id: [0; 16],
+            requested_at: 0,
+            route_key: [2; 32],
+        };
+        db.upsert_pending_join_request(&pending)?;
+        db.db.execute_batch(
+            "CREATE TRIGGER fail_resolution BEFORE DELETE ON pending_join_requests
+            BEGIN SELECT RAISE(ABORT,'simulated storage failure'); END;",
+        )?;
+        let events = ledger.sign_actions(
+            &owner,
+            [
+                Action::AcceptMember {
+                    member: guest.public_key(),
+                    display_name: "Guest".into(),
+                    device_name: "Desktop".into(),
+                    invite_id: [0; 16],
+                    approval: Approval::Direct,
+                },
+                Action::BindRoute {
+                    device: guest.public_key(),
+                    key: [2; 32],
+                },
+            ],
+        );
+        let before = ledger.checkpoint(1);
+        let result = ledger.merge_persisted(events.clone(), |delta, _| -> anyhow::Result<()> {
+            db.commit_governance(delta, &[guest.public_key()])?;
+            Ok(())
+        });
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("simulated storage failure")
+        );
+        assert_eq!(db.pending_join_requests()?, vec![pending]);
+        assert_eq!(ledger.events().len(), 1);
+        assert_eq!(ledger.checkpoint(1), before);
+        assert!(!ledger.state().is_active_pin(&guest.pin()));
+        assert_eq!(db.load_governance_events()?, ledger.events());
+        db.db.execute_batch("DROP TRIGGER fail_resolution")?;
+        ledger.merge_persisted(events, |delta, _| -> anyhow::Result<()> {
+            db.commit_governance(delta, &[guest.public_key()])?;
+            Ok(())
+        })?;
+        assert!(db.pending_join_requests()?.is_empty());
+        assert_eq!(
+            db.stored_governance()?.unwrap().checkpoint(3),
+            ledger.checkpoint(3)
+        );
+        Ok(())
+    }
 
     #[test]
     fn deserializes_v1_genesis_and_set_display_name_json() {
