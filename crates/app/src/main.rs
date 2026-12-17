@@ -273,11 +273,14 @@ impl View {
 }
 
 fn main() {
+    let dir = settings::data_dir();
+    duplex_core::log::init(dir.join("duplex.log"));
+    duplex_core::log::install_panic_hook();
+    duplex_core::log_info!("app", "Duplex starting (data_dir={})", dir.display());
     gpui_platform::application()
         .with_assets(design::Assets)
-        .run(|cx| {
+        .run(move |cx| {
             gpui_component::init(cx);
-            let dir = settings::data_dir();
             let app_settings = settings::AppSettings::load(&dir);
             design::apply_theme(
                 app_settings.ui_font.as_deref(),

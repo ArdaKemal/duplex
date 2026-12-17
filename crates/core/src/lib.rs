@@ -1,3 +1,5 @@
+pub mod log;
+
 pub use uuid::Uuid;
 
 macro_rules! ids {

@@ -109,7 +109,8 @@ pub fn start(
     ) {
         Ok(node) => node,
         Err(e) if !explicit_bind => {
-            eprintln!(
+            duplex_core::log_warn!(
+                "network",
                 "Default UDP port {bind} unavailable ({e:#}); falling back to ephemeral port"
             );
             Node::bind_with_options(
@@ -134,7 +135,7 @@ pub fn start(
         runtime.spawn(Box::pin(async move {
             loop {
                 if let Err(e) = node.connect(addr, pin).await {
-                    eprintln!("Peer {addr}: {e:#}");
+                    duplex_core::log_warn!("network", "Peer {addr}: {e:#}");
                 }
                 clock.timer(Duration::from_secs(3)).await;
             }

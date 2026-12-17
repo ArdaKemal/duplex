@@ -118,7 +118,7 @@ impl Node {
                 };
                 if alpn.as_deref() == Some(tls::PEER_ALPN) {
                     if let Err(e) = node.accept_rendezvous(&connection, pubkey).await {
-                        eprintln!("Peer session ended: {e:#}");
+                        duplex_core::log_warn!("session", "Peer session ended: {e:#}");
                     }
                     return;
                 }
@@ -132,7 +132,7 @@ impl Node {
                     return;
                 }
                 if let Err(e) = node.session(&connection, false).await {
-                    eprintln!("Inbound sync ended: {e:#}");
+                    duplex_core::log_warn!("session", "Inbound sync ended: {e:#}");
                 }
             }));
         }

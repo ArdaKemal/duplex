@@ -263,7 +263,7 @@ impl RelayRouter {
                 continue;
             }
             if let Err(e) = result {
-                eprintln!("Relay ({normalized}): {e:#}");
+                duplex_core::log_warn!("relay", "Relay ({normalized}): {e:#}");
             }
             // If URL changed, reconnect immediately; otherwise back off.
             if self.relay_url() != url {

@@ -13,7 +13,7 @@ use std::{
 };
 
 const OFFER: [u8; 4] = *b"ICE1";
-const RETRY: Duration = Duration::from_secs(20);
+const RETRY: Duration = Duration::from_secs(10);
 const MAX_SILENCE: Duration = Duration::from_secs(8);
 
 struct Keys {
@@ -54,7 +54,7 @@ impl Keys {
         agent.set_max_candidate_pairs(8);
         agent.set_initial_stun_rto(Duration::from_millis(200));
         agent.set_max_stun_rto(Duration::from_secs(1));
-        agent.set_max_stun_retransmits(5);
+        agent.set_max_stun_retransmits(7);
         if let Ok(c) = Candidate::host(local.host, Protocol::Udp) {
             agent.add_local_candidate(c);
         }
@@ -172,7 +172,7 @@ impl Probe {
             self.acks = acks;
             self.last_ack = now;
         }
-        now.duration_since(self.last_response) >= Duration::from_secs(4)
+        now.duration_since(self.last_response) >= Duration::from_secs(6)
             || now.duration_since(self.last_ack) >= MAX_SILENCE
     }
 }
@@ -240,7 +240,7 @@ impl Node {
                     let _ = rx.recv().await;
                 },
                 async {
-                    Timer::after(Duration::from_secs(3)).await;
+                    Timer::after(Duration::from_secs(2)).await;
                 },
             )
             .await;
@@ -315,6 +315,11 @@ impl Node {
             if let Some(active) = &mut probe {
                 active.drive(now, &registration);
                 if active.expired(conn, now) {
+                    duplex_core::log_warn!(
+                        "punch",
+                        "Direct path expired for {virtual_addr} (nominated={:?})",
+                        active.nominated
+                    );
                     probe = None;
                     retry_at = now + RETRY;
                 }
@@ -323,8 +328,14 @@ impl Node {
             if route != selected {
                 selected = route;
                 registration.select(route);
-                if route.is_some() {
-                    let _ = ready.try_send(());
+                match route {
+                    Some(addr) => {
+                        duplex_core::log_info!("punch", "Route -> Direct ({addr}) for {virtual_addr}");
+                        let _ = ready.try_send(());
+                    }
+                    None => {
+                        duplex_core::log_warn!("punch", "Route -> Relay for {virtual_addr}");
+                    }
                 }
                 (self.received)(Update::Relay);
                 // Prompt an ACK on the new path even if Quinn is backing off.

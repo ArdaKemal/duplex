@@ -34,7 +34,7 @@ impl Paths {
                 server,
                 binding: query,
             });
-            for delay in [250, 500, 1000] {
+            for delay in [150, 300, 500, 800, 1200] {
                 {
                     let pending = self.binding.lock().unwrap();
                     let Some(pending) = pending.as_ref() else {
@@ -47,10 +47,13 @@ impl Paths {
                 }
                 Timer::after(Duration::from_millis(delay)).await;
             }
-            if self.binding.lock().unwrap().take().is_some() {
+            let failed = self.binding.lock().unwrap().take().is_some();
+            if failed {
+                duplex_core::log_warn!("stun", "STUN discovery failed via {server} (host={host})");
                 *self.local.write().unwrap() = Some(Candidates { host, mapped: None });
             }
-            Timer::after(Duration::from_secs(20)).await;
+            let wait = if failed { 5 } else { 20 };
+            Timer::after(Duration::from_secs(wait)).await;
         }
     }
 
@@ -63,7 +66,11 @@ impl Paths {
         if let Some(mapped) = pending.binding.mapped(packet)
             && let Some(local) = self.local.write().unwrap().as_mut()
         {
-            local.mapped = usable(local.host, mapped).then_some(mapped);
+            let next = usable(local.host, mapped).then_some(mapped);
+            if local.mapped != next {
+                duplex_core::log_info!("stun", "Mapped address changed: host={} mapped={next:?}", local.host);
+                local.mapped = next;
+            }
             *slot = None;
         }
     }
