@@ -131,7 +131,7 @@ async fn send_edit(conn: &Connection, edit: &LiveEdit) -> Result<()> {
     }
 }
 
-pub(super) async fn send_frame(conn: &Connection, tag: u8, body: &[u8]) -> Result<()> {
+async fn send_frame(conn: &Connection, tag: u8, body: &[u8]) -> Result<()> {
     let mut send = conn.open_uni().await?;
     send.write_all(&[tag]).await?;
     send.write_all(&(body.len() as u32).to_be_bytes()).await?;
@@ -147,8 +147,6 @@ impl Changes {
 
     pub async fn set_activity(&self, activity: PeerActivity) {
         *self.live.local.write().unwrap() = activity.clone();
-        self.peers.mesh.presence.changed();
-        self.peers.schedule.notify(usize::MAX);
         let peers: Vec<Connection> = self
             .peers
             .connections
@@ -256,11 +254,6 @@ impl Node {
                 continue;
             }
             match tag[0] {
-                presence::TAG => {
-                    if let Some(bytes) = read_framed(&mut recv, 512).await {
-                        self.receive_presence(peer, bytes);
-                    }
-                }
                 TAG_TYPING => {
                     self.handle_typing_stream(&mut recv, peer).await;
                 }

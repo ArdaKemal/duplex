@@ -28,6 +28,7 @@ impl Runtime for ThreadRuntime {
     }
 }
 
+#[allow(dead_code)]
 pub fn start_relay(rt: Arc<dyn Runtime>) -> Result<String> {
     let server = futures_lite::future::block_on(RelayServer::bind("127.0.0.1:0".parse()?))?;
     let addr = server.local_addr();

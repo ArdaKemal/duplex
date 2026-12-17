@@ -23,8 +23,9 @@ impl Node {
     }
 
     pub(super) fn commit_actions(&self, actions: impl IntoIterator<Item = Action>) -> Result<()> {
-        let mut db = WorkspaceStore::open(&self.path)?;
-        let mut ledger = self.gov.ledger.write().unwrap();
+        let _commit = self.gov.commit_lock.lock().unwrap();
+        let mut db = WorkspaceStore::open_existing(&self.path)?;
+        let mut ledger = self.gov.ledger.read().unwrap().clone();
         let events = ledger.sign_checked(self.identity.signer(), actions)?;
         for ev in &events {
             if let Action::AcceptMember {
@@ -46,6 +47,7 @@ impl Node {
             }
         }
         self.persist(&mut ledger, &mut db, events)?;
+        *self.gov.ledger.write().unwrap() = ledger;
         Ok(())
     }
 
@@ -85,12 +87,17 @@ impl Node {
         db: &mut WorkspaceStore,
     ) -> Result<()> {
         let changed = {
-            let mut ledger = self.gov.ledger.write().unwrap();
+            let _commit = self.gov.commit_lock.lock().unwrap();
+            let mut ledger = self.gov.ledger.read().unwrap().clone();
             ensure!(
                 self.gov.authorized(ledger.state(), &pin) && ledger.state().is_active_pin(&pin),
                 "Unauthorized governance sender"
             );
-            self.persist(&mut ledger, db, events)?
+            let changed = self.persist(&mut ledger, db, events)?;
+            if changed {
+                *self.gov.ledger.write().unwrap() = ledger;
+            }
+            changed
         };
         if !changed {
             return Ok(());

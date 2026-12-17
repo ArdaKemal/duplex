@@ -2,7 +2,6 @@ mod document;
 mod governance;
 mod live;
 mod mesh;
-mod presence;
 mod punch;
 mod relay_socket;
 mod rendezvous;

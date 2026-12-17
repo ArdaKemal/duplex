@@ -155,7 +155,7 @@ impl Node {
             }
         };
         let receive = async {
-            let mut db = WorkspaceStore::open(&self.path)?;
+            let mut db = WorkspaceStore::open_existing(&self.path)?;
             loop {
                 let batch = read_batch(&mut recv).await?;
                 ensure!(!batch.is_empty(), "Empty governance delta");

@@ -29,15 +29,6 @@ mod tests {
     }
 
     #[test]
-    fn rejects_legacy_directory_and_registration() {
-        for kind in [0x03, 0x04, 0x05, 0x10, 0x11] {
-            let mut body = [0; 17];
-            body[0] = kind;
-            assert!(protocol::decode_frame(&body).is_err());
-        }
-    }
-
-    #[test]
     fn relay_forwards_datagrams_only_from_registered_routes() -> anyhow::Result<()> {
         futures_lite::future::block_on(async {
             let server = RelayServer::bind("127.0.0.1:0".parse()?).await?;

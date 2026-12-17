@@ -58,34 +58,33 @@ fn required(value: &str) -> Result<&str> {
     }
 }
 
-/// Brings databases up to date that were made before these columns existed.
-fn add_missing_columns(db: &Connection) -> Result<()> {
-    for (table, column) in [
-        ("project_files", "heads TEXT"),
-        ("project_files", "moved_to TEXT"),
-        ("local_file_state", "base_clock TEXT"),
-        ("workspace_meta", "stamp INTEGER NOT NULL DEFAULT 0"),
-        ("project_meta", "stamp INTEGER NOT NULL DEFAULT 0"),
-        ("meta_changes", "stamp INTEGER NOT NULL DEFAULT 0"),
-    ] {
-        let name = column.split(' ').next().unwrap_or_default();
-        let known: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name=?)",
-            [table, name],
-            |r| r.get(0),
-        )?;
-        if !known {
-            db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column}"))?;
-        }
-    }
-    Ok(())
-}
-
 impl WorkspaceStore {
     /// Needed to exchange changes with peers who know this one by another id than `peer`.
     pub fn known_as(mut self, public: PeerId) -> Self {
         self.public = public;
         self
+    }
+
+    /// Opens an already-initialized workspace database without re-running schema
+    /// checks, migrations, or project folder provisioning.
+    pub fn open_existing(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        let db = Connection::open(path)?;
+        db.busy_timeout(std::time::Duration::from_secs(10))?;
+        let _ = db.pragma_update(None, "synchronous", "NORMAL");
+        db.pragma_update(None, "foreign_keys", true)?;
+        let (workspace, peer) = db.query_row("SELECT workspace,peer FROM local", [], |r| {
+            Ok((WorkspaceId(r.get(0)?), PeerId(r.get(1)?)))
+        })?;
+        Ok(Self {
+            db,
+            chat_folder: path.with_extension("chat"),
+            projects_folder: path.with_extension("projects"),
+            files: duplex_files::Store::new(path.with_extension("files")),
+            workspace,
+            peer,
+            public: peer,
+        })
     }
 
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
@@ -105,8 +104,6 @@ impl WorkspaceStore {
             )
             .unwrap_or(false);
         let (workspace, peer) = if has_schema {
-            add_missing_columns(&db)?;
-            governance::ensure_tables(&db)?;
             db.query_row("SELECT workspace,peer FROM local", [], |r| {
                 Ok((WorkspaceId(r.get(0)?), PeerId(r.get(1)?)))
             })?
@@ -130,14 +127,6 @@ impl WorkspaceStore {
             tx.commit()?;
             ids
         };
-        db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS file_bases (
-                id INTEGER PRIMARY KEY, project BLOB NOT NULL, path TEXT NOT NULL,
-                hash BLOB NOT NULL, size INTEGER NOT NULL, clock TEXT NOT NULL,
-                UNIQUE(project, path, clock)
-            );
-            CREATE INDEX IF NOT EXISTS file_bases_by_path ON file_bases(project, path, id);",
-        )?;
         let store = Self {
             db,
             chat_folder,

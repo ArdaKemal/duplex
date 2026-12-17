@@ -11,13 +11,11 @@ const PROBE: u64 = u64::MAX;
 const PROBE_BATCH: usize = 256;
 
 impl Node {
-    pub(super) async fn serve_files(&self, c: &Connection, peer: PeerId) -> Result<()> {
+    pub(super) async fn serve_files(&self, c: &Connection) -> Result<()> {
         loop {
             let (send, recv) = c.accept_bi().await?;
             let path = self.path.clone();
-            let lease = self.changes.peers.lease(peer);
             self.runtime.spawn(Box::pin(async move {
-                let _lease = lease;
                 let _ = future::race(upload(path, send, recv), async {
                     Timer::after(Duration::from_secs(1800)).await;
                     anyhow::bail!("Upload expired")
@@ -41,7 +39,7 @@ async fn upload(path: PathBuf, mut send: SendStream, mut recv: RecvStream) -> Re
         let mut hashes = vec![0; 32 * count];
         recv.read_exact(&mut hashes).await?;
         let answers = {
-            let db = WorkspaceStore::open(path)?;
+            let db = WorkspaceStore::open_existing(path)?;
             hashes
                 .chunks_exact(32)
                 .map(|h| {
@@ -56,7 +54,7 @@ async fn upload(path: PathBuf, mut send: SendStream, mut recv: RecvStream) -> Re
     }
     // A cached copy is eligible only while a message or shared project still references it.
     let mut file = {
-        let db = WorkspaceStore::open(path)?;
+        let db = WorkspaceStore::open_existing(path)?;
         let (file, size) = db.open_shared_content(hash)?;
         ensure!(offset <= size, "Invalid offset");
         file
@@ -85,9 +83,6 @@ pub enum Progress {
 
 impl Changes {
     pub fn available(&self, author: PeerId, hash: Hash) -> bool {
-        if !self.online(author) && self.reachable(author) {
-            return true;
-        }
         let online = self.peers.connections.read().unwrap();
         let sources = self.peers.sources.read().unwrap();
         online.keys().any(|peer| {
@@ -178,8 +173,6 @@ impl Changes {
             return Ok(());
         }
         let mut file = store.resume(hash, size)?;
-        let mut request = None;
-        let deadline = std::time::Instant::now() + Duration::from_secs(8);
         loop {
             let wake = self.peers.changed.listen();
             let mut sources = vec![peer];
@@ -199,32 +192,18 @@ impl Changes {
                 else {
                     continue;
                 };
-                let _transfer = self.peers.lease(source);
                 match receive(&conn, hash, &mut file, &mut progress).await {
                     Ok(()) => return file.finish(),
                     Err(_) if conn.close_reason().is_some() => continue,
                     Err(err) => failed = Some(err),
                 }
             }
-            if let Some(err) = failed
-                && (self.online(peer) || !self.reachable(peer))
-            {
+            if let Some(err) = failed {
                 return Err(err);
             }
-            request.get_or_insert_with(|| self.peers.lease(peer));
-            if wait {
-                progress(Progress::Waiting);
-                wake.await;
-            } else {
-                ensure!(
-                    self.reachable(peer) && std::time::Instant::now() < deadline,
-                    "No connected peer has this file"
-                );
-                future::race(wake, async {
-                    Timer::at(deadline).await;
-                })
-                .await;
-            }
+            ensure!(wait, "No connected peer has this file");
+            progress(Progress::Waiting);
+            wake.await;
         }
     }
 }

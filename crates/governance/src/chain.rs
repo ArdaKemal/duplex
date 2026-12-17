@@ -8,8 +8,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const GOV_DOMAIN_V1: &[u8] = b"duplex-gov-v1";
-const GOV_DOMAIN_V2: &[u8] = b"duplex-gov-v2";
+const GOV_DOMAIN: &[u8] = b"duplex-gov-v1";
 const MAX_NAME_LEN: usize = 64;
 
 /// Role of a member in the workspace (applies to all linked devices of that user).
@@ -30,15 +29,6 @@ impl Permissions {
     pub const OWNER: Self = Self { accept_users: true };
 }
 
-/// Proof of authorization for membership actions.
-/// Designed so future quorum/voting approvals can be added as new variants without
-/// changing the signed event envelope.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Approval {
-    /// Directly authorized by the event's signer (Owner or delegated `accept_users`).
-    Direct,
-}
-
 /// Governance state transitions recorded on the signed workspace DAG.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Action {
@@ -47,35 +37,24 @@ pub enum Action {
         workspace_id: Uuid,
         workspace_name: String,
         owner_name: String,
-        #[serde(default = "default_device_name")]
         owner_device_name: String,
     },
     /// Adds a new user (with their initial device) to the workspace.
     AcceptMember {
         member: PublicKey,
         display_name: String,
-        #[serde(default = "default_device_name")]
         device_name: String,
         invite_id: [u8; 16],
-        approval: Approval,
     },
     /// Owner updates a member's permissions.
     SetPermissions {
-        #[serde(alias = "member")]
         user: UserId,
         permissions: Permissions,
     },
     /// Owner removes a member and revokes all of their linked devices (cannot remove Owner).
-    RemoveMember {
-        #[serde(alias = "member")]
-        user: UserId,
-    },
+    RemoveMember { user: UserId },
     /// Updates a member's display name (signed by any active device of `user` or Owner).
-    SetDisplayName {
-        #[serde(alias = "member")]
-        user: UserId,
-        display_name: String,
-    },
+    SetDisplayName { user: UserId, display_name: String },
     /// Registers an invite code hash so any authorized device can validate join requests.
     PublishInvite {
         invite_id: [u8; 16],
@@ -101,10 +80,6 @@ pub enum Action {
     PairDevice { device: PublicKey, key: [u8; 32] },
 }
 
-fn default_device_name() -> String {
-    "Primary device".to_owned()
-}
-
 /// One signed, hash-chained governance event (node in the workspace Merkle DAG).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Event {
@@ -127,19 +102,8 @@ impl Event {
         actor: &PublicKey,
         action: &Action,
     ) -> [u8; 32] {
-        Self::compute_hash_versioned(parents, height, timestamp, actor, action, false)
-    }
-
-    fn compute_hash_versioned(
-        parents: &[[u8; 32]],
-        height: u64,
-        timestamp: i64,
-        actor: &PublicKey,
-        action: &Action,
-        v1: bool,
-    ) -> [u8; 32] {
         let mut h = blake3::Hasher::new();
-        h.update(if v1 { GOV_DOMAIN_V1 } else { GOV_DOMAIN_V2 });
+        h.update(GOV_DOMAIN);
         h.update(&(parents.len() as u32).to_be_bytes());
         for p in parents {
             h.update(p);
@@ -147,46 +111,23 @@ impl Event {
         h.update(&height.to_be_bytes());
         h.update(&timestamp.to_be_bytes());
         h.update(&actor.0);
-        hash_action(&mut h, action, v1);
+        hash_action(&mut h, action);
         *h.finalize().as_bytes()
     }
 
     pub fn verify_crypto(&self) -> Result<()> {
-        let v2_hash = Self::compute_hash_versioned(
+        let expected = Self::compute_hash(
             &self.parents,
             self.height,
             self.timestamp,
             &self.actor,
             &self.action,
-            false,
         );
-        let domain = if self.hash == v2_hash {
-            GOV_DOMAIN_V2
-        } else {
-            let v1_hash = Self::compute_hash_versioned(
-                &self.parents,
-                self.height,
-                self.timestamp,
-                &self.actor,
-                &self.action,
-                true,
-            );
-            if self.hash == v1_hash
-                && !matches!(
-                    self.action,
-                    Action::LinkDevice { .. }
-                        | Action::RevokeDevice { .. }
-                        | Action::BindRoute { .. }
-                        | Action::PairDevice { .. }
-                )
-            {
-                GOV_DOMAIN_V1
-            } else {
-                return Err(Error::InvalidHash);
-            }
-        };
-        let mut msg = Vec::with_capacity(domain.len() + 32);
-        msg.extend_from_slice(domain);
+        if self.hash != expected {
+            return Err(Error::InvalidHash);
+        }
+        let mut msg = Vec::with_capacity(GOV_DOMAIN.len() + 32);
+        msg.extend_from_slice(GOV_DOMAIN);
         msg.extend_from_slice(&self.hash);
         self.actor.verify(&msg, &self.signature)
     }
@@ -202,8 +143,8 @@ impl Event {
         parents.dedup();
         let actor = signer.public_key();
         let hash = Self::compute_hash(&parents, height, timestamp, &actor, &action);
-        let mut msg = Vec::with_capacity(GOV_DOMAIN_V2.len() + 32);
-        msg.extend_from_slice(GOV_DOMAIN_V2);
+        let mut msg = Vec::with_capacity(GOV_DOMAIN.len() + 32);
+        msg.extend_from_slice(GOV_DOMAIN);
         msg.extend_from_slice(&hash);
         let signature = signer.sign(&msg);
         Self {
@@ -247,7 +188,7 @@ fn hash_opt_u32(h: &mut blake3::Hasher, v: Option<u32>) {
     }
 }
 
-fn hash_action(h: &mut blake3::Hasher, action: &Action, v1: bool) {
+fn hash_action(h: &mut blake3::Hasher, action: &Action) {
     match action {
         Action::Genesis {
             workspace_id,
@@ -259,29 +200,19 @@ fn hash_action(h: &mut blake3::Hasher, action: &Action, v1: bool) {
             h.update(workspace_id.as_bytes());
             hash_str(h, workspace_name);
             hash_str(h, owner_name);
-            if !v1 {
-                hash_str(h, owner_device_name);
-            }
+            hash_str(h, owner_device_name);
         }
         Action::AcceptMember {
             member,
             display_name,
             device_name,
             invite_id,
-            approval,
         } => {
             h.update(&[1]);
             h.update(&member.0);
             hash_str(h, display_name);
-            if !v1 {
-                hash_str(h, device_name);
-            }
+            hash_str(h, device_name);
             h.update(invite_id);
-            match approval {
-                Approval::Direct => {
-                    h.update(&[0]);
-                }
-            }
         }
         Action::SetPermissions { user, permissions } => {
             h.update(&[2]);
@@ -931,7 +862,6 @@ fn apply_action(state: &mut WorkspaceState, ev: &Event) -> Result<()> {
             display_name,
             device_name,
             invite_id,
-            approval: Approval::Direct,
         } => {
             if !state.can_accept_device(&ev.actor) {
                 return Err(Error::Unauthorized);

@@ -831,27 +831,6 @@ fn renaming_what_was_never_fetched_keeps_its_source() {
     }
 }
 
-#[test]
-fn databases_from_before_renames_still_open() {
-    let mut team = team(1);
-    team[0].write("a.txt", "a");
-    let path = team[0].dir.join("a.db");
-    team[0].chat = Chat::open(":memory:").unwrap();
-    let old = rusqlite::Connection::open(&path).unwrap();
-    for (table, column) in [
-        ("project_files", "moved_to"),
-        ("project_files", "heads"),
-        ("local_file_state", "base_clock"),
-    ] {
-        old.execute_batch(&format!("ALTER TABLE {table} DROP COLUMN {column}"))
-            .unwrap();
-    }
-    drop(old);
-    team[0].chat = Chat::open(&path).unwrap();
-    team[0].rename("a.txt", "b.txt");
-    assert_eq!(team[0].listed(), files(&[("b.txt", "a")]));
-}
-
 /// Small and repeatable, which is all these tests need.
 struct Dice(u64);
 

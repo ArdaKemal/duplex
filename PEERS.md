@@ -10,7 +10,7 @@ Every authenticated connection starts two-way synchronization automatically. Pai
 
 Run `cargo run -p duplex-relay` on a reachable host and open **TCP and UDP on port 47840**. To use a different port, pass the same listen address for both protocols with `cargo run -p duplex-relay -- 0.0.0.0:50000`. Configure the relay in Settings or put `relay example.org:47840` in the workspace's `peers.txt`.
 
-Use matching client versions. The peer protocol uses `duplex/peer/5` for rendezvous and `duplex/chat/7` for direct addresses. The forwarding protocol remains v2. Keep device clocks synchronized. Each device opens a fresh TCP connection with new routing keys every 15 minutes. Clock skew can interrupt relaying near the boundary.
+Use matching client versions. The peer protocol uses `duplex/peer/1` for rendezvous and `duplex/chat/1` for direct addresses. The forwarding protocol remains v2. Keep device clocks synchronized. Each device opens a fresh TCP connection with new routing keys every 15 minutes. Clock skew can interrupt relaying near the boundary.
 
 The relay has no workspace or approver directory. New invites include up to 32 fallback device fingerprints in addition to the inviter and owner. Share codes privately. Issue a new code to include newly delegated approvers. Older invites still target their inviter and owner. An invalid or inactive code looks like an offline peer.
 
@@ -38,11 +38,9 @@ Every device replays the history in the same order, so the same events produce t
 
 ## Managed workspace connections
 
-Each device maintains sessions with up to four neighbors in each direction in fingerprint order. In workspaces with more than nine active devices, an extra pairing rotates every minute to bridge gaps left by offline devices. Downloads and editors working on the same file can request additional sessions. The limit is 16 simultaneous managed sessions per device.
+Each device connects directly to active workspace peers (using fingerprint order so only one side dials each pair), up to a limit of 64 simultaneous managed sessions per device.
 
-Workspace devices exchange per-author revision numbers. They can pass along signed metadata from other active devices, including when the author goes offline. Receivers verify the original Ed25519 signature against the workspace and current membership. Peers retain the latest signed message snapshot and signed revision references. A deletion replaces the snapshot with a deletion marker. The relay has no workspace history or offline queue.
-
-In larger workspaces, signed presence updates advertise availability and a digest of the open project and path. Devices refresh presence every 15 seconds and expire it after 45 seconds. File contents transfer on demand over a session with a source. Editor operations go to connected collaborators.
+Workspace devices exchange per-author revision numbers and pass along signed metadata from other active devices, including when the original author goes offline. Receivers verify the original Ed25519 signature against the workspace and current membership. Peers retain the latest signed message snapshot and signed revision references. A deletion replaces the snapshot with a deletion marker. The relay has no workspace history or offline queue. File contents transfer on demand over a session with a source, and editor operations go directly to connected collaborators.
 
 ## Pair two installations manually
 

@@ -241,12 +241,10 @@ impl WorkspaceStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use duplex_core::Uuid;
-    use duplex_governance::Event;
+    use duplex_governance::Action;
 
     #[test]
     fn failed_governance_write_rolls_back_approval_and_checkpoint() -> anyhow::Result<()> {
-        use duplex_governance::{Action, Approval};
         let (owner, _) = Signer::generate()?;
         let (guest, _) = Signer::generate()?;
         let mut db = WorkspaceStore::open(":memory:")?;
@@ -271,7 +269,6 @@ mod tests {
                     display_name: "Guest".into(),
                     device_name: "Desktop".into(),
                     invite_id: [0; 16],
-                    approval: Approval::Direct,
                 },
                 Action::BindRoute {
                     device: guest.public_key(),
@@ -306,57 +303,5 @@ mod tests {
             ledger.checkpoint(3)
         );
         Ok(())
-    }
-
-    #[test]
-    fn deserializes_v1_genesis_and_set_display_name_json() {
-        let (owner, _) = Signer::generate().unwrap();
-        let ws_id = Uuid::new_v4();
-        let pk = owner.public_key().0;
-
-        let mut h = blake3::Hasher::new();
-        h.update(b"duplex-gov-v1");
-        h.update(&0u32.to_be_bytes());
-        h.update(&0u64.to_be_bytes());
-        h.update(&1000i64.to_be_bytes());
-        h.update(&pk);
-        h.update(&[0]);
-        h.update(ws_id.as_bytes());
-        h.update(&4u32.to_be_bytes());
-        h.update(b"Team");
-        h.update(&5u32.to_be_bytes());
-        h.update(b"Alice");
-        let g_hash = *h.finalize().as_bytes();
-        let mut g_msg = b"duplex-gov-v1".to_vec();
-        g_msg.extend_from_slice(&g_hash);
-        let g_sig = owner.sign(&g_msg);
-
-        let mut h2 = blake3::Hasher::new();
-        h2.update(b"duplex-gov-v1");
-        h2.update(&1u32.to_be_bytes());
-        h2.update(&g_hash);
-        h2.update(&1u64.to_be_bytes());
-        h2.update(&1010i64.to_be_bytes());
-        h2.update(&pk);
-        h2.update(&[4]);
-        h2.update(&pk);
-        h2.update(&5u32.to_be_bytes());
-        h2.update(b"Bobbi");
-        let r_hash = *h2.finalize().as_bytes();
-        let mut r_msg = b"duplex-gov-v1".to_vec();
-        r_msg.extend_from_slice(&r_hash);
-        let r_sig = owner.sign(&r_msg);
-
-        let g = format!(
-            r#"{{"hash":{g_hash:?},"parents":[],"height":0,"timestamp":1000,"actor":{pk:?},"action":{{"Genesis":{{"workspace_id":"{ws_id}","workspace_name":"Team","owner_name":"Alice"}}}},"signature":{g_sig:?}}}"#
-        );
-        let r = format!(
-            r#"{{"hash":{r_hash:?},"parents":[{g_hash:?}],"height":1,"timestamp":1010,"actor":{pk:?},"action":{{"SetDisplayName":{{"member":{pk:?},"display_name":"Bobbi"}}}},"signature":{r_sig:?}}}"#
-        );
-        let e0: Event = serde_json::from_str(&g).expect("parse v1 genesis");
-        let e1: Event = serde_json::from_str(&r).expect("parse v1 rename");
-        let ledger = Ledger::from_events(vec![e0, e1]).expect("verify v1 chain");
-        assert_eq!(ledger.state().workspace_name, "Team");
-        assert_eq!(ledger.state().active_members()[0].display_name, "Bobbi");
     }
 }

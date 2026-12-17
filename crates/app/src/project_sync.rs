@@ -455,7 +455,7 @@ impl View {
 
     /// Whether the content can be had right now.
     pub fn is_available(&self, file: &ProjectFile) -> bool {
-        file.stored || self.changes.reachable(file.author)
+        file.stored || self.changes.online(file.author)
     }
 
     /// Puts a file into the project folder, or stops doing so.

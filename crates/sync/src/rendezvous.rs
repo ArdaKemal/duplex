@@ -292,7 +292,7 @@ impl Routes {
 mod tests {
     use super::*;
     use duplex_core::Uuid;
-    use duplex_governance::{Action, Approval, InviteCode, Ledger, Signer, unix_now};
+    use duplex_governance::{Action, InviteCode, Ledger, Signer, unix_now};
 
     #[test]
     fn established_join_survives_withdrawing_an_invite() {
@@ -337,7 +337,6 @@ mod tests {
                 display_name: "Bob".into(),
                 device_name: "Desktop".into(),
                 invite_id: invite.invite_id(),
-                approval: Approval::Direct,
             },
         )?;
         let ka = RouteKey::new(random_seed()?)?;

@@ -36,12 +36,6 @@ impl Changes {
     }
 
     pub async fn set_typing(&self, channel: ChannelId, active: bool) {
-        if let Some(node) = self.governance.node()
-            && node.sparse()
-        {
-            node.announce(presence::Signal::Typing(*channel.0.as_bytes(), active));
-            return;
-        }
         let peers: Vec<Connection> = self
             .peers
             .connections

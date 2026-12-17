@@ -4,8 +4,8 @@ mod keys;
 mod link;
 
 pub use chain::{
-    Action, Approval, DeviceInfo, Event, InviteRecord, Ledger, MemberInfo, Permissions, Role,
-    WorkspaceState, unix_now,
+    Action, DeviceInfo, Event, InviteRecord, Ledger, MemberInfo, Permissions, Role, WorkspaceState,
+    unix_now,
 };
 pub use invite::{MAX_FALLBACKS, CODE_PREFIX, InviteCode, LINK_PREFIX, derive_invite_id, hash_invite_token};
 pub use keys::{ED25519_SPKI_PREFIX, PublicKey, Signer, UserId, peer_id_from_pin};
@@ -105,7 +105,6 @@ mod tests {
                 display_name: "Bob".into(),
                 device_name: "Bob PC".into(),
                 invite_id: invite.invite_id(),
-                approval: Approval::Direct,
             },
         )?;
         assert!(a.state().is_active_pin(&bob.pin()));
@@ -121,7 +120,6 @@ mod tests {
                     display_name: "Carol".into(),
                     device_name: "Carol PC".into(),
                     invite_id: invite.invite_id(),
-                    approval: Approval::Direct,
                 }
             ),
             Err(Error::Unauthorized)
@@ -146,7 +144,6 @@ mod tests {
                 display_name: "Carol".into(),
                 device_name: "Carol PC".into(),
                 invite_id: invite.invite_id(),
-                approval: Approval::Direct,
             },
         )?;
 
@@ -181,7 +178,6 @@ mod tests {
                     display_name: "Mallory".into(),
                     device_name: "Evil".into(),
                     invite_id: [0; 16],
-                    approval: Approval::Direct,
                 }
             ),
             Err(Error::Unauthorized)
@@ -252,7 +248,6 @@ mod tests {
                 display_name: "Bob".into(),
                 device_name: "Desktop".into(),
                 invite_id: [1; 16],
-                approval: Approval::Direct,
             },
         )?;
 
@@ -307,99 +302,6 @@ mod tests {
             Err(Error::CannotRevokeLastDevice)
         ));
 
-        Ok(())
-    }
-
-    #[test]
-    fn loads_v1_governance_events_and_appends_v2_device_link() -> Result<()> {
-        // Exact v1 event JSON format written by commit 6373cf3 (v1 domain + "member" field).
-        let (owner, _) = Signer::generate()?;
-        let (laptop, _) = Signer::generate()?;
-        let ws_id = Uuid::new_v4();
-
-        // Build a genuine v1 Genesis hash + signature.
-        let mut h = blake3::Hasher::new();
-        h.update(b"duplex-gov-v1");
-        h.update(&0u32.to_be_bytes());
-        h.update(&0u64.to_be_bytes());
-        h.update(&1000i64.to_be_bytes());
-        h.update(&owner.public_key().0);
-        h.update(&[0]);
-        h.update(ws_id.as_bytes());
-        h.update(&(4u32).to_be_bytes());
-        h.update(b"Team");
-        h.update(&(5u32).to_be_bytes());
-        h.update(b"ardak");
-        let g_hash = *h.finalize().as_bytes();
-        let mut g_msg = b"duplex-gov-v1".to_vec();
-        g_msg.extend_from_slice(&g_hash);
-        let g_sig = owner.sign(&g_msg);
-
-        // Build a genuine v1 SetDisplayName hash + signature.
-        let mut h2 = blake3::Hasher::new();
-        h2.update(b"duplex-gov-v1");
-        h2.update(&1u32.to_be_bytes());
-        h2.update(&g_hash);
-        h2.update(&1u64.to_be_bytes());
-        h2.update(&1010i64.to_be_bytes());
-        h2.update(&owner.public_key().0);
-        h2.update(&[4]);
-        h2.update(&owner.public_key().0);
-        h2.update(&(5u32).to_be_bytes());
-        h2.update(b"Kemal");
-        let r_hash = *h2.finalize().as_bytes();
-        let mut r_msg = b"duplex-gov-v1".to_vec();
-        r_msg.extend_from_slice(&r_hash);
-        let r_sig = owner.sign(&r_msg);
-
-        let v1_json = format!(
-            r#"[{{"hash":{:?},"parents":[],"height":0,"timestamp":1000,"actor":{:?},"action":{{"Genesis":{{"workspace_id":"{}","workspace_name":"Team","owner_name":"ardak"}}}},"signature":{:?}}},{{"hash":{:?},"parents":[{:?}],"height":1,"timestamp":1010,"actor":{:?},"action":{{"SetDisplayName":{{"member":{:?},"display_name":"Kemal"}}}},"signature":{:?}}}]"#,
-            g_hash, owner.public_key().0, ws_id, g_sig,
-            r_hash, g_hash, owner.public_key().0, owner.public_key().0, r_sig
-        );
-        // Ensure serde_json (via test helper or direct deserialization via Ledger) works.
-        let _ = v1_json;
-        let g_ev = Event {
-            hash: g_hash,
-            parents: vec![],
-            height: 0,
-            timestamp: 1000,
-            actor: owner.public_key(),
-            action: Action::Genesis {
-                workspace_id: ws_id,
-                workspace_name: "Team".into(),
-                owner_name: "ardak".into(),
-                owner_device_name: "Primary device".into(),
-            },
-            signature: g_sig,
-        };
-        let r_ev = Event {
-            hash: r_hash,
-            parents: vec![g_hash],
-            height: 1,
-            timestamp: 1010,
-            actor: owner.public_key(),
-            action: Action::SetDisplayName {
-                user: UserId(owner.public_key()),
-                display_name: "Kemal".into(),
-            },
-            signature: r_sig,
-        };
-        let mut ledger = Ledger::from_events(vec![g_ev, r_ev])?;
-        assert_eq!(
-            ledger.state().member(&UserId(owner.public_key())).unwrap().display_name,
-            "Kemal"
-        );
-        // Append a v2 LinkDevice block cleanly on top of the v1 chain!
-        ledger.append(
-            &owner,
-            Action::LinkDevice {
-                user: UserId(owner.public_key()),
-                device: laptop.public_key(),
-                device_name: "Laptop".into(),
-            },
-        )?;
-        assert!(ledger.state().is_owner_device(&laptop.public_key()));
         Ok(())
     }
 }

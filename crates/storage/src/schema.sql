@@ -148,3 +148,13 @@ CREATE TABLE IF NOT EXISTS forwarded (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS forwarded_current ON forwarded(peer,message)
     WHERE message IS NOT NULL AND payload IS NOT NULL;
+CREATE TABLE IF NOT EXISTS file_bases (
+    id INTEGER PRIMARY KEY,
+    project BLOB NOT NULL,
+    path TEXT NOT NULL,
+    hash BLOB NOT NULL,
+    size INTEGER NOT NULL,
+    clock TEXT NOT NULL,
+    UNIQUE(project, path, clock)
+);
+CREATE INDEX IF NOT EXISTS file_bases_by_path ON file_bases(project, path, id);

@@ -2,7 +2,7 @@
 
 use duplex_core::Uuid;
 use duplex_governance::{
-    Action, Approval, Error, Event, Ledger, Permissions, Result, Signer, UserId,
+    Action, Error, Event, Ledger, Permissions, Result, Signer, UserId,
 };
 
 fn key() -> Signer {
@@ -15,7 +15,6 @@ fn accept(member: &Signer, name: &str) -> Action {
         display_name: name.into(),
         device_name: "Desktop".into(),
         invite_id: [0; 16],
-        approval: Approval::Direct,
     }
 }
 

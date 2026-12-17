@@ -25,8 +25,8 @@ pub struct Identity {
 }
 
 pub type Pin = blake3::Hash;
-pub(crate) const ALPN: &[u8] = b"duplex/chat/7";
-pub(crate) const PEER_ALPN: &[u8] = b"duplex/peer/5";
+pub(crate) const ALPN: &[u8] = b"duplex/chat/1";
+pub(crate) const PEER_ALPN: &[u8] = b"duplex/peer/1";
 
 impl Identity {
     pub fn load(path: &Path) -> Result<Self> {

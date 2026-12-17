@@ -64,7 +64,7 @@ impl Workspaces {
                 .join("   ·   ")
         };
         let (people, presence) = if let Some(state) = &state {
-            let peers: HashSet<_> = v.changes.reachable_peers();
+            let peers: HashSet<_> = v.changes.online_peers().into_iter().collect();
             let mut total = 0;
             let mut online = 0;
             for person in state.members.values().filter(|m| m.active) {

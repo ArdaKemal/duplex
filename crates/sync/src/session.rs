@@ -84,7 +84,6 @@ impl Node {
         connections.entry(peer).or_default().push(c.clone());
         drop(connections);
         self.changes.peers.changed.notify(usize::MAX);
-        self.changes.peers.mesh.presence.changed();
         self.schedule_peers();
         (self.received)(Update::Presence);
         Ok(Online {
@@ -186,8 +185,8 @@ impl Node {
         let remote_key = PublicKey::from_spki(key)?;
         let peer = peer_id(&pin);
         let me = peer_id(&self.identity.fingerprint());
-        let mut reader = WorkspaceStore::open(&self.path)?.known_as(me);
-        let mut writer = WorkspaceStore::open(&self.path)?.known_as(me);
+        let mut reader = WorkspaceStore::open_existing(&self.path)?.known_as(me);
+        let mut writer = WorkspaceStore::open_existing(&self.path)?.known_as(me);
         ensure!(peer != reader.peer(), "Local identity collision");
         let handshake = async {
             let (mut send, mut recv) = if initiator {
@@ -246,7 +245,7 @@ impl Node {
             self.replicate(&mut writer, &mut reader, send, recv, peer, after, frontier);
         let sync = future::race(
             future::race(
-                self.serve_files(connection, peer),
+                self.serve_files(connection),
                 self.receive_uni(connection, peer),
             ),
             replication,
