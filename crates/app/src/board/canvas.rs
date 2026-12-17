@@ -677,7 +677,7 @@ fn node_frame(spot: Spot, camera: Camera, vertical: bool, anchor: Rgba) -> Div {
         })
 }
 
-fn project_menu(
+pub(crate) fn project_menu(
     menu: gpui_component::menu::PopupMenu,
     project: ProjectId,
     view: &WeakEntity<View>,

@@ -12,6 +12,7 @@ use crate::{
     panes::{Detail, Pane},
 };
 use canvas::GraphUi;
+pub(crate) use canvas::project_menu;
 pub use category::{FileCategory, categorize_file};
 use workspace::RowCache;
 

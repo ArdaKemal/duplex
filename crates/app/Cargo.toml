@@ -3,6 +3,15 @@ name = "duplex-app"
 version.workspace = true
 edition.workspace = true
 
+# The shipped binary is `Duplex` (Duplex.exe on Windows); the package keeps
+# the duplex-app name for `cargo run -p duplex-app`.
+[[bin]]
+name = "Duplex"
+path = "src/main.rs"
+
+[build-dependencies]
+embed-resource = "3"
+
 [dependencies]
 duplex-agent.workspace = true
 duplex-core.workspace = true

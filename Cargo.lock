@@ -1492,6 +1492,7 @@ dependencies = [
  "duplex-files",
  "duplex-relay",
  "duplex-sync",
+ "embed-resource",
  "futures-lite",
  "gpui",
  "gpui-base",

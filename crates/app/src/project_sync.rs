@@ -4,7 +4,7 @@ use duplex_chat::{Chat, ProjectFile};
 use duplex_core::{PeerId, Project, ProjectId};
 use duplex_files::{
     ApplyOutcome, Hash, IgnoreRules, ProjectWatcher, SuppressedWrites, WatchEvent,
-    apply_atomic_from_store, hash_file, safe_join,
+    apply_atomic_from_store, delete_atomic, hash_file, safe_join,
 };
 use duplex_sync::Progress;
 use std::{
@@ -347,6 +347,121 @@ impl View {
                     this.open_file_in_editor(project, open_rel, window, cx);
                 }
                 Err(e) => this.error = Some(format!("Could not create file: {e}")),
+            },
+        );
+    }
+
+    /// Asks before deleting a file for everyone, then removes the local copy
+    /// and publishes the deletion. A copy that changed on disk since it was
+    /// last synced is left alone so its edits can sync first.
+    pub fn delete_project_file(
+        &mut self,
+        project: ProjectId,
+        file: ProjectFile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dirty = self
+            .editor
+            .as_ref()
+            .is_some_and(|ed| ed.project_id == project && ed.path == file.path && ed.dirty);
+        let message = if dirty {
+            format!(
+                "Discard unsaved changes and delete {} for everyone?",
+                file.path
+            )
+        } else {
+            format!("Delete {} for everyone?", file.path)
+        };
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &message,
+            None,
+            &["Delete", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |weak, cx| {
+            let Ok(choice) = answer.await else { return };
+            if choice == 0 {
+                weak.update_in(cx, |v, w, cx| {
+                    v.delete_project_file_now(project, file, w, cx)
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn delete_project_file_now(
+        &mut self,
+        project: ProjectId,
+        file: ProjectFile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .sync
+            .file(project, &file.path)
+            .filter(|f| !f.deleted)
+            .is_none()
+        {
+            return;
+        }
+        if self
+            .editor
+            .as_ref()
+            .is_some_and(|ed| ed.project_id == project && ed.path == file.path)
+        {
+            self.editor = None;
+            if self.panes.detail == Some(panes::Detail::File) {
+                self.close_detail(cx);
+            }
+        }
+        if self
+            .opening_file
+            .as_ref()
+            .is_some_and(|(id, path)| *id == project && *path == file.path)
+        {
+            self.opening_file = None;
+        }
+        self.sync.transfers.remove(&(project, file.path.clone()));
+
+        let root_dir = self.sync.project(project).and_then(|p| p.root_dir.clone());
+        let suppressed = self.sync.suppressed(project);
+        let changes = self.changes.clone();
+        let rel = file.path.clone();
+        let report = rel.clone();
+        let (hash, size, modified, base_hash) =
+            (file.hash, file.size, file.modified, file.base_hash);
+        self.with_db(
+            window,
+            cx,
+            move |db| -> anyhow::Result<()> {
+                if let Some(root) = root_dir {
+                    if let Some(sup) = &suppressed {
+                        sup.suppress_delete(&rel);
+                    }
+                    match delete_atomic(Path::new(&root), &rel, base_hash, false)? {
+                        ApplyOutcome::Conflict { .. } => {
+                            anyhow::bail!("{rel} changed on disk; let it sync, then delete again");
+                        }
+                        _ => {}
+                    }
+                }
+                if db.record_local_file(project, &rel, hash, size, modified, true)? {
+                    changes.wake();
+                }
+                Ok(())
+            },
+            move |this, deleted, window, cx| {
+                match deleted {
+                    Ok(()) => {}
+                    Err(e) => {
+                        this.sync.look_again(project, report.clone());
+                        this.error = Some(format!("Could not delete {report}: {e}"));
+                    }
+                }
+                this.run(Command::Refresh, window, cx);
             },
         );
     }

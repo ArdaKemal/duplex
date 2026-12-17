@@ -766,6 +766,13 @@ fn file_menu(
             );
         }
     }
+    let target = file.clone();
+    menu = menu.separator().item(
+        menu_item(ICON_DELETE, "Delete", view, move |v, w, cx| {
+            v.delete_project_file(project, target.clone(), w, cx);
+        })
+        .disabled(file.conflict.is_some() || settling),
+    );
     let path = file.path.clone();
     menu.separator()
         .item(menu_item(ICON_COPY, "Copy path", view, move |_, _, cx| {

@@ -140,6 +140,7 @@ impl Node {
     }
 
     async fn run_join_loop(self: Arc<Self>, epoch: u64, invite: InviteCode, display_name: String) {
+        let mut consecutive_failures = 0u32;
         while self.wait_for_relay(epoch).await {
             let mut targets: Vec<Pin> = vec![invite.inviter_pin];
             if !targets.contains(&invite.owner_pin) {
@@ -162,32 +163,60 @@ impl Node {
                 {
                     Ok(true) => return,
                     Ok(false) => reached_peer = true,
-                    Err(e) => eprintln!("Join attempt to {target_pin} failed: {e:#}"),
+                    Err(e) => {
+                        duplex_core::log_warn!(
+                            "join",
+                            "Join attempt to {target_pin} failed: {e:#}"
+                        );
+                    }
                 }
             }
-            if !reached_peer {
-                self.fail_unreachable(epoch);
-                return;
+            if reached_peer {
+                consecutive_failures = 0;
+            } else {
+                consecutive_failures += 1;
+                let was_pending = matches!(
+                    *self.gov.join_status.read().unwrap(),
+                    JoinStatus::PendingApproval { .. }
+                );
+                let max_attempts = if was_pending { 5 } else { 1 };
+                if consecutive_failures >= max_attempts {
+                    self.fail_unreachable(epoch);
+                    return;
+                }
             }
-            Timer::after(Duration::from_secs(3)).await;
+            Timer::after(Duration::from_secs(2)).await;
         }
     }
 
     async fn run_link_loop(self: Arc<Self>, epoch: u64, link: LinkCode, device_name: String) {
+        let mut consecutive_failures = 0u32;
         while self.wait_for_relay(epoch).await {
             match self.try_link_peer(epoch, &link, &device_name).await {
                 Ok(true) => return,
-                Ok(false) => {}
+                Ok(false) => consecutive_failures = 0,
                 Err(e) => {
-                    eprintln!("Link attempt to {} failed: {e:#}", link.host_device_pin);
-                    self.fail_unreachable(epoch);
-                    return;
+                    duplex_core::log_warn!(
+                        "join",
+                        "Link attempt to {} failed: {e:#}",
+                        link.host_device_pin
+                    );
+                    consecutive_failures += 1;
+                    let was_pending = matches!(
+                        *self.gov.join_status.read().unwrap(),
+                        JoinStatus::PendingApproval { .. }
+                    );
+                    let max_attempts = if was_pending { 5 } else { 1 };
+                    if consecutive_failures >= max_attempts {
+                        self.fail_unreachable(epoch);
+                        return;
+                    }
                 }
             }
             if !self.is_join_current(epoch) {
                 return;
             }
-            Timer::after(Duration::from_secs(3)).await;
+            Timer::after(Duration::from_secs(2)).await;
         }
     }
 
@@ -399,6 +428,7 @@ impl Node {
             Check::AlreadyMember => {
                 self.send_accepted(&mut send).await?;
                 let _ = send.finish();
+                wait_peer_close(connection).await;
                 return Ok(());
             }
             Check::ValidInvite(id) => id,
@@ -472,6 +502,7 @@ impl Node {
             Check::AlreadyLinked => {
                 self.send_accepted(&mut send).await?;
                 let _ = send.finish();
+                wait_peer_close(connection).await;
                 return Ok(());
             }
             Check::ValidToken => {}
@@ -521,10 +552,22 @@ impl Node {
                 JoinDecision::Declined => write_join_frame(send, &JoinWireReply::Declined).await?,
             }
             let _ = send.finish();
-            Timer::after(Duration::from_millis(250)).await;
+            wait_peer_close(connection).await;
         }
         Ok(())
     }
+}
+
+async fn wait_peer_close(connection: &Connection) {
+    future::race(
+        async {
+            let _ = connection.closed().await;
+        },
+        async {
+            Timer::after(Duration::from_secs(5)).await;
+        },
+    )
+    .await;
 }
 
 async fn accept_join_stream(

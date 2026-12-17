@@ -1,7 +1,9 @@
 //! Workspace navigation: the board, channels by project, and who is online.
 
 use super::*;
+use crate::board::project_menu;
 use crate::design::*;
+use gpui_component::menu::ContextMenuExt;
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -152,7 +154,9 @@ impl View {
                         let project = place.and_then(|i| self.sync.projects.get(i));
                         match project.filter(|_| c.is_default) {
                             Some(project) => self.project_row(project, c, active_item, cx),
-                            None => self.channel_row(c, true, active_item, cx),
+                            None => self
+                                .channel_row(c, true, active_item, cx)
+                                .into_any_element(),
                         }
                     })),
             )
@@ -187,8 +191,9 @@ impl View {
         channel: &Channel,
         active_item: SidebarActive,
         cx: &Context<Self>,
-    ) -> Control {
+    ) -> AnyElement {
         let project_id = project.id;
+        let view = cx.weak_entity();
         let key = project_id.0.as_u128() as u64;
         let active = active_item == SidebarActive::Project(project_id);
         let identity = project_identity(&project.name);
@@ -238,6 +243,8 @@ impl View {
                     v.run(Command::Open(Kind::Channel(Some(project_id))), w, cx);
                 })),
             )
+            .context_menu(move |menu, _, _| project_menu(menu, project_id, &view))
+            .into_any_element()
     }
 
     fn presence_footer(&self, cx: &Context<Self>) -> Stateful<Div> {
