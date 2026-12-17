@@ -1,4 +1,4 @@
-//! Local application settings (fonts, relay URL) and the settings surface.
+//! Local application settings (theme, fonts, relay URL) and the settings surface.
 
 use super::*;
 use crate::design::*;
@@ -15,6 +15,7 @@ const SETTINGS_FILE: &str = "settings.json";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AppSettings {
+    pub theme: Option<String>,
     pub ui_font: Option<String>,
     pub mono_font: Option<String>,
     /// Base URL of the agent API, e.g. `http://127.0.0.1:8080/v1` or
@@ -38,6 +39,7 @@ impl AppSettings {
     pub fn save(&self, dir: &Path) -> io::Result<()> {
         fs::create_dir_all(dir)?;
         let value = serde_json::json!({
+            "theme": self.theme,
             "ui_font": self.ui_font,
             "mono_font": self.mono_font,
             "agent_base_url": self.agent_base_url,
@@ -64,6 +66,7 @@ impl AppSettings {
                 .map(ToOwned::to_owned)
         };
         Self {
+            theme: read_str("theme"),
             ui_font: read_str("ui_font"),
             mono_font: read_str("mono_font"),
             agent_base_url: read_str("agent_base_url"),
@@ -133,6 +136,7 @@ impl SettingsCategory {
 
 pub struct SettingsUi {
     pub category: SettingsCategory,
+    pub themes: Vec<ThemeInfo>,
     pub ui_font: Entity<SelectState<SearchableVec<FontOption>>>,
     pub mono_font: Entity<SelectState<SearchableVec<FontOption>>>,
     pub relay: Entity<InputState>,
@@ -184,7 +188,8 @@ impl View {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(ui) = self.settings.as_ref() {
+        if let Some(ui) = self.settings.as_mut() {
+            ui.themes = available_themes(&self.data_dir);
             let current = self.changes.relay_url();
             if ui.relay.read(cx).value() != current {
                 ui.relay.update(cx, |s, cx| s.set_value(current, window, cx));
@@ -266,6 +271,7 @@ impl View {
 
             self.settings = Some(SettingsUi {
                 category: SettingsCategory::default(),
+                themes: available_themes(&self.data_dir),
                 ui_font: ui_select,
                 mono_font: mono_select,
                 relay,
@@ -294,17 +300,17 @@ impl View {
 
         let (relay_url, relay_connected) = (self.changes.relay_url(), self.changes.relay_connected());
         let (dot_color, status_text, status_color) = if relay_url.is_empty() {
-            (text::DISABLED, "Not set", text::MUTED)
+            (text::disabled(), "Not set", text::muted())
         } else if relay_connected {
-            (semantic::SUCCESS, "Connected", text::MUTED)
+            (semantic::success(), "Connected", text::muted())
         } else {
-            (semantic::WARNING, "Disconnected", semantic::WARNING)
+            (semantic::warning(), "Disconnected", semantic::warning())
         };
 
         let field_label = |label: &'static str| {
             div()
                 .type_style(Type::Label)
-                .text_color(text::SECONDARY)
+                .text_color(text::secondary())
                 .child(label)
         };
         let font_field = |field: &Entity<SelectState<SearchableVec<FontOption>>>| {
@@ -317,12 +323,12 @@ impl View {
                         .flex()
                         .justify_center()
                         .type_style(Type::Meta)
-                        .text_color(text::MUTED)
+                        .text_color(text::muted())
                         .child("No matching fonts")
                 })
         };
 
-        let header = toolbar(surface::PANE_L0_BAR_ACTIVE)
+        let header = toolbar(surface::pane_l0_bar_active())
             .pl_4()
             .pr_3()
             .child(
@@ -333,12 +339,12 @@ impl View {
                     .gap(px(6.))
                     .type_style(Type::Nav)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(text::PRIMARY)
+                    .text_color(text::primary())
                     .child("Settings"),
             )
             .child(div().flex_1())
             .child(
-                icon_button_small("close-settings", ICON_CLOSE, "Close", Paint::QUIET)
+                icon_button_small("close-settings", ICON_CLOSE, "Close", Paint::quiet())
                     .on_click(cx.listener(|v, _, w, cx| {
                         v.run(Command::ShowBoard, w, cx);
                     })),
@@ -346,11 +352,11 @@ impl View {
 
         let rail = div()
             .id("settings-rail")
-            .bg(surface::PANE_L1_INACTIVE)
+            .bg(surface::pane_l1_inactive())
             .w(px(200.))
             .flex_none()
             .border_r_1()
-            .border_color(border::SUBTLE)
+            .border_color(border::subtle())
             .p_2()
             .flex()
             .flex_col()
@@ -367,9 +373,144 @@ impl View {
                         cx.notify();
                     }))
                     .child(
-                        icon(cat.icon()).color(if active { accent::BASE } else { text::MUTED }),
+                        icon(cat.icon()).color(if active { accent::base() } else { text::muted() }),
                     )
                     .child(cat.label())
+            }));
+
+        let active_theme_id = self
+            .app_settings
+            .theme
+            .as_deref()
+            .and_then(|id| {
+                ui.themes
+                    .iter()
+                    .find(|t| t.id.eq_ignore_ascii_case(id))
+                    .map(|t| t.id.as_str())
+            })
+            .unwrap_or(BuiltInTheme::Duplex.id());
+
+        let theme_cards = div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .children(ui.themes.iter().enumerate().map(|(ix, theme)| {
+                let selected = theme.id == active_theme_id;
+                let id = theme.id.clone();
+                let p = theme.palette;
+                let preview = div()
+                    .w_full()
+                    .h(px(46.))
+                    .rounded(radius::CONTROL)
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(p.border_default)
+                    .bg(p.canvas)
+                    .flex()
+                    .child(
+                        div()
+                            .w(px(30.))
+                            .h_full()
+                            .bg(p.sidebar)
+                            .border_r_1()
+                            .border_color(p.border_subtle)
+                            .p(px(5.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(div().h(px(4.)).w(px(16.)).rounded(px(2.)).bg(p.text_muted))
+                            .child(div().h(px(4.)).w(px(12.)).rounded(px(2.)).bg(p.border_strong)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .p(px(6.))
+                            .flex()
+                            .items_center()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h_full()
+                                    .rounded(px(4.))
+                                    .bg(p.node)
+                                    .border_1()
+                                    .border_color(p.border_pane_active)
+                                    .px(px(6.))
+                                    .py(px(5.))
+                                    .flex()
+                                    .flex_col()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .h(px(4.))
+                                            .w(px(42.))
+                                            .rounded(px(2.))
+                                            .bg(p.text_primary),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .h(px(3.))
+                                                    .w(px(28.))
+                                                    .rounded(px(2.))
+                                                    .bg(p.text_muted),
+                                            )
+                                            .child(
+                                                div()
+                                                    .h(px(7.))
+                                                    .w(px(16.))
+                                                    .rounded(px(2.))
+                                                    .bg(p.accent_action),
+                                            ),
+                                    ),
+                            ),
+                    );
+
+                let paint = if selected {
+                    Paint::current_workspace()
+                } else {
+                    Paint::workspace_card()
+                };
+                control(("theme-option", ix), paint)
+                    .w(px(156.))
+                    .p_2()
+                    .rounded(radius::POPOVER)
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.set_theme(id.clone(), cx);
+                    }))
+                    .child(preview)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .type_style(Type::Nav)
+                                    .text_color(text::primary())
+                                    .child(theme.name.clone()),
+                            )
+                            .when(selected, |d| d.child(icon(ICON_CHECK).sized(13.).color(accent::base())))
+                            .when(!selected && theme.is_custom, |d| {
+                                d.child(
+                                    div()
+                                        .type_style(Type::Status)
+                                        .text_color(text::muted())
+                                        .child("Custom"),
+                                )
+                            }),
+                    )
             }));
 
         let font_sample = |sample: &'static str| {
@@ -377,7 +518,7 @@ impl View {
                 .mt_1()
                 .truncate()
                 .type_style(Type::Message)
-                .text_color(text::SECONDARY)
+                .text_color(text::secondary())
                 .child(sample)
         };
         let content = match ui.category {
@@ -385,6 +526,48 @@ impl View {
                 .flex()
                 .flex_col()
                 .gap_4()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(field_label("Theme"))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            icon_button_small(
+                                                "open-themes-dir",
+                                                ICON_FOLDER,
+                                                "Open themes folder",
+                                                Paint::quiet(),
+                                            )
+                                            .on_click(cx.listener(|v, _, _, cx| {
+                                                v.open_themes_dir(cx);
+                                            })),
+                                        )
+                                        .child(
+                                            icon_button_small(
+                                                "reload-themes",
+                                                ICON_REFRESH,
+                                                "Reload themes",
+                                                Paint::quiet(),
+                                            )
+                                            .on_click(cx.listener(|v, _, _, cx| {
+                                                v.reload_themes(cx);
+                                            })),
+                                        ),
+                                ),
+                        )
+                        .child(theme_cards),
+                )
                 .child(
                     div()
                         .flex()
@@ -465,7 +648,7 @@ impl View {
             .flex()
             .flex_col()
             .size_full()
-            .bg(surface::PANE_L0_ACTIVE)
+            .bg(surface::pane_l0_active())
             .child(header)
             .child(
                 div().flex_1().min_h_0().flex().child(rail).child(
@@ -487,8 +670,8 @@ impl View {
                                     line()
                                         .gap_3()
                                         .type_style(Type::Workspace)
-                                        .text_color(text::PRIMARY)
-                                        .child(symbol_tile(ui.category.icon(), accent::BASE, 36.))
+                                        .text_color(text::primary())
+                                        .child(symbol_tile(ui.category.icon(), accent::base(), 36.))
                                         .child(ui.category.label()),
                                 )
                                 .child(
@@ -496,20 +679,72 @@ impl View {
                                         .p_5()
                                         .rounded(radius::NODE)
                                         .border_1()
-                                        .border_color(border::DEFAULT)
-                                        .bg(surface::WORKSPACE),
+                                        .border_color(border::default())
+                                        .bg(surface::workspace()),
                                 )
                                 .when_some(ui.error.clone(), |d, e| {
                                     d.child(
                                         div()
                                             .type_style(Type::Meta)
-                                            .text_color(semantic::ERROR)
+                                            .text_color(semantic::error())
                                             .child(e),
                                     )
                                 }),
                         ),
                 ),
             )
+    }
+
+    fn set_theme(&mut self, theme_id: String, cx: &mut Context<Self>) {
+        self.app_settings.theme = (theme_id != BuiltInTheme::Duplex.id()).then_some(theme_id);
+        apply_theme(
+            self.app_settings.theme.as_deref(),
+            &self.data_dir,
+            self.app_settings.ui_font.as_deref(),
+            self.app_settings.mono_font.as_deref(),
+            cx,
+        );
+        if let Err(e) = self.app_settings.save(&self.data_dir) {
+            if let Some(ui) = self.settings.as_mut() {
+                ui.error = Some(format!("Failed to save settings: {e}"));
+            }
+        } else if let Some(ui) = self.settings.as_mut() {
+            ui.error = None;
+        }
+        cx.refresh_windows();
+        cx.notify();
+    }
+
+    fn reload_themes(&mut self, cx: &mut Context<Self>) {
+        if let Some(ui) = self.settings.as_mut() {
+            ui.themes = available_themes(&self.data_dir);
+        }
+        apply_theme(
+            self.app_settings.theme.as_deref(),
+            &self.data_dir,
+            self.app_settings.ui_font.as_deref(),
+            self.app_settings.mono_font.as_deref(),
+            cx,
+        );
+        cx.refresh_windows();
+        cx.notify();
+    }
+
+    fn open_themes_dir(&mut self, cx: &mut Context<Self>) {
+        let dir = themes_dir(&self.data_dir);
+        if let Err(e) = fs::create_dir_all(&dir) {
+            if let Some(ui) = self.settings.as_mut() {
+                ui.error = Some(format!("Failed to create themes folder: {e}"));
+                cx.notify();
+            }
+            return;
+        }
+        #[cfg(target_os = "windows")]
+        let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+        #[cfg(target_os = "macos")]
+        let _ = std::process::Command::new("open").arg(&dir).spawn();
+        #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+        let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
     }
 
     fn set_ui_font(&mut self, font: Option<String>, cx: &mut Context<Self>) {
@@ -597,6 +832,7 @@ mod tests {
         assert_eq!(AppSettings::load(&dir), AppSettings::default());
 
         let saved = AppSettings {
+            theme: Some("zen-inspired".into()),
             ui_font: Some("Inter".into()),
             mono_font: Some("JetBrains Mono".into()),
             agent_base_url: Some("http://127.0.0.1:8080/v1".into()),
@@ -607,6 +843,7 @@ mod tests {
         assert_eq!(AppSettings::load(&dir), saved);
 
         let cleared = AppSettings {
+            theme: None,
             ui_font: None,
             mono_font: Some("Consolas".into()),
             ..saved
@@ -615,7 +852,9 @@ mod tests {
         assert_eq!(AppSettings::load(&dir), cleared);
 
         assert_eq!(
-            AppSettings::parse(r#"{"ui_font":"   ","mono_font":"","agent_base_url":""}"#),
+            AppSettings::parse(
+                r#"{"theme":"  ","ui_font":"   ","mono_font":"","agent_base_url":""}"#
+            ),
             AppSettings::default()
         );
         assert_eq!(AppSettings::parse("not json"), AppSettings::default());

@@ -113,7 +113,7 @@ impl View {
             .h_full()
             .flex()
             .flex_col()
-            .bg(surface::WORKSPACE)
+            .bg(surface::workspace())
             .child(self.users_toolbar(summary, can_accept, window, cx))
             .children(self.error_bar(cx))
             .child(
@@ -171,13 +171,13 @@ impl View {
         _window: &mut Window,
         cx: &Context<Self>,
     ) -> Div {
-        toolbar(surface::PANE_L0_BAR_ACTIVE)
+        toolbar(surface::pane_l0_bar_active())
             .gap_3()
-            .child(symbol_tile(ICON_MEMBERS, accent::BASE, 32.))
+            .child(symbol_tile(ICON_MEMBERS, accent::base(), 32.))
             .child(
                 div()
                     .type_style(Type::Section)
-                    .text_color(text::PRIMARY)
+                    .text_color(text::primary())
                     .child("Users"),
             )
             .child(
@@ -185,12 +185,12 @@ impl View {
                     .flex_1()
                     .min_w_0()
                     .type_style(Type::Meta)
-                    .text_color(text::MUTED)
+                    .text_color(text::muted())
                     .truncate()
                     .child(summary),
             )
             .child(
-                button("join-workspace", Paint::SECONDARY)
+                button("join-workspace", Paint::secondary())
                     .tip("Join a workspace or link this device to an existing account")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(workspaces::Request::OpenJoin)))
                     .child(icon(ICON_LINK).small())
@@ -198,7 +198,7 @@ impl View {
             )
             .when(can_accept, |bar| {
                 bar.child(
-                    button("create-invite", Paint::PRIMARY)
+                    button("create-invite", Paint::primary())
                         .on_click(cx.listener(|v, _, w, cx| v.create_and_open_invite(w, cx)))
                         .child(icon(ICON_USER_PLUS).small())
                         .child("Invite"),
@@ -218,7 +218,7 @@ impl View {
                     .gap_2()
                     .h(px(24.))
                     .type_style(Type::Label)
-                    .text_color(semantic::INFO)
+                    .text_color(semantic::info())
                     .child(format!("Device link requests ({})", pending.len())),
             )
             .child(
@@ -226,9 +226,9 @@ impl View {
                     .flex()
                     .flex_col()
                     .rounded(radius::NODE)
-                    .bg(surface::PANE_L2_ACTIVE)
+                    .bg(surface::pane_l2_active())
                     .border_1()
-                    .border_color(border::SUBTLE)
+                    .border_color(border::subtle())
                     .children(pending.iter().enumerate().map(|(i, req)| {
                         let dev = req.device;
                         let key = dev.peer_id().0.as_u128() as u64;
@@ -238,8 +238,8 @@ impl View {
                             .gap_3()
                             .px_3()
                             .h(px(44.))
-                            .when(i > 0, |row| row.border_t_1().border_color(border::SUBTLE))
-                            .child(icon(ICON_QR).color(semantic::INFO))
+                            .when(i > 0, |row| row.border_t_1().border_color(border::subtle()))
+                            .child(icon(ICON_QR).color(semantic::info()))
                             .child(
                                 div()
                                     .flex_1()
@@ -250,19 +250,19 @@ impl View {
                                     .child(
                                         div()
                                             .type_style(Type::Project)
-                                            .text_color(text::PRIMARY)
+                                            .text_color(text::primary())
                                             .truncate()
                                             .child(req.device_name.clone()),
                                     )
                                     .child(
                                         div()
                                             .type_style(Type::Meta)
-                                            .text_color(text::MUTED)
+                                            .text_color(text::muted())
                                             .child(dev.short_id()),
                                     ),
                             )
                             .child(
-                                small_button(("approve-link", key), Paint::TONAL)
+                                small_button(("approve-link", key), Paint::tonal())
                                     .on_click(cx.listener(move |v, _, _, cx| {
                                         if let Err(e) = v.changes.approve_device_link(dev) {
                                             v.error = Some(e.to_string());
@@ -273,7 +273,7 @@ impl View {
                                     .child("Approve"),
                             )
                             .child(
-                                small_button(("decline-link", key), Paint::DANGER)
+                                small_button(("decline-link", key), Paint::danger())
                                     .on_click(cx.listener(move |v, _, _, cx| {
                                         if let Err(e) = v.changes.decline_device_link(dev) {
                                             v.error = Some(e.to_string());
@@ -303,7 +303,7 @@ impl View {
                     .gap_2()
                     .h(px(24.))
                     .type_style(Type::Label)
-                    .text_color(semantic::WARNING)
+                    .text_color(semantic::warning())
                     .child(format!("Pending requests ({})", pending.len())),
             )
             .child(
@@ -311,9 +311,9 @@ impl View {
                     .flex()
                     .flex_col()
                     .rounded(radius::NODE)
-                    .bg(surface::PANE_L2_ACTIVE)
+                    .bg(surface::pane_l2_active())
                     .border_1()
-                    .border_color(border::SUBTLE)
+                    .border_color(border::subtle())
                     .children(pending.iter().enumerate().map(|(i, req)| {
                         let pk = req.pubkey;
                         let key = pk.peer_id().0.as_u128() as u64;
@@ -323,7 +323,7 @@ impl View {
                             .gap_3()
                             .px_3()
                             .h(px(44.))
-                            .when(i > 0, |row| row.border_t_1().border_color(border::SUBTLE))
+                            .when(i > 0, |row| row.border_t_1().border_color(border::subtle()))
                             .child(profile_avatar(
                                 &req.display_name,
                                 pk.peer_id(),
@@ -340,19 +340,19 @@ impl View {
                                     .child(
                                         div()
                                             .type_style(Type::Project)
-                                            .text_color(text::PRIMARY)
+                                            .text_color(text::primary())
                                             .truncate()
                                             .child(req.display_name.clone()),
                                     )
                                     .child(
                                         div()
                                             .type_style(Type::Meta)
-                                            .text_color(text::MUTED)
+                                            .text_color(text::muted())
                                             .child(pk.short_id()),
                                     ),
                             )
                             .child(
-                                small_button(("accept-req", key), Paint::TONAL)
+                                small_button(("accept-req", key), Paint::tonal())
                                     .on_click(cx.listener(move |v, _, _, cx| {
                                         if let Err(e) = v.changes.accept_join_request(pk) {
                                             v.error = Some(e.to_string());
@@ -363,7 +363,7 @@ impl View {
                                     .child("Accept"),
                             )
                             .child(
-                                small_button(("decline-req", key), Paint::DANGER)
+                                small_button(("decline-req", key), Paint::danger())
                                     .on_click(cx.listener(move |v, _, _, cx| {
                                         if let Err(e) = v.changes.decline_join_request(pk) {
                                             v.error = Some(e.to_string());
@@ -422,12 +422,12 @@ impl View {
                         .child(Input::new(input).small().rounded(radius::CONTROL)),
                 )
                 .child(
-                    small_button("save-display-name", Paint::TONAL)
+                    small_button("save-display-name", Paint::tonal())
                         .on_click(cx.listener(|v, _, w, cx| v.commit_display_name(w, cx)))
                         .child("Save"),
                 )
                 .child(
-                    icon_button_small("cancel-display-name", ICON_CLOSE, "Cancel", Paint::QUIET)
+                    icon_button_small("cancel-display-name", ICON_CLOSE, "Cancel", Paint::quiet())
                         .on_click(cx.listener(|v, _, _, cx| {
                             v.users_ui.editing_name = None;
                             cx.notify();
@@ -456,11 +456,11 @@ impl View {
                             div()
                                 .flex_none()
                                 .type_style(Type::Meta)
-                                .text_color(text::MUTED)
+                                .text_color(text::muted())
                                 .child("You"),
                         )
                         .child(
-                            icon_button_small("edit-own-name", ICON_EDIT, "Rename", Paint::QUIET)
+                            icon_button_small("edit-own-name", ICON_EDIT, "Rename", Paint::quiet())
                                 .debug_selector(|| "edit-own-name".into())
                                 .revealed_by(group.clone())
                                 .on_click(
@@ -483,8 +483,8 @@ impl View {
                 .gap(px(6.))
                 .justify_end()
                 .type_style(Type::Label)
-                .text_color(accent::BASE)
-                .child(icon(ICON_SHIELD).small().color(accent::BASE))
+                .text_color(accent::base())
+                .child(icon(ICON_SHIELD).small().color(accent::base()))
                 .child("Owner")
                 .into_any_element()
         } else if local_is_owner {
@@ -493,8 +493,8 @@ impl View {
                 .flex_none()
                 .justify_end()
                 .child(
-                    small_button(("perm-accept", key), Paint::GHOST)
-                        .selected(can_accept, Paint::SELECTED)
+                    small_button(("perm-accept", key), Paint::ghost())
+                        .selected(can_accept, Paint::selected())
                         .tip("Allow this user to create invites and accept join requests")
                         .on_click(cx.listener(move |v, _, _, cx| {
                             let next = Permissions {
@@ -506,9 +506,9 @@ impl View {
                             cx.notify();
                         }))
                         .child(icon(ICON_SHIELD).small().color(if can_accept {
-                            accent::BASE
+                            accent::base()
                         } else {
-                            text::MUTED
+                            text::muted()
                         }))
                         .child("Accept users"),
                 )
@@ -517,7 +517,7 @@ impl View {
                         ("remove-member", key),
                         ICON_CLOSE,
                         "Remove member",
-                        Paint::DANGER,
+                        Paint::danger(),
                     )
                     .revealed_by(group.clone())
                     .on_click(cx.listener(move |v, _, _, cx| {
@@ -537,12 +537,12 @@ impl View {
                 .gap(px(6.))
                 .type_style(Type::Label)
                 .text_color(if member.permissions.accept_users {
-                    text::SECONDARY
+                    text::secondary()
                 } else {
-                    text::MUTED
+                    text::muted()
                 })
                 .when(member.permissions.accept_users, |d| {
-                    d.child(icon(ICON_SHIELD).small().color(text::SECONDARY))
+                    d.child(icon(ICON_SHIELD).small().color(text::secondary()))
                 })
                 .child(if member.permissions.accept_users {
                     "Accept users"
@@ -574,7 +574,7 @@ impl View {
         cx: &Context<Self>,
     ) -> Div {
         let can_revoke = devices.len() > 1;
-        let link = small_button("link-new-device", Paint::SECONDARY)
+        let link = small_button("link-new-device", Paint::secondary())
             .debug_selector(|| "link-new-device".into())
             .on_click(cx.listener(|v, _, w, cx| v.create_and_open_device_link(w, cx)))
             .child(icon(ICON_QR).small())
@@ -599,7 +599,7 @@ impl View {
                     .debug_selector(|| format!("device-row-{i}"))
                     .group(group.clone())
                     .child(
-                        symbol_tile(ICON_MONITOR, text::SECONDARY, 36.)
+                        symbol_tile(ICON_MONITOR, text::secondary(), 36.)
                             .id(("device-icon", key))
                             .tip_with(move || {
                                 format!("{name} · Device ID {}", pk.short_id()).into()
@@ -617,7 +617,7 @@ impl View {
                                 .flex_none()
                                 .gap(px(6.))
                                 .type_style(Type::Label)
-                                .text_color(text::SECONDARY)
+                                .text_color(text::secondary())
                                 .child(icon(ICON_CHECK).small())
                                 .child("This device"),
                         )
@@ -625,7 +625,7 @@ impl View {
                     .when(can_revoke && !is_this, |row| {
                         row.when_some(local_uid, |row, uid| {
                             row.child(
-                                small_button(("revoke-dev", key), Paint::DANGER)
+                                small_button(("revoke-dev", key), Paint::danger())
                                     .revealed_by(group)
                                     .on_click(cx.listener(move |v, _, _, cx| {
                                         if let Err(e) = v.changes.revoke_device(uid, pk) {
@@ -652,7 +652,7 @@ impl View {
                     .items_center()
                     .h(px(24.))
                     .type_style(Type::Label)
-                    .text_color(text::MUTED)
+                    .text_color(text::muted())
                     .child("Active invites"),
             )
             .child(
@@ -660,9 +660,9 @@ impl View {
                     .flex()
                     .flex_col()
                     .rounded(radius::NODE)
-                    .bg(surface::PANE_L2_ACTIVE)
+                    .bg(surface::pane_l2_active())
                     .border_1()
-                    .border_color(border::SUBTLE)
+                    .border_color(border::subtle())
                     .children(invites.iter().enumerate().map(|(i, inv)| {
                         let id = inv.invite_id;
                         let key = u64::from_be_bytes([
@@ -681,23 +681,23 @@ impl View {
                             .gap_3()
                             .px_3()
                             .h(px(36.))
-                            .when(i > 0, |row| row.border_t_1().border_color(border::SUBTLE))
-                            .child(icon(ICON_QR).small().color(text::MUTED))
+                            .when(i > 0, |row| row.border_t_1().border_color(border::subtle()))
+                            .child(icon(ICON_QR).small().color(text::muted()))
                             .child(
                                 div()
                                     .flex_1()
                                     .type_style(Type::Meta)
-                                    .text_color(text::SECONDARY)
+                                    .text_color(text::secondary())
                                     .child(format!("Invite #{short}")),
                             )
                             .child(
                                 div()
                                     .type_style(Type::Meta)
-                                    .text_color(text::MUTED)
+                                    .text_color(text::muted())
                                     .child(uses_label),
                             )
                             .child(
-                                small_button(("revoke-inv", key), Paint::DANGER)
+                                small_button(("revoke-inv", key), Paint::danger())
                                     .revealed_by(group)
                                     .on_click(cx.listener(move |v, _, _, cx| {
                                         if let Err(e) = v.changes.revoke_invite(id) {
@@ -882,20 +882,20 @@ impl View {
                                 .px_3()
                                 .py_2()
                                 .rounded(radius::BUTTON)
-                                .bg(surface::ELEVATED)
+                                .bg(surface::elevated())
                                 .border_1()
-                                .border_color(border::DEFAULT)
+                                .border_color(border::default())
                                 .child(
                                     div()
                                         .flex_1()
                                         .min_w_0()
                                         .type_style(Type::Meta)
-                                        .text_color(text::SECONDARY)
+                                        .text_color(text::secondary())
                                         .truncate()
                                         .child(link),
                                 )
                                 .child(
-                                    small_button("copy-modal-link", Paint::TONAL)
+                                    small_button("copy-modal-link", Paint::tonal())
                                         .on_click(move |_, _, cx| {
                                             cx.write_to_clipboard(ClipboardItem::new_string(
                                                 link_for_copy.clone(),
@@ -924,20 +924,20 @@ impl View {
                                 .px_3()
                                 .py_2()
                                 .rounded(radius::BUTTON)
-                                .bg(surface::ELEVATED)
+                                .bg(surface::elevated())
                                 .border_1()
-                                .border_color(border::DEFAULT)
+                                .border_color(border::default())
                                 .child(
                                     div()
                                         .flex_1()
                                         .min_w_0()
                                         .type_style(Type::Meta)
-                                        .text_color(text::MUTED)
+                                        .text_color(text::muted())
                                         .truncate()
                                         .child(code),
                                 )
                                 .child(
-                                    small_button("copy-modal-code", Paint::SECONDARY)
+                                    small_button("copy-modal-code", Paint::secondary())
                                         .on_click(move |_, _, cx| {
                                             cx.write_to_clipboard(ClipboardItem::new_string(
                                                 code_for_copy.clone(),
@@ -960,7 +960,7 @@ impl View {
                 )
                 .footer(
                     line().justify_end().child(
-                        button("close-code-modal", Paint::PRIMARY)
+                        button("close-code-modal", Paint::primary())
                             .on_click(|_, w, cx| w.close_dialog(cx))
                             .child("Done"),
                     ),
@@ -975,11 +975,11 @@ fn directory_section(title: &'static str, action: impl IntoElement) -> Div {
             .justify_between()
             .pb_2()
             .border_b_1()
-            .border_color(border::DEFAULT)
+            .border_color(border::default())
             .child(
                 div()
                     .type_style(Type::Section)
-                    .text_color(text::PRIMARY)
+                    .text_color(text::primary())
                     .child(title),
             )
             .child(action),
@@ -992,7 +992,7 @@ fn directory_row(index: usize) -> Div {
         .h(px(64.))
         .gap_3()
         .when(index > 0, |row| {
-            row.border_t_1().border_color(border::SUBTLE)
+            row.border_t_1().border_color(border::subtle())
         })
 }
 
@@ -1001,7 +1001,7 @@ fn directory_name(name: String) -> Div {
         .min_w_0()
         .truncate()
         .type_style(Type::Project)
-        .text_color(text::PRIMARY)
+        .text_color(text::primary())
         .child(name)
 }
 
@@ -1030,11 +1030,11 @@ fn directory_identity(name: Div, online: bool, route: Option<&'static str>, deta
                 .min_w_0()
                 .gap(px(6.))
                 .type_style(Type::Meta)
-                .text_color(text::MUTED)
+                .text_color(text::muted())
                 .child(div().flex_none().size(px(6.)).rounded_full().bg(if online {
-                    semantic::SUCCESS
+                    semantic::success()
                 } else {
-                    text::DISABLED
+                    text::disabled()
                 }))
                 .child(if online { "Online" } else { "Offline" })
                 .when_some(route, |row, path| row.child("·").child(path))
@@ -1051,9 +1051,9 @@ fn qr_card(width: usize, modules: Vec<bool>) -> Div {
     div()
         .p_2()
         .rounded(radius::NODE)
-        .bg(text::PRIMARY)
+        .bg(text::primary())
         .border_1()
-        .border_color(border::DEFAULT)
+        .border_color(border::default())
         .child(
             canvas(
                 |_, _, _| {},
@@ -1080,7 +1080,7 @@ fn qr_card(width: usize, modules: Vec<bool>) -> Div {
                                             px((y1.ceil() - y0.floor()).max(1.)),
                                         ),
                                     ),
-                                    surface::CANVAS,
+                                    surface::canvas(),
                                 ));
                             }
                         }

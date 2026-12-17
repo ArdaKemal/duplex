@@ -2,17 +2,17 @@
 //!
 //! Spacing follows GPUI's numeric helpers, which are already a 4 px scale:
 //! `gap_1` = 4, `gap_2` = 8, `px_3` = 12, `px_4` = 16, `px_5` = 20, `px_6` = 24.
+//!
+//! Colors live in the active [`Palette`] (see `palette.rs`). Themes are TOML files parsed
+//! through the shared [`ThemeFile`] schema: the built-in themes are embedded from
+//! `crates/app/themes/`, and custom theme files (`<data_dir>/themes/*.toml`, see `theme.rs`)
+//! inherit from a built-in and override individual colors. Views read the active palette
+//! through the lowercase accessor functions below (`surface::app()`, `text::primary()`, …);
+//! no raw color is frozen in Rust.
 
 use gpui::{BoxShadow, Pixels, Rgba, hsla, point, px};
 
-const fn hex(value: u32) -> Rgba {
-    Rgba {
-        r: ((value >> 16) & 0xff) as f32 / 255.,
-        g: ((value >> 8) & 0xff) as f32 / 255.,
-        b: (value & 0xff) as f32 / 255.,
-        a: 1.,
-    }
-}
+use super::palette::active_palette;
 
 pub const fn fade(color: Rgba, alpha: f32) -> Rgba {
     Rgba { a: alpha, ..color }
@@ -34,37 +34,83 @@ pub mod surface {
     use super::*;
 
     /// Recessed tray behind everything.
-    pub const APP: Rgba = hex(0x000000);
+    pub fn app() -> Rgba {
+        active_palette().app
+    }
     /// Quiet left rail seated on the tray.
-    pub const SIDEBAR: Rgba = hex(0x0c0c0c);
+    pub fn sidebar() -> Rgba {
+        active_palette().sidebar
+    }
     /// Default graph canvas / recessed input well.
-    pub const CANVAS: Rgba = hex(0x070707);
+    pub fn canvas() -> Rgba {
+        active_palette().canvas
+    }
     /// Full-screen sheets (Users, workspace chat).
-    pub const WORKSPACE: Rgba = hex(0x111111);
+    pub fn workspace() -> Rgba {
+        active_palette().workspace
+    }
     /// Vertical pane surfaces: stepped tonal elevation from recessed L0 to elevated L2,
     /// where inactive panes recede and the active layer lifts off the tray.
-    pub const PANE_L0_INACTIVE: Rgba = hex(0x070707);
-    pub const PANE_L0_ACTIVE: Rgba = hex(0x0a0a0a);
-    pub const PANE_L0_BAR: Rgba = hex(0x101010);
-    pub const PANE_L0_BAR_ACTIVE: Rgba = hex(0x121212);
-    pub const PANE_L1_INACTIVE: Rgba = hex(0x0e0e0e);
-    pub const PANE_L1_ACTIVE: Rgba = hex(0x121212);
-    pub const PANE_L2_INACTIVE: Rgba = hex(0x101010);
-    pub const PANE_L2_ACTIVE: Rgba = hex(0x141414);
+    pub fn pane_l0_inactive() -> Rgba {
+        active_palette().pane_l0_inactive
+    }
+    pub fn pane_l0_active() -> Rgba {
+        active_palette().pane_l0_active
+    }
+    pub fn pane_l0_bar() -> Rgba {
+        active_palette().pane_l0_bar
+    }
+    pub fn pane_l0_bar_active() -> Rgba {
+        active_palette().pane_l0_bar_active
+    }
+    pub fn pane_l1_inactive() -> Rgba {
+        active_palette().pane_l1_inactive
+    }
+    pub fn pane_l1_active() -> Rgba {
+        active_palette().pane_l1_active
+    }
+    pub fn pane_l2_inactive() -> Rgba {
+        active_palette().pane_l2_inactive
+    }
+    pub fn pane_l2_active() -> Rgba {
+        active_palette().pane_l2_active
+    }
     /// Layer 2, fields, composers and attached panels.
-    pub const ELEVATED: Rgba = hex(0x1b1b1b);
+    pub fn elevated() -> Rgba {
+        active_palette().elevated
+    }
     /// Layer 3, objects that can be picked up or selected.
-    pub const NODE: Rgba = hex(0x191919);
-    pub const HOVER: Rgba = hex(0x242424);
-    pub const PRESSED: Rgba = hex(0x2c2c2c);
-    pub const NODE_SELECTED: Rgba = mix(NODE, accent::BASE, 0.025);
-    pub const NODE_SELECTED_HOVER: Rgba = mix(NODE, accent::BASE, 0.055);
+    pub fn node() -> Rgba {
+        active_palette().node
+    }
+    pub fn hover() -> Rgba {
+        active_palette().hover
+    }
+    pub fn pressed() -> Rgba {
+        active_palette().pressed
+    }
+    pub fn node_selected() -> Rgba {
+        let palette = active_palette();
+        mix(palette.node, palette.accent_base, 0.025)
+    }
+    pub fn node_selected_hover() -> Rgba {
+        let palette = active_palette();
+        mix(palette.node, palette.accent_base, 0.055)
+    }
     /// Layer 4, menus and tooltips. Layer 5, dialogs.
-    pub const POPOVER: Rgba = hex(0x232323);
-    pub const MODAL: Rgba = hex(0x1b1b1b);
-    pub const SCRIM: Rgba = fade(hex(0x000000), 0.62);
+    pub fn popover() -> Rgba {
+        active_palette().popover
+    }
+    pub fn modal() -> Rgba {
+        active_palette().modal
+    }
+    pub fn scrim() -> Rgba {
+        active_palette().scrim
+    }
     /// Denser, so nothing competes with the picture.
-    pub const LIGHTBOX: Rgba = fade(hex(0x000000), 0.9);
+    pub fn lightbox() -> Rgba {
+        active_palette().lightbox
+    }
 }
 
 /// A restrained shift in light across larger surfaces.
@@ -80,67 +126,146 @@ pub fn shade(top: Rgba, bottom: Rgba) -> gpui::Background {
 pub mod wash {
     use super::*;
 
-    pub const NONE: Rgba = fade(text::PRIMARY, 0.);
-    pub const REST: Rgba = fade(text::PRIMARY, 0.06);
-    pub const HOVER: Rgba = fade(text::PRIMARY, 0.04);
-    pub const PRESSED: Rgba = fade(text::PRIMARY, 0.1);
-    pub const STRONG: Rgba = fade(text::PRIMARY, 0.14);
+    pub fn none() -> Rgba {
+        fade(text::primary(), 0.)
+    }
+    pub fn rest() -> Rgba {
+        fade(text::primary(), 0.06)
+    }
+    pub fn hover() -> Rgba {
+        fade(text::primary(), 0.04)
+    }
+    pub fn pressed() -> Rgba {
+        fade(text::primary(), 0.10)
+    }
+    pub fn strong() -> Rgba {
+        fade(text::primary(), 0.14)
+    }
 }
 
 pub mod border {
     use super::*;
 
-    pub const SUBTLE: Rgba = hex(0x222222);
-    pub const DEFAULT: Rgba = hex(0x303030);
+    pub fn subtle() -> Rgba {
+        active_palette().border_subtle
+    }
+    pub fn default() -> Rgba {
+        active_palette().border_default
+    }
     /// Muted 1 px hairline around an inactive floating pane sheet.
-    pub const PANE_INACTIVE: Rgba = hex(0x242424);
+    pub fn pane_inactive() -> Rgba {
+        active_palette().border_pane_inactive
+    }
     /// Crisp 1 px hairline around the active floating pane sheet.
-    pub const PANE_ACTIVE: Rgba = hex(0x2b2b2b);
-    pub const STRONG: Rgba = hex(0x414141);
-    pub const CONNECTION: Rgba = hex(0x383838);
+    pub fn pane_active() -> Rgba {
+        active_palette().border_pane_active
+    }
+    pub fn strong() -> Rgba {
+        active_palette().border_strong
+    }
+    pub fn connection() -> Rgba {
+        active_palette().border_connection
+    }
     /// The selected branch of the graph, quieter than the node it leads to.
-    pub const CONNECTION_ACTIVE: Rgba = mix(surface::CANVAS, accent::BASE, 0.32);
-    pub const SELECTED: Rgba = hex(0x505050);
-    pub const GRID: Rgba = hex(0x272727);
-    pub const GRID_MAJOR: Rgba = hex(0x2b2b2b);
+    pub fn connection_active() -> Rgba {
+        let palette = active_palette();
+        mix(palette.canvas, palette.accent_base, 0.32)
+    }
+    pub fn selected() -> Rgba {
+        active_palette().border_selected
+    }
+    pub fn grid() -> Rgba {
+        active_palette().border_grid
+    }
+    pub fn grid_major() -> Rgba {
+        active_palette().border_grid_major
+    }
     /// Lighter than the accent, so focus never reads as selection.
-    pub const FOCUS: Rgba = hex(0xffffff);
+    pub fn focus() -> Rgba {
+        active_palette().border_focus
+    }
 }
 
 pub mod text {
     use super::*;
 
-    pub const PRIMARY: Rgba = hex(0xe1e1e1);
-    pub const SECONDARY: Rgba = hex(0xb4b4b4);
-    pub const MUTED: Rgba = hex(0x999999);
+    pub fn primary() -> Rgba {
+        active_palette().text_primary
+    }
+    pub fn secondary() -> Rgba {
+        active_palette().text_secondary
+    }
+    pub fn muted() -> Rgba {
+        active_palette().text_muted
+    }
     /// Decorative or unavailable content only. It does not meet text contrast.
-    pub const DISABLED: Rgba = hex(0x707070);
+    pub fn disabled() -> Rgba {
+        active_palette().text_disabled
+    }
 }
 
 pub mod accent {
     use super::*;
 
-    pub const BASE: Rgba = hex(0xcecece);
-    pub const HOVER: Rgba = hex(0xffffff);
-    pub const ACTION: Rgba = hex(0x303030);
-    pub const ACTION_HOVER: Rgba = hex(0x383838);
-    pub const ACTION_PRESSED: Rgba = hex(0x272727);
-    pub const SUBTLE: Rgba = fade(BASE, 0.055);
-    pub const SELECTED: Rgba = fade(BASE, 0.075);
-    pub const SELECTED_HOVER: Rgba = fade(BASE, 0.095);
-    pub const TEXT_SELECTION: Rgba = fade(BASE, 0.18);
+    pub fn base() -> Rgba {
+        active_palette().accent_base
+    }
+    pub fn hover() -> Rgba {
+        active_palette().accent_hover
+    }
+    pub fn action() -> Rgba {
+        active_palette().accent_action
+    }
+    pub fn action_hover() -> Rgba {
+        active_palette().accent_action_hover
+    }
+    pub fn action_pressed() -> Rgba {
+        active_palette().accent_action_pressed
+    }
+    /// The crisp text color on top of [`action`] fills, kept opposite the fill in every
+    /// theme so primary buttons stay readable on dark and light palettes alike.
+    pub fn action_foreground() -> Rgba {
+        active_palette().accent_action_foreground
+    }
+    pub fn subtle() -> Rgba {
+        fade(base(), 0.055)
+    }
+    pub fn selected() -> Rgba {
+        fade(base(), 0.075)
+    }
+    pub fn selected_hover() -> Rgba {
+        fade(base(), 0.095)
+    }
+    pub fn text_selection() -> Rgba {
+        fade(base(), 0.18)
+    }
 }
 
 pub mod semantic {
     use super::*;
 
-    pub const SUCCESS: Rgba = hex(0x6bbd9d);
-    pub const WARNING: Rgba = hex(0xdbb679);
-    pub const ERROR: Rgba = hex(0xe68e8e);
-    pub const INFO: Rgba = hex(0x87b5dc);
-    pub const COLLABORATION: Rgba = hex(0x80bdc4);
-    pub const ERROR_SUBTLE: Rgba = fade(ERROR, 0.1);
-    pub const ERROR_BORDER: Rgba = mix(surface::NODE, ERROR, 0.5);
+    pub fn success() -> Rgba {
+        active_palette().success
+    }
+    pub fn warning() -> Rgba {
+        active_palette().warning
+    }
+    pub fn error() -> Rgba {
+        active_palette().error
+    }
+    pub fn info() -> Rgba {
+        active_palette().info
+    }
+    pub fn collaboration() -> Rgba {
+        active_palette().collaboration
+    }
+    pub fn error_subtle() -> Rgba {
+        fade(error(), 0.1)
+    }
+    pub fn error_border() -> Rgba {
+        let palette = active_palette();
+        mix(palette.node, palette.error, 0.5)
+    }
 }
 
 pub mod radius {
@@ -181,11 +306,19 @@ pub mod motion {
 }
 
 pub fn node_shadow() -> Vec<BoxShadow> {
-    vec![shadow(2., 5., 0.22)]
+    if active_palette().is_dark {
+        vec![shadow(2., 5., 0.22)]
+    } else {
+        vec![shadow(2., 6., 0.08)]
+    }
 }
 
 pub fn floating_shadow() -> Vec<BoxShadow> {
-    vec![shadow(5., 16., 0.30), shadow(1., 3., 0.16)]
+    if active_palette().is_dark {
+        vec![shadow(5., 16., 0.30), shadow(1., 3., 0.16)]
+    } else {
+        vec![shadow(4., 12., 0.12), shadow(1., 3., 0.06)]
+    }
 }
 
 fn shadow(drop: f32, blur: f32, alpha: f32) -> BoxShadow {
@@ -201,6 +334,7 @@ fn shadow(drop: f32, blur: f32, alpha: f32) -> BoxShadow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::design::palette::{set_active_palette, BuiltInTheme};
 
     fn luminance(c: Rgba) -> f32 {
         let linear = |v: f32| {
@@ -224,67 +358,118 @@ mod tests {
 
     #[test]
     fn selection_stays_subtle_without_dimmed_labels() {
-        for base in [surface::SIDEBAR, surface::WORKSPACE, surface::PANE_L2_ACTIVE] {
-            let selected = over(base, accent::SELECTED);
-            let hover = over(base, accent::SELECTED_HOVER);
-            assert!(luminance(base) < luminance(selected));
-            assert!(luminance(selected) < luminance(hover));
-            assert!(contrast(hover, base) < 1.4);
-            assert!(contrast(text::PRIMARY, hover) >= 7.);
+        for theme in BuiltInTheme::ALL {
+            set_active_palette(theme.palette());
+            let palette = active_palette();
+            for base in [palette.sidebar, palette.workspace, palette.pane_l2_active] {
+                let selected = over(base, accent::selected());
+                let hover = over(base, accent::selected_hover());
+                if palette.is_dark {
+                    assert!(luminance(base) < luminance(selected));
+                    assert!(luminance(selected) < luminance(hover));
+                } else {
+                    assert!(luminance(base) > luminance(selected));
+                    assert!(luminance(selected) > luminance(hover));
+                }
+                assert!(contrast(hover, base) < 1.4);
+                assert!(contrast(text::primary(), hover) >= 7.);
+            }
         }
     }
 
     #[test]
     fn text_keeps_wcag_aa_contrast_on_the_surfaces_it_sits_on() {
-        use surface::*;
-        let resting = [
-            CANVAS,
-            PANE_L0_INACTIVE,
-            PANE_L0_ACTIVE,
-            PANE_L0_BAR,
-            PANE_L0_BAR_ACTIVE,
-            SIDEBAR,
-            PANE_L1_INACTIVE,
-            WORKSPACE,
-            PANE_L1_ACTIVE,
-            PANE_L2_INACTIVE,
-            PANE_L2_ACTIVE,
-            ELEVATED,
-            NODE,
-            HOVER,
-            POPOVER,
-            MODAL,
-        ];
-        for s in resting {
-            for t in [text::PRIMARY, text::SECONDARY, text::MUTED] {
-                assert!(contrast(t, s) >= 4.5, "{t:?} on {s:?}: {}", contrast(t, s));
+        for theme in BuiltInTheme::ALL {
+            set_active_palette(theme.palette());
+            let palette = active_palette();
+
+            let resting = [
+                palette.canvas,
+                palette.pane_l0_inactive,
+                palette.pane_l0_active,
+                palette.pane_l0_bar,
+                palette.pane_l0_bar_active,
+                palette.sidebar,
+                palette.pane_l1_inactive,
+                palette.workspace,
+                palette.pane_l1_active,
+                palette.pane_l2_inactive,
+                palette.pane_l2_active,
+                palette.elevated,
+                palette.node,
+                palette.hover,
+                palette.popover,
+                palette.modal,
+            ];
+            for s in resting {
+                for t in [text::primary(), text::secondary(), text::muted()] {
+                    assert!(
+                        contrast(t, s) >= 4.5,
+                        "{}: {t:?} on {s:?}: {}",
+                        theme.id(),
+                        contrast(t, s)
+                    );
+                }
+                for t in [
+                    accent::base(),
+                    semantic::success(),
+                    semantic::warning(),
+                    semantic::error(),
+                    semantic::info(),
+                    semantic::collaboration(),
+                ] {
+                    assert!(
+                        contrast(t, s) >= 4.5,
+                        "{}: {t:?} on {s:?}: {}",
+                        theme.id(),
+                        contrast(t, s)
+                    );
+                }
             }
-            for t in [
-                accent::BASE,
-                semantic::SUCCESS,
-                semantic::WARNING,
-                semantic::ERROR,
-                semantic::INFO,
-                semantic::COLLABORATION,
-            ] {
-                assert!(contrast(t, s) >= 4.5, "{t:?} on {s:?}: {}", contrast(t, s));
+
+            let selected = [
+                surface::node_selected(),
+                surface::node_selected_hover(),
+                over(surface::node_selected_hover(), wash::rest()),
+                over(palette.sidebar, accent::selected()),
+                over(palette.pane_l2_active, accent::selected_hover()),
+                over(palette.workspace, accent::selected_hover()),
+            ];
+            for s in selected {
+                for t in [text::primary(), text::secondary(), accent::base()] {
+                    assert!(
+                        contrast(t, s) >= 4.5,
+                        "{}: {t:?} on {s:?}: {}",
+                        theme.id(),
+                        contrast(t, s)
+                    );
+                }
+            }
+
+            for s in [accent::action(), accent::action_hover(), accent::action_pressed()] {
+                assert!(
+                    contrast(accent::action_foreground(), s) >= 7.,
+                    "{}: action foreground on {s:?}: {}",
+                    theme.id(),
+                    contrast(accent::action_foreground(), s)
+                );
             }
         }
-        let selected = [
-            NODE_SELECTED,
-            NODE_SELECTED_HOVER,
-            over(NODE_SELECTED_HOVER, wash::REST),
-            over(SIDEBAR, accent::SELECTED),
-            over(PANE_L2_ACTIVE, accent::SELECTED_HOVER),
-            over(WORKSPACE, accent::SELECTED_HOVER),
-        ];
-        for s in selected {
-            for t in [text::PRIMARY, text::SECONDARY, accent::BASE] {
-                assert!(contrast(t, s) >= 4.5, "{t:?} on {s:?}: {}", contrast(t, s));
-            }
-        }
-        for s in [accent::ACTION, accent::ACTION_HOVER, accent::ACTION_PRESSED] {
-            assert!(contrast(text::PRIMARY, s) >= 7.);
-        }
+    }
+
+    #[test]
+    fn shadows_soften_on_light_themes() {
+        set_active_palette(BuiltInTheme::Duplex.palette());
+        let dark_node = node_shadow();
+        let dark_floating = floating_shadow();
+        assert_eq!(dark_node.len(), 1);
+        assert_eq!(dark_floating.len(), 2);
+
+        set_active_palette(BuiltInTheme::Chalk.palette());
+        let light_node = node_shadow();
+        let light_floating = floating_shadow();
+        assert!(light_node[0].color.a < dark_node[0].color.a);
+        assert!(light_floating[0].color.a < dark_floating[0].color.a);
+        assert!(light_floating[1].color.a < dark_floating[1].color.a);
     }
 }

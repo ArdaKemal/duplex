@@ -1,4 +1,4 @@
-use super::{icons::*, tokens::*};
+use super::{icons::*, palette::active_palette, tokens::*};
 use gpui::{prelude::*, *};
 
 #[derive(Clone, Copy)]
@@ -40,7 +40,9 @@ fn hash_name(name: &str) -> usize {
     h as usize
 }
 
-/// Derived from the name, so every peer sees the same icon and color.
+/// Derived from the name, so every peer sees the same icon and color. The pastel hue is
+/// kept as-is on dark ink, but pulled toward the dark text on light paper so the color
+/// stays legible against cream or blue-gray surfaces.
 pub fn project_identity(name: &str) -> ProjectIdentity {
     let h = hash_name(name);
     let lower = name.to_ascii_lowercase();
@@ -62,14 +64,23 @@ pub fn project_identity(name: &str) -> ProjectIdentity {
     } else {
         NEUTRAL_ICONS[(h / PALETTE.len()) % NEUTRAL_ICONS.len()]
     };
-    ProjectIdentity {
-        icon,
-        color: mix(PALETTE[h % PALETTE.len()], text::MUTED, 0.22),
-    }
+    let hue = PALETTE[h % PALETTE.len()];
+    let color = if active_palette().is_dark {
+        mix(hue, text::muted(), 0.22)
+    } else {
+        mix(hue, text::primary(), 0.50)
+    };
+    ProjectIdentity { icon, color }
 }
 
-/// The project icon on a faint surface of its own color.
+/// The project icon on a faint surface of its own color. Light paper needs a stronger tint
+/// and border than dark ink, where the pale hue already carries the badge.
 pub fn project_badge(identity: ProjectIdentity, size: f32) -> Div {
+    let (tint, edge) = if active_palette().is_dark {
+        (0.09, 0.08)
+    } else {
+        (0.12, 0.18)
+    };
     div()
         .flex()
         .flex_none()
@@ -77,8 +88,8 @@ pub fn project_badge(identity: ProjectIdentity, size: f32) -> Div {
         .justify_center()
         .size(px(size))
         .rounded(px(size * 0.29))
-        .bg(fade(identity.color, 0.09))
+        .bg(fade(identity.color, tint))
         .border_1()
-        .border_color(fade(identity.color, 0.08))
+        .border_color(fade(identity.color, edge))
         .child(icon(identity.icon).sized(size * 0.62).color(identity.color))
 }

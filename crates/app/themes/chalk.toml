@@ -1,0 +1,58 @@
+# Chalk — cool blue-gray paper.
+name = "Chalk"
+mode = "light"
+
+[surface]
+app = "#e4eaf2"
+sidebar = "#eef2f9"
+canvas = "#f3f7fc"
+workspace = "#f7fafe"
+pane_l0_inactive = "#eef3fa"
+pane_l0_active = "#f3f7fc"
+pane_l0_bar = "#f4f8fd"
+pane_l0_bar_active = "#f8fbff"
+pane_l1_inactive = "#f4f8fd"
+pane_l1_active = "#f8fbff"
+pane_l2_inactive = "#f6f9fe"
+pane_l2_active = "#f9fcff"
+elevated = "#ffffff"
+node = "#f9fcff"
+hover = "#e7edf6"
+pressed = "#dce4f0"
+popover = "#ffffff"
+modal = "#f9fcff"
+scrim = "#060a126b"
+lightbox = "#060a12db"
+
+[border]
+subtle = "#dde4ee"
+default = "#cfd8e5"
+pane_inactive = "#d8dfe9"
+pane_active = "#bfc9d8"
+strong = "#a3b0c2"
+connection = "#bdc7d6"
+selected = "#637083"
+grid = "#dce3ed"
+grid_major = "#ccd5e3"
+focus = "#101723"
+
+[text]
+primary = "#060a12"
+secondary = "#343c4a"
+muted = "#545c69"
+disabled = "#8a93a2"
+
+[accent]
+base = "#101723"
+hover = "#000000"
+action = "#101723"
+action_hover = "#1e293b"
+action_pressed = "#080d16"
+action_foreground = "#fafafa"
+
+[semantic]
+success = "#187052"
+warning = "#8a5a0a"
+error = "#c41d24"
+info = "#1f5c99"
+collaboration = "#196d78"

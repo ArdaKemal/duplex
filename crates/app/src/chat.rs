@@ -42,7 +42,7 @@ impl View {
         let project = channel.project.and_then(|id| self.sync.project(id));
         let (parent, glyph) = match project {
             Some(project) if !channel.is_default => {
-                (project.name.clone(), icon(ICON_HASH).color(accent::BASE))
+                (project.name.clone(), icon(ICON_HASH).color(accent::base()))
             }
             Some(project) => {
                 let identity = project_identity(&project.name);
@@ -53,7 +53,7 @@ impl View {
             }
             None => (
                 self.sync.workspace_name.clone(),
-                icon(ICON_HASH).color(accent::BASE),
+                icon(ICON_HASH).color(accent::base()),
             ),
         };
         let mut members = match project {
@@ -62,16 +62,16 @@ impl View {
         };
         members.retain(|m| m.active);
         let bg = if !in_l2 {
-            surface::WORKSPACE
+            surface::workspace()
         } else if active {
-            surface::PANE_L2_ACTIVE
+            surface::pane_l2_active()
         } else {
-            surface::PANE_L2_INACTIVE
+            surface::pane_l2_inactive()
         };
         let bar = if in_l2 {
             self.l2_toolbar(active, cx)
         } else {
-            toolbar(surface::PANE_L0_BAR_ACTIVE)
+            toolbar(surface::pane_l0_bar_active())
         };
         bar.child(breadcrumb(parent, Some(glyph), channel.name.clone()))
             .child(div().flex_1())
@@ -103,7 +103,7 @@ impl View {
         if self.more {
             history = history.child(
                 div().flex().justify_center().child(
-                    button("older", Paint::GHOST)
+                    button("older", Paint::ghost())
                         .on_click(cx.listener(|v, _, w, cx| v.run(Command::Older, w, cx)))
                         .child("Load older messages"),
                 ),
@@ -116,20 +116,20 @@ impl View {
                     .flex_col()
                     .items_center()
                     .gap_1()
-                    .child(symbol_tile(ICON_CHAT, semantic::INFO, 60.))
+                    .child(symbol_tile(ICON_CHAT, semantic::info(), 60.))
                     .child(
                         div()
                             .mt_2()
                             .max_w_full()
                             .truncate()
                             .type_style(Type::Workspace)
-                            .text_color(text::PRIMARY)
+                            .text_color(text::primary())
                             .child(self.current().name.clone()),
                     )
                     .child(
                         div()
                             .type_style(Type::Body)
-                            .text_color(text::MUTED)
+                            .text_color(text::muted())
                             .child("No messages yet"),
                     ),
             );
@@ -158,7 +158,7 @@ impl View {
                         .ml(px(metric::MESSAGE_INDENT))
                         .py_1()
                         .type_style(Type::Body)
-                        .text_color(text::MUTED)
+                        .text_color(text::muted())
                         .child("Message deleted"),
                 );
                 continue;
@@ -188,16 +188,16 @@ impl View {
                     .type_style(Type::Nav)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(if author == self.peer {
-                        accent::HOVER
+                        accent::hover()
                     } else {
-                        text::PRIMARY
+                        text::primary()
                     })
                     .child(self.member_display_name(author)),
             )
             .child(
                 div()
                     .type_style(Type::Meta)
-                    .text_color(text::MUTED)
+                    .text_color(text::muted())
                     .child(time),
             )
     }
@@ -227,14 +227,14 @@ impl View {
                     .opacity(0.)
                     .group_hover("message", |s| s.opacity(1.))
                     .type_style(Type::Meta)
-                    .text_color(text::MUTED)
+                    .text_color(text::muted())
                     .child(time)
             }))
             .child(action(
                 "reply",
                 ICON_REPLY,
                 "Reply",
-                Paint::QUIET,
+                Paint::quiet(),
                 Command::Compose(Mode::Reply(m.id)),
             ))
             .when(m.author == self.peer, |d| {
@@ -242,20 +242,20 @@ impl View {
                     "edit",
                     ICON_EDIT,
                     "Edit",
-                    Paint::QUIET,
+                    Paint::quiet(),
                     Command::Compose(Mode::Edit(m.id)),
                 ))
                 .child(action(
                     "delete",
                     ICON_DELETE,
                     "Delete",
-                    Paint::DANGER,
+                    Paint::danger(),
                     Command::Delete(m.id),
                 ))
             });
         let text = gpui_base::SelectableText::new(("body", key), m.body.clone())
             .document_order(m.seq as u64)
-            .selection_color(accent::TEXT_SELECTION.into());
+            .selection_color(accent::text_selection().into());
         div()
             .id(("message", key))
             .group("message")
@@ -268,10 +268,10 @@ impl View {
                     .mb(px(2.))
                     .pl_2()
                     .border_l_2()
-                    .border_color(border::CONNECTION_ACTIVE)
+                    .border_color(border::connection_active())
                     .truncate()
                     .type_style(Type::Body)
-                    .text_color(text::MUTED)
+                    .text_color(text::muted())
                     .child(format!("{quote:.80}"))
             }))
             .when(!m.body.is_empty(), |d| {
@@ -279,7 +279,7 @@ impl View {
                     div()
                         .cursor_text()
                         .type_style(Type::Message)
-                        .text_color(text::PRIMARY)
+                        .text_color(text::primary())
                         .child(text),
                 )
             })
@@ -287,7 +287,7 @@ impl View {
                 d.child(
                     div()
                         .type_style(Type::Meta)
-                        .text_color(text::MUTED)
+                        .text_color(text::muted())
                         .child("edited"),
                 )
             })
@@ -329,7 +329,7 @@ impl View {
             )
             .when(!matches!(self.mode, Mode::Send), |d| {
                 d.child(
-                    button("cancel", Paint::GHOST)
+                    button("cancel", Paint::ghost())
                         .on_click(cx.listener(|v, _, w, cx| {
                             v.run(Command::Compose(Mode::Send), w, cx);
                         }))
@@ -337,7 +337,7 @@ impl View {
                 )
             })
             .child(if editing {
-                button("submit", Paint::PRIMARY)
+                button("submit", Paint::primary())
                     .on_click(submit)
                     .child("Save")
             } else {
@@ -346,7 +346,7 @@ impl View {
                 } else {
                     "Send"
                 };
-                icon_button_with("submit", ICON_SEND, label, Paint::PRIMARY)
+                icon_button_with("submit", ICON_SEND, label, Paint::primary())
                     .disabled(nothing_to_send)
                     .on_click(submit)
             })
@@ -367,7 +367,7 @@ impl View {
             .h(px(24.))
             .px_2()
             .type_style(Type::Status)
-            .text_color(text::MUTED)
+            .text_color(text::muted())
             .children(label)
     }
 }

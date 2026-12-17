@@ -47,14 +47,14 @@ impl FileCategory {
     /// Softened toward the text color, so a long list does not turn into confetti.
     pub fn color(self) -> Rgba {
         let hue = match self {
-            Self::Code => accent::BASE,
-            Self::Data => semantic::SUCCESS,
-            Self::Docs => semantic::INFO,
-            Self::Config => semantic::WARNING,
-            Self::Media => semantic::COLLABORATION,
-            Self::Other => return text::MUTED,
+            Self::Code => accent::base(),
+            Self::Data => semantic::success(),
+            Self::Docs => semantic::info(),
+            Self::Config => semantic::warning(),
+            Self::Media => semantic::collaboration(),
+            Self::Other => return text::muted(),
         };
-        mix(hue, text::SECONDARY, 0.35)
+        mix(hue, text::secondary(), 0.35)
     }
 }
 

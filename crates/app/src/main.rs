@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod agent_chat;
 mod agent_scope;
 mod agent_tools;
@@ -283,6 +285,8 @@ fn main() {
             gpui_component::init(cx);
             let app_settings = settings::AppSettings::load(&dir);
             design::apply_theme(
+                app_settings.theme.as_deref(),
+                &dir,
                 app_settings.ui_font.as_deref(),
                 app_settings.mono_font.as_deref(),
                 cx,

@@ -48,7 +48,7 @@ pub(super) fn load(
     executor: BackgroundExecutor,
 ) -> Result<Option<Loaded>> {
     let path = dir.join(DATABASE);
-    if expected.is_some() && !path.is_file() {
+    if !path.is_file() {
         return Ok(None);
     }
     let db = Chat::open(path)?;
@@ -88,7 +88,10 @@ pub(super) fn load(
 pub(super) fn discover(root: &Path) -> Result<Vec<(PathBuf, Option<Uuid>)>> {
     let folder = root.join(FOLDER);
     fs::create_dir_all(&folder)?;
-    let mut dirs = vec![(root.to_owned(), None)];
+    let mut dirs = Vec::new();
+    if root.join(DATABASE).is_file() {
+        dirs.push((root.to_owned(), None));
+    }
     for entry in fs::read_dir(folder)? {
         let entry = entry?;
         if entry.file_type()?.is_dir()

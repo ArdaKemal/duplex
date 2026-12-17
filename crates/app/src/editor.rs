@@ -129,14 +129,14 @@ impl View {
                         .items_center()
                         .justify_center()
                         .type_style(Type::Body)
-                        .text_color(text::MUTED)
+                        .text_color(text::muted())
                         .child("Select a file to open"),
                 );
         };
         let bg = if active {
-            surface::PANE_L2_ACTIVE
+            surface::pane_l2_active()
         } else {
-            surface::PANE_L2_INACTIVE
+            surface::pane_l2_inactive()
         };
         let live = self.changes.file_peers(&ed.project_name, &ed.path);
         let state = if !live.is_empty() {
@@ -182,16 +182,16 @@ impl View {
                             .type_style(Type::Nav)
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(if active {
-                                text::PRIMARY
+                                text::primary()
                             } else {
-                                text::SECONDARY
+                                text::secondary()
                             })
                             .child(name),
                     )
                     .child(
                         button(
                             "save-editor",
-                            if ed.dirty { Paint::TONAL } else { Paint::GHOST },
+                            if ed.dirty { Paint::tonal() } else { Paint::ghost() },
                         )
                         .disabled(ed.saving)
                         .tip("Save  Ctrl+S")
@@ -205,7 +205,7 @@ impl View {
                     ),
             )
             .child(
-                div().relative().flex_1().min_h_0().overflow_hidden().bg(surface::CANVAS).p_2()
+                div().relative().flex_1().min_h_0().overflow_hidden().bg(surface::canvas()).p_2()
                 .capture_action(cx.listener(|v, _: &Undo, w, cx| {
                     cx.stop_propagation();
                     v.editor_history(false, w, cx);
@@ -228,9 +228,9 @@ impl View {
                     .h(px(32.))
                     .px_4()
                     .border_t_1()
-                    .border_color(border::SUBTLE)
+                    .border_color(border::subtle())
                     .type_style(Type::Meta)
-                    .text_color(text::MUTED)
+                    .text_color(text::muted())
                     .child(div().min_w_0().flex_1().truncate().child(
                         ed.path.rsplit_once('/').map_or_else(
                             || ed.project_name.clone(),

@@ -1,0 +1,58 @@
+# Zen Inspired — warm oatmeal paper.
+name = "Zen Inspired"
+mode = "light"
+
+[surface]
+app = "#dfd9cb"
+sidebar = "#e3ddcf"
+canvas = "#e9e4d8"
+workspace = "#f0ebe0"
+pane_l0_inactive = "#e6e1d4"
+pane_l0_active = "#e9e4d8"
+pane_l0_bar = "#ece7dc"
+pane_l0_bar_active = "#f0ebe0"
+pane_l1_inactive = "#ede8dd"
+pane_l1_active = "#f2ede2"
+pane_l2_inactive = "#f0ebe0"
+pane_l2_active = "#f4efe4"
+elevated = "#f7f3ea"
+node = "#f4efe4"
+hover = "#e2dccd"
+pressed = "#d8d2c4"
+popover = "#f7f3ea"
+modal = "#f4efe4"
+scrim = "#1e1e1e6b"
+lightbox = "#1e1e1edb"
+
+[border]
+subtle = "#d6d0c2"
+default = "#c8c1b1"
+pane_inactive = "#d2cbbb"
+pane_active = "#bfb8a7"
+strong = "#a8a08f"
+connection = "#bdb5a4"
+selected = "#6f6a5f"
+grid = "#d4cebf"
+grid_major = "#c6bfb0"
+focus = "#2e2e2e"
+
+[text]
+primary = "#1e1e1e"
+secondary = "#45423c"
+muted = "#59554d"
+disabled = "#8f897e"
+
+[accent]
+base = "#2e2e2e"
+hover = "#141414"
+action = "#2e2e2e"
+action_hover = "#3d3d3d"
+action_pressed = "#1f1f1f"
+action_foreground = "#f4efe4"
+
+[semantic]
+success = "#1c664d"
+warning = "#85580f"
+error = "#b42318"
+info = "#255c8a"
+collaboration = "#1b626b"

@@ -198,9 +198,9 @@ impl View {
                 .pl(px(4.))
                 .pr_1()
                 .rounded(radius::NAV)
-                .bg(surface::ELEVATED)
+                .bg(surface::elevated())
                 .type_style(Type::Meta)
-                .text_color(text::SECONDARY)
+                .text_color(text::secondary())
                 .child(
                     div()
                         .flex()
@@ -212,7 +212,7 @@ impl View {
                 )
                 .child(div().min_w_0().truncate().child(label))
                 .child(
-                    icon_button_small(("remove", i), ICON_CLOSE, "Remove", Paint::QUIET).on_click(
+                    icon_button_small(("remove", i), ICON_CLOSE, "Remove", Paint::quiet()).on_click(
                         cx.listener(move |view, _, _, cx| {
                             if i < view.files.pending.len() {
                                 view.files.pending.remove(i);
@@ -268,7 +268,7 @@ impl View {
         let structured = inspector::is_structured(&filename);
         let download_name = filename.clone();
         let label = filename.clone();
-        control(("attachment", key), Paint::ATTACHMENT)
+        control(("attachment", key), Paint::attachment())
             .disabled(!usable)
             .max_w(px(400.))
             .my_1()
@@ -296,13 +296,13 @@ impl View {
                     .flex_none()
                     .ml_2()
                     .type_style(Type::Meta)
-                    .text_color(text::MUTED)
+                    .text_color(text::muted())
                     .child(format_bytes(size)),
             )
             .children(state.map(|(state, label)| status(state, label, 1.)))
             .when(usable, |row| {
                 row.child(
-                    icon_button_small(("download", key), glyph, action, Paint::GHOST).on_click(
+                    icon_button_small(("download", key), glyph, action, Paint::ghost()).on_click(
                         cx.listener(move |view, _, window, cx| {
                             cx.stop_propagation();
                             view.toggle_download(peer, hash, size, &download_name, window, cx);

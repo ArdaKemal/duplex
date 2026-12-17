@@ -298,15 +298,15 @@ impl View {
     pub(super) fn l2_toolbar(&self, active: bool, cx: &Context<Self>) -> Div {
         let show_back = self.panes.layout.l1.is_none() && self.panes.layout.l0.is_none();
         toolbar(if active {
-            surface::PANE_L2_ACTIVE
+            surface::pane_l2_active()
         } else {
-            surface::PANE_L2_INACTIVE
+            surface::pane_l2_inactive()
         })
         .pl_4()
         .pr_3()
         .when(show_back, |bar| {
             bar.child(
-                icon_button_small("l2-back", ICON_CHEVRON_LEFT, "Back", Paint::QUIET).on_click(
+                icon_button_small("l2-back", ICON_CHEVRON_LEFT, "Back", Paint::quiet()).on_click(
                     cx.listener(|v, _, _, cx| {
                         v.panes.active = if v.sync.selected.is_some() {
                             Pane::L1
@@ -326,8 +326,8 @@ impl View {
         let compact = self.panes.layout.l2.is_some_and(|w| w < 490.);
         let selected_project = self.sync.selected_project().map(|p| p.id);
         let tab = |id: &'static str, glyph: Glyph, label: &'static str, selected: bool| {
-            control(id, Paint::QUIET)
-                .selected(selected, Paint::SELECTED)
+            control(id, Paint::quiet())
+                .selected(selected, Paint::selected())
                 .role(Role::Button)
                 .h(px(metric::CONTROL_SMALL))
                 .px(px(7.))
@@ -337,7 +337,7 @@ impl View {
                 .child(
                     icon(glyph)
                         .small()
-                        .color(if selected { accent::BASE } else { text::MUTED }),
+                        .color(if selected { accent::base() } else { text::muted() }),
                 )
                 .when(compact, |tab| tab.tip(label).aria_label(label))
                 .when(!compact, |tab| tab.child(label))
@@ -349,9 +349,9 @@ impl View {
             .gap(px(2.))
             .p(px(2.))
             .rounded(radius::BUTTON)
-            .bg(surface::PANE_L1_INACTIVE)
+            .bg(surface::pane_l1_inactive())
             .border_1()
-            .border_color(border::SUBTLE)
+            .border_color(border::subtle())
             .when(has_file, |d| {
                 d.child(
                     tab("l2-tab-file", ICON_FILE_CODE, "File", current == Some(Detail::File))
@@ -398,7 +398,7 @@ impl View {
             .min_w_0()
             .min_h_0()
             .flex()
-            .bg(surface::APP)
+            .bg(surface::app())
             .child(
                 canvas(
                     move |bounds, _, _| origin.set(bounds.origin),
@@ -433,9 +433,9 @@ impl View {
             .filter(|m| m.active)
             .collect();
         let bar_bg = if active {
-            surface::PANE_L0_BAR_ACTIVE
+            surface::pane_l0_bar_active()
         } else {
-            surface::PANE_L0_BAR
+            surface::pane_l0_bar()
         };
         let header = toolbar(bar_bg)
             .pl_4()
@@ -449,11 +449,11 @@ impl View {
                     .type_style(Type::Nav)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(if active {
-                        text::PRIMARY
+                        text::primary()
                     } else {
-                        text::SECONDARY
+                        text::secondary()
                     })
-                    .child(icon(ICON_BOARD).color(accent::BASE))
+                    .child(icon(ICON_BOARD).color(accent::base()))
                     .when(width >= 300., |d| d.child("Board")),
             )
             .when(!self.sync.projects.is_empty(), |bar| {
@@ -471,7 +471,7 @@ impl View {
                 ))
             })
             .child(if width >= 390. {
-                button("board-new-project", Paint::PRIMARY)
+                button("board-new-project", Paint::primary())
                     .on_click(cx.listener(|v, _, w, cx| {
                         v.run(Command::Open(Kind::Project), w, cx);
                     }))
@@ -482,7 +482,7 @@ impl View {
                     "board-new-project",
                     ICON_PLUS,
                     "New project",
-                    Paint::PRIMARY,
+                    Paint::primary(),
                 )
                 .on_click(cx.listener(|v, _, w, cx| {
                     v.run(Command::Open(Kind::Project), w, cx);
@@ -499,14 +499,14 @@ impl View {
             .rounded(radius::PANE)
             .border_1()
             .border_color(if active {
-                border::PANE_ACTIVE
+                border::pane_active()
             } else {
-                border::PANE_INACTIVE
+                border::pane_inactive()
             })
             .bg(if active {
-                surface::PANE_L0_ACTIVE
+                surface::pane_l0_active()
             } else {
-                surface::PANE_L0_INACTIVE
+                surface::pane_l0_inactive()
             })
             .map(|d| if fill { d.flex_1() } else { d.flex_none().w(px(width)) })
             .on_mouse_down(
@@ -528,9 +528,9 @@ impl View {
     fn l1_pane(&self, width: f32, fill: bool, cx: &Context<Self>) -> Div {
         let active = self.panes.active == Pane::L1;
         let bg = if active {
-            surface::PANE_L1_ACTIVE
+            surface::pane_l1_active()
         } else {
-            surface::PANE_L1_INACTIVE
+            surface::pane_l1_inactive()
         };
         div()
             .relative()
@@ -542,9 +542,9 @@ impl View {
             .rounded(radius::PANE)
             .border_1()
             .border_color(if active {
-                border::PANE_ACTIVE
+                border::pane_active()
             } else {
-                border::PANE_INACTIVE
+                border::pane_inactive()
             })
             .bg(bg)
             .map(|d| if fill { d.flex_1() } else { d.flex_none().w(px(width)) })
@@ -560,9 +560,9 @@ impl View {
     fn l2_pane(&self, window: &Window, cx: &Context<Self>) -> Div {
         let active = self.panes.active == Pane::L2;
         let bg = if active {
-            surface::PANE_L2_ACTIVE
+            surface::pane_l2_active()
         } else {
-            surface::PANE_L2_INACTIVE
+            surface::pane_l2_inactive()
         };
         let content = match self.panes.detail {
             Some(Detail::File) => self.editor_pane(active, cx),
@@ -587,9 +587,9 @@ impl View {
             .rounded(radius::PANE)
             .border_1()
             .border_color(if active {
-                border::PANE_ACTIVE
+                border::pane_active()
             } else {
-                border::PANE_INACTIVE
+                border::pane_inactive()
             })
             .bg(bg)
             .on_any_mouse_down(cx.listener(|v, _, _, cx| {
@@ -628,8 +628,8 @@ impl View {
                     .w(px(2.))
                     .h(px(36.))
                     .rounded_full()
-                    .bg(wash::NONE)
-                    .group_hover("pane-div-l0", |s| s.bg(border::STRONG)),
+                    .bg(wash::none())
+                    .group_hover("pane-div-l0", |s| s.bg(border::strong())),
             )
     }
 
@@ -660,8 +660,8 @@ impl View {
                     .w(px(2.))
                     .h(px(36.))
                     .rounded_full()
-                    .bg(wash::NONE)
-                    .group_hover("pane-div-l1", |s| s.bg(border::STRONG)),
+                    .bg(wash::none())
+                    .group_hover("pane-div-l1", |s| s.bg(border::strong())),
             )
     }
 }

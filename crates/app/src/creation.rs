@@ -63,7 +63,7 @@ impl View {
                                 Kind::Project => ICON_FOLDER,
                                 Kind::Channel(_) => ICON_HASH,
                             },
-                            accent::BASE,
+                            accent::base(),
                             32.,
                         ))
                         .child(div().min_w_0().truncate().child(title.clone())),
@@ -88,7 +88,7 @@ impl View {
                     d.child(
                         div()
                             .type_style(Type::Meta)
-                            .text_color(semantic::ERROR)
+                            .text_color(semantic::error())
                             .child(e),
                     )
                 })
@@ -96,7 +96,7 @@ impl View {
                     line()
                         .justify_end()
                         .child(
-                            button("cancel-create", Paint::GHOST)
+                            button("cancel-create", Paint::ghost())
                                 .disabled(saving)
                                 .on_click(move |_, w, cx| {
                                     let _ = cancel.update(cx, |v, _| v.creation = None);
@@ -105,7 +105,7 @@ impl View {
                                 .child("Cancel"),
                         )
                         .child(
-                            button("confirm-create", Paint::PRIMARY)
+                            button("confirm-create", Paint::primary())
                                 .disabled(saving)
                                 .on_click(move |_, w, cx| {
                                     let _ =

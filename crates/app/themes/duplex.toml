@@ -1,0 +1,58 @@
+# Duplex — the dark default.
+name = "Duplex"
+mode = "dark"
+
+[surface]
+app = "#000000"
+sidebar = "#0c0c0c"
+canvas = "#070707"
+workspace = "#111111"
+pane_l0_inactive = "#070707"
+pane_l0_active = "#0a0a0a"
+pane_l0_bar = "#101010"
+pane_l0_bar_active = "#121212"
+pane_l1_inactive = "#0e0e0e"
+pane_l1_active = "#121212"
+pane_l2_inactive = "#101010"
+pane_l2_active = "#141414"
+elevated = "#1b1b1b"
+node = "#191919"
+hover = "#242424"
+pressed = "#2c2c2c"
+popover = "#232323"
+modal = "#1b1b1b"
+scrim = "#0000009e"
+lightbox = "#000000e6"
+
+[border]
+subtle = "#222222"
+default = "#2f2f2f"
+pane_inactive = "#242424"
+pane_active = "#2c2c2c"
+strong = "#424242"
+connection = "#383838"
+selected = "#525252"
+grid = "#272727"
+grid_major = "#2c2c2c"
+focus = "#ffffff"
+
+[text]
+primary = "#e4e4e4"
+secondary = "#b6b6b6"
+muted = "#9a9a9a"
+disabled = "#707070"
+
+[accent]
+base = "#d2d2d2"
+hover = "#ffffff"
+action = "#2c2c2c"
+action_hover = "#363636"
+action_pressed = "#232323"
+action_foreground = "#e8e8e8"
+
+[semantic]
+success = "#6bbd9d"
+warning = "#dbb679"
+error = "#e68e8e"
+info = "#87b5dc"
+collaboration = "#80bdc4"

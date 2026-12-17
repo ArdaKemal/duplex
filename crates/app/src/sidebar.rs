@@ -70,7 +70,7 @@ impl View {
         let (workspace, projects) = channels.split_at(split);
 
         let add = |id, label, kind| {
-            icon_button_small(id, ICON_PLUS, label, Paint::QUIET)
+            icon_button_small(id, ICON_PLUS, label, Paint::quiet())
                 .on_click(cx.listener(move |v, _, w, cx| v.run(Command::Open(kind), w, cx)))
         };
         div()
@@ -78,7 +78,7 @@ impl View {
             .flex_col()
             .flex_none()
             .w(px(metric::SIDEBAR))
-            .bg(surface::SIDEBAR)
+            .bg(surface::sidebar())
             .child(
                 div()
                     .id("workspace-root-header")
@@ -94,7 +94,7 @@ impl View {
                     .child(
                         div()
                             .type_style(Type::Workspace)
-                            .text_color(text::PRIMARY)
+                            .text_color(text::primary())
                             .child("Duplex"),
                     ),
             )
@@ -134,7 +134,7 @@ impl View {
                                 row.child(
                                     div()
                                         .type_style(Type::Status)
-                                        .text_color(accent::BASE)
+                                        .text_color(accent::base())
                                         .child(pending.to_string()),
                                 )
                             })
@@ -202,7 +202,7 @@ impl View {
             .group(group.clone())
             .relative()
             .on_click(cx.listener(move |v, _, _, cx| v.select_board_project(project_id, cx)))
-            .child(icon(identity.icon).color(mix(identity.color, text::MUTED, 0.4)))
+            .child(icon(identity.icon).color(mix(identity.color, text::muted(), 0.4)))
             .child(
                 div()
                     .flex_1()
@@ -218,7 +218,7 @@ impl View {
                         self.peer,
                         2,
                         metric::AVATAR_SMALL,
-                        surface::SIDEBAR,
+                        surface::sidebar(),
                     )
                     .group_hover(group.clone(), |s| s.invisible()),
                 )
@@ -228,7 +228,7 @@ impl View {
                     ("add-project-channel", key),
                     ICON_PLUS,
                     "New channel",
-                    Paint::QUIET,
+                    Paint::quiet(),
                 )
                 .absolute()
                 .right(px(3.))
@@ -261,9 +261,9 @@ impl View {
             .mx(px(10.))
             .py_2()
             .border_t_1()
-            .border_color(border::SUBTLE)
+            .border_color(border::subtle())
             .child(
-                control("switch-workspace", Paint::ROW)
+                control("switch-workspace", Paint::row())
                     .debug_selector(|| "switch-workspace".into())
                     .role(Role::Button)
                     .aria_label("Switch workspace")
@@ -291,11 +291,11 @@ impl View {
                                 div()
                                     .truncate()
                                     .type_style(Type::Meta)
-                                    .text_color(text::MUTED)
+                                    .text_color(text::muted())
                                     .child(self.sync.workspace_name.clone()),
                             ),
                     )
-                    .child(icon(ICON_SWITCH).small().color(text::MUTED)),
+                    .child(icon(ICON_SWITCH).small().color(text::muted())),
             )
             .child({
                 let active = active_item == SidebarActive::Settings;
@@ -303,7 +303,7 @@ impl View {
                     "open-settings",
                     ICON_SETTINGS,
                     "Settings",
-                    if active { Paint::SELECTED } else { Paint::QUIET },
+                    if active { Paint::selected() } else { Paint::quiet() },
                 )
                 .debug_selector(|| "open-settings".into())
                 .on_click(cx.listener(|v, _, w, cx| {
@@ -325,7 +325,7 @@ fn logo() -> Div {
             .w(px(3.))
             .h(px(16.))
             .rounded_full()
-            .bg(text::PRIMARY)
+            .bg(text::primary())
     };
     div()
         .flex()
@@ -335,15 +335,15 @@ fn logo() -> Div {
         .gap(px(2.))
         .size(px(28.))
         .rounded(radius::BUTTON)
-        .bg(surface::ELEVATED)
+        .bg(surface::elevated())
         .border_1()
-        .border_color(border::DEFAULT)
+        .border_color(border::default())
         .child(lane().mb(px(2.)))
         .child(lane().mt(px(2.)))
 }
 
 fn nav_icon(glyph: Glyph, active: bool) -> Icon {
-    icon(glyph).color(if active { accent::BASE } else { text::MUTED })
+    icon(glyph).color(if active { accent::base() } else { text::muted() })
 }
 
 fn section_label(label: &'static str, action: Control) -> Div {
@@ -355,7 +355,7 @@ fn section_label(label: &'static str, action: Control) -> Div {
         .pl_2()
         .pr(px(4.))
         .type_style(Type::Label)
-        .text_color(text::MUTED)
+        .text_color(text::muted())
         .child(div().flex_1().child(label))
         .child(action)
 }

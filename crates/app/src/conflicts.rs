@@ -155,15 +155,15 @@ impl View {
                 .child(label)
         };
         let (message, color, rows, clean) = match review.result.as_ref() {
-            None => ("Loading versions…", text::MUTED, 0, false),
-            Some(Err(err)) => (err.as_str(), semantic::ERROR, 0, false),
+            None => ("Loading versions…", text::muted(), 0, false),
+            Some(Err(err)) => (err.as_str(), semantic::error(), 0, false),
             Some(Ok(diff)) => {
                 let (message, color) = match diff.merge {
-                    Merge::Clean(_) => ("Ready to merge", semantic::SUCCESS),
-                    Merge::Overlap => ("Overlapping edits", semantic::WARNING),
-                    Merge::NoBase => ("No common version available", semantic::WARNING),
-                    Merge::Binary => ("Binary file", text::SECONDARY),
-                    Merge::TooLarge => ("File too large to compare", text::SECONDARY),
+                    Merge::Clean(_) => ("Ready to merge", semantic::success()),
+                    Merge::Overlap => ("Overlapping edits", semantic::warning()),
+                    Merge::NoBase => ("No common version available", semantic::warning()),
+                    Merge::Binary => ("Binary file", text::secondary()),
+                    Merge::TooLarge => ("File too large to compare", text::secondary()),
                 };
                 (message, color, diff.lines.len(), matches!(diff.merge, Merge::Clean(_)))
             }
@@ -175,13 +175,13 @@ impl View {
                 let Some(Ok(diff)) = v.conflicts.review.as_ref().and_then(|review| review.result.as_ref()) else { return Vec::new() };
                 range.filter_map(|index| diff.lines.get(index)).map(|row| {
                     let (prefix, color, background) = match (row.local, row.remote) {
-                        (None, None) => ("", semantic::INFO, surface::ELEVATED),
-                        (Some(_), None) => ("-", semantic::ERROR, fade(semantic::ERROR, 0.10)),
-                        (None, Some(_)) => ("+", semantic::SUCCESS, fade(semantic::SUCCESS, 0.10)),
-                        _ => ("", text::SECONDARY, surface::CANVAS),
+                        (None, None) => ("", semantic::info(), surface::elevated()),
+                        (Some(_), None) => ("-", semantic::error(), fade(semantic::error(), 0.10)),
+                        (None, Some(_)) => ("+", semantic::success(), fade(semantic::success(), 0.10)),
+                        _ => ("", text::secondary(), surface::canvas()),
                     };
                     let number = |value: Option<usize>| div().w(px(54.)).flex_none().text_right()
-                        .text_color(text::MUTED).child(value.map(|n| n.to_string()).unwrap_or_default());
+                        .text_color(text::muted()).child(value.map(|n| n.to_string()).unwrap_or_default());
                     line().h(px(22.)).px_2().bg(background).text_color(color)
                         .font_family(cx.theme().mono_font_family.clone())
                         .child(number(row.local)).child(number(row.remote))
@@ -190,31 +190,31 @@ impl View {
                 }).collect::<Vec<_>>()
             })).size_full().into_any_element()
         };
-        Some(div().id("conflict-backdrop").absolute().inset_0().occlude().bg(surface::LIGHTBOX)
+        Some(div().id("conflict-backdrop").absolute().inset_0().occlude().bg(surface::lightbox())
             .flex().items_center().justify_center().p_8().track_focus(&review.focus)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(div().size_full().max_w(px(1120.)).max_h(px(820.)).flex().flex_col()
-                .bg(surface::MODAL).rounded(px(16.)).border_1().border_color(border::STRONG)
+                .bg(surface::modal()).rounded(px(16.)).border_1().border_color(border::strong())
                 .overflow_hidden().shadow(floating_shadow())
                 .child(line().px_5().h(px(50.)).flex_none()
-                    .child(icon(STATUS_CONFLICT).color(semantic::WARNING))
+                    .child(icon(STATUS_CONFLICT).color(semantic::warning()))
                     .child(div().flex_1().min_w_0().truncate().type_style(Type::Section).child(file.path.clone()))
                     .child(icon_button("dismiss-review", ICON_CLOSE, "Close diff").on_click(cx.listener(|v, _, _, cx| {
                         v.conflicts.review = None;
                         cx.notify();
                     }))))
                 .child(line().px_5().h(px(36.)).flex_none().type_style(Type::Meta)
-                    .child(div().text_color(semantic::ERROR).child(format!("Local   {}", &file.hash.to_hex()[..8])))
-                    .child(div().ml_3().text_color(semantic::SUCCESS).child(format!("{}   {}", self.member_display_name(other.remote_author), &other.remote_hash.to_hex()[..8])))
+                    .child(div().text_color(semantic::error()).child(format!("Local   {}", &file.hash.to_hex()[..8])))
+                    .child(div().ml_3().text_color(semantic::success()).child(format!("{}   {}", self.member_display_name(other.remote_author), &other.remote_hash.to_hex()[..8])))
                     .child(div().flex_1()).when(rows > 0, |row| row.child(div().text_color(color).child(message.to_owned()))))
-                .child(div().relative().flex_1().min_h_0().bg(surface::CANVAS).child(content))
+                .child(div().relative().flex_1().min_h_0().bg(surface::canvas()).child(content))
                 .child(line().px_5().h(px(56.)).flex_none().gap_2()
-                    .child(action("review-local", "Keep local", Paint::CHOICE, Action::Choose(Resolution::Local)))
-                    .child(action("review-remote", "Use remote", Paint::CHOICE, Action::Choose(Resolution::Remote)))
-                    .child(action("review-both", "Keep both", Paint::CHOICE, Action::Choose(Resolution::Both)))
+                    .child(action("review-local", "Keep local", Paint::choice(), Action::Choose(Resolution::Local)))
+                    .child(action("review-remote", "Use remote", Paint::choice(), Action::Choose(Resolution::Remote)))
+                    .child(action("review-both", "Keep both", Paint::choice(), Action::Choose(Resolution::Both)))
                     .child(div().flex_1())
-                    .when(clean, |row| row.child(action("review-merge", "Auto merge", Paint::PRIMARY, Action::Merge)))
-                    .when(matches!(review.result, Some(Err(_))), |row| row.child(action("retry-review", "Retry", Paint::TONAL, Action::Compare)))))
+                    .when(clean, |row| row.child(action("review-merge", "Auto merge", Paint::primary(), Action::Merge)))
+                    .when(matches!(review.result, Some(Err(_))), |row| row.child(action("retry-review", "Retry", Paint::tonal(), Action::Compare)))))
             .into_any_element())
     }
 }

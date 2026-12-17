@@ -371,14 +371,14 @@ impl View {
 
         let header = self
             .l2_toolbar(active, cx)
-            .child(icon(ICON_SPARKLES).color(semantic::COLLABORATION))
+            .child(icon(ICON_SPARKLES).color(semantic::collaboration()))
             .child(
                 div()
                     .min_w_0()
                     .truncate()
                     .type_style(Type::Nav)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(if active { text::PRIMARY } else { text::SECONDARY })
+                    .text_color(if active { text::primary() } else { text::secondary() })
                     .child("Agent Chat"),
             )
             .child(
@@ -386,7 +386,7 @@ impl View {
                     .min_w_0()
                     .truncate()
                     .type_style(Type::Meta)
-                    .text_color(text::MUTED)
+                    .text_color(text::muted())
                     .child(scope_name.clone()),
             )
             .child(div().flex_1())
@@ -403,7 +403,7 @@ impl View {
                 n => format!("{n} files in scope"),
             };
             let suggestion = |id: &'static str, text: &'static str| {
-                control(id, Paint::SECONDARY)
+                control(id, Paint::secondary())
                     .role(Role::Button)
                     .h(px(metric::CONTROL))
                     .px_3()
@@ -421,20 +421,20 @@ impl View {
                 .justify_center()
                 .px_6()
                 .pb_5()
-                .child(symbol_tile(ICON_SPARKLES, semantic::COLLABORATION, 60.))
+                .child(symbol_tile(ICON_SPARKLES, semantic::collaboration(), 60.))
                 .child(
                     div()
                         .mt_3()
                         .type_style(Type::Workspace)
                         .text_center()
-                        .text_color(text::PRIMARY)
+                        .text_color(text::primary())
                         .child(format!("Ask about {scope_name}")),
                 )
                 .child(
                     div()
                         .mt_1()
                         .type_style(Type::Meta)
-                        .text_color(text::MUTED)
+                        .text_color(text::muted())
                         .child(format!(
                             "{scope_meta} · {}",
                             if self
@@ -483,11 +483,11 @@ impl View {
                                 .px_3()
                                 .py_2()
                                 .rounded(radius::NODE)
-                                .bg(surface::ELEVATED)
+                                .bg(surface::elevated())
                                 .border_1()
-                                .border_color(border::SUBTLE)
+                                .border_color(border::subtle())
                                 .type_style(Type::Message)
-                                .text_color(text::PRIMARY)
+                                .text_color(text::primary())
                                 .child(msg.body.clone()),
                         );
                     }
@@ -502,9 +502,9 @@ impl View {
                                 .child(
                                     div().mt(px(3.)).child(
                                         icon(ICON_SPARKLES).small().color(if failed {
-                                            semantic::ERROR
+                                            semantic::error()
                                         } else {
-                                            accent::BASE
+                                            accent::base()
                                         }),
                                     ),
                                 )
@@ -514,11 +514,11 @@ impl View {
                                         .min_w_0()
                                         .type_style(Type::Body)
                                         .text_color(if failed {
-                                            semantic::ERROR
+                                            semantic::error()
                                         } else if waiting {
-                                            text::MUTED
+                                            text::muted()
                                         } else {
-                                            text::SECONDARY
+                                            text::secondary()
                                         })
                                         .child(if waiting {
                                             "Thinking…".to_owned()
@@ -534,10 +534,10 @@ impl View {
         };
 
         let action_btn = if pending {
-            icon_button_with("agent-stop", ICON_CLOSE, "Stop", Paint::SECONDARY)
+            icon_button_with("agent-stop", ICON_CLOSE, "Stop", Paint::secondary())
                 .on_click(cx.listener(|v, _, _, cx| v.cancel_agent_prompt(cx)))
         } else {
-            icon_button_with("agent-submit", ICON_SEND, "Ask", Paint::PRIMARY)
+            icon_button_with("agent-submit", ICON_SEND, "Ask", Paint::primary())
                 .disabled(empty_input)
                 .on_click(cx.listener(|v, _, w, cx| v.submit_agent_prompt(w, cx)))
         };

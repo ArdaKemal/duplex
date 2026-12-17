@@ -13,7 +13,7 @@ impl View {
     }
 
     pub(super) fn error_bar(&self, cx: &Context<Self>) -> Option<Div> {
-        let dismiss = icon_button_small("dismiss-error", ICON_CLOSE, "Dismiss", Paint::QUIET)
+        let dismiss = icon_button_small("dismiss-error", ICON_CLOSE, "Dismiss", Paint::quiet())
             .on_click(cx.listener(|v, _, _, cx| {
                 v.error = None;
                 cx.notify();
@@ -72,8 +72,8 @@ impl Render for View {
             .relative()
             .size_full()
             .flex()
-            .bg(surface::APP)
-            .text_color(text::PRIMARY)
+            .bg(surface::app())
+            .text_color(text::primary())
             .font_family(cx.theme().font_family.clone())
             .type_style(Type::Body)
             .on_key_down(cx.listener(Self::on_key))
@@ -87,7 +87,7 @@ impl Render for View {
                     .min_h_0()
                     .p(px(panes::TRAY_INSET))
                     .flex()
-                    .bg(surface::APP)
+                    .bg(surface::app())
                     .on_drop(cx.listener(Self::drop_files))
                     .map(|main| match self.screen {
                         Screen::Board => main.child(self.board_view(window, cx)),
@@ -99,9 +99,9 @@ impl Render for View {
                                 .flex()
                                 .overflow_hidden()
                                 .rounded(radius::PANE)
-                                .bg(surface::WORKSPACE)
+                                .bg(surface::workspace())
                                 .border_1()
-                                .border_color(border::PANE_ACTIVE)
+                                .border_color(border::pane_active())
                                 .child(self.users_view(window, cx)),
                         ),
                         Screen::Chat => main.child(
@@ -112,9 +112,9 @@ impl Render for View {
                                 .flex()
                                 .overflow_hidden()
                                 .rounded(radius::PANE)
-                                .bg(surface::WORKSPACE)
+                                .bg(surface::workspace())
                                 .border_1()
-                                .border_color(border::PANE_ACTIVE)
+                                .border_color(border::pane_active())
                                 .child(self.chat_view(true, false, window, cx))
                                 .children(self.inspector_panel(cx)),
                         ),
@@ -126,9 +126,9 @@ impl Render for View {
                                 .flex()
                                 .overflow_hidden()
                                 .rounded(radius::PANE)
-                                .bg(surface::PANE_L0_ACTIVE)
+                                .bg(surface::pane_l0_active())
                                 .border_1()
-                                .border_color(border::PANE_ACTIVE)
+                                .border_color(border::pane_active())
                                 .child(self.settings_view(cx)),
                         ),
                     }),

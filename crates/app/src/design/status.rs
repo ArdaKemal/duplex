@@ -15,12 +15,12 @@ pub enum Status {
 impl Status {
     pub fn color(self) -> Rgba {
         match self {
-            Self::Synced => semantic::SUCCESS,
-            Self::Transferring | Self::Available => semantic::INFO,
-            Self::Live => semantic::COLLABORATION,
-            Self::Pending => semantic::WARNING,
-            Self::Conflict => semantic::ERROR,
-            Self::Offline => text::MUTED,
+            Self::Synced => semantic::success(),
+            Self::Transferring | Self::Available => semantic::info(),
+            Self::Live => semantic::collaboration(),
+            Self::Pending => semantic::warning(),
+            Self::Conflict => semantic::error(),
+            Self::Offline => text::muted(),
         }
     }
 
@@ -39,7 +39,7 @@ impl Status {
     /// Settled states recede. Anything that wants attention carries its color into the text.
     fn label_color(self) -> Rgba {
         match self {
-            Self::Synced | Self::Offline => text::SECONDARY,
+            Self::Synced | Self::Offline => text::secondary(),
             _ => self.color(),
         }
     }

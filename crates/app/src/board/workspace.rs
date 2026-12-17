@@ -88,9 +88,9 @@ impl View {
         let empty = self.sync.stats(project.id).files == 0;
         let compact = width < COMPACT_WIDTH;
         let bg = if active {
-            surface::PANE_L1_ACTIVE
+            surface::pane_l1_active()
         } else {
-            surface::PANE_L1_INACTIVE
+            surface::pane_l1_inactive()
         };
         div()
             .flex_1()
@@ -147,7 +147,7 @@ impl View {
             .pr_3()
             .when(show_back, |bar| {
                 bar.child(
-                    icon_button_small("l1-back", ICON_CHEVRON_LEFT, "Show board", Paint::QUIET)
+                    icon_button_small("l1-back", ICON_CHEVRON_LEFT, "Show board", Paint::quiet())
                         .on_click(cx.listener(|v, _, _, cx| {
                             v.panes.active = Pane::L0;
                             cx.notify();
@@ -161,7 +161,7 @@ impl View {
                     .truncate()
                     .type_style(Type::Nav)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(if active { text::PRIMARY } else { text::SECONDARY })
+                    .text_color(if active { text::primary() } else { text::secondary() })
                     .child(project.name.clone()),
             )
             .when(width >= 560., |bar| {
@@ -186,11 +186,11 @@ impl View {
                     .flex_none()
                     .gap(px(2.))
                     .child(
-                        icon_button_small("open-folder", ICON_FOLDER, "Open folder", Paint::QUIET)
+                        icon_button_small("open-folder", ICON_FOLDER, "Open folder", Paint::quiet())
                             .on_click(cx.listener(move |v, _, _, cx| v.open_project_folder(id, cx))),
                     )
                     .child(
-                        icon_button_small("rescan-folder", ICON_REFRESH, "Rescan files", Paint::QUIET)
+                        icon_button_small("rescan-folder", ICON_REFRESH, "Rescan files", Paint::quiet())
                             .on_click(cx.listener(move |v, _, _, _| v.sync.request_scan(id, true))),
                     )
                     .child(
@@ -198,9 +198,9 @@ impl View {
                             "toggle-exclusions",
                             ICON_IGNORE,
                             "Ignored files",
-                            Paint::QUIET,
+                            Paint::quiet(),
                         )
-                        .selected(ignoring, Paint::SELECTED)
+                        .selected(ignoring, Paint::selected())
                         .on_click(cx.listener(move |v, _, w, cx| {
                             v.toggle_edit_exclusions(id, exclusions.clone(), w, cx);
                         })),
@@ -208,20 +208,20 @@ impl View {
             )
             .child(divider_vertical())
             .child(
-                icon_button_small("open-proj-chat", ICON_CHAT, "Project chat", Paint::GHOST)
-                    .selected(chat_open, Paint::SELECTED)
+                icon_button_small("open-proj-chat", ICON_CHAT, "Project chat", Paint::ghost())
+                    .selected(chat_open, Paint::selected())
                     .on_click(cx.listener(move |v, _, w, cx| v.jump_project_chat(id, w, cx))),
             )
             .child(
-                icon_button_small("open-agent-chat", ICON_SPARKLES, "Agent chat", Paint::GHOST)
-                    .selected(agent_open, Paint::SELECTED)
+                icon_button_small("open-agent-chat", ICON_SPARKLES, "Agent chat", Paint::ghost())
+                    .selected(agent_open, Paint::selected())
                     .on_click(cx.listener(|v, _, w, cx| v.open_agent_chat(w, cx))),
             )
             .when(stacked, |row| row.child(div().flex_1()))
             .child(if wide {
                 button(
                     "new-project-file",
-                    if empty { Paint::GHOST } else { Paint::TONAL },
+                    if empty { Paint::ghost() } else { Paint::tonal() },
                 )
                 .on_click(cx.listener(move |v, _, w, cx| v.toggle_create_file(id, w, cx)))
                 .child(icon(ICON_PLUS).small())
@@ -231,7 +231,7 @@ impl View {
                     "new-project-file",
                     ICON_PLUS,
                     "New file",
-                    if empty { Paint::GHOST } else { Paint::TONAL },
+                    if empty { Paint::ghost() } else { Paint::tonal() },
                 )
                 .on_click(cx.listener(move |v, _, w, cx| v.toggle_create_file(id, w, cx)))
             });
@@ -239,7 +239,7 @@ impl View {
             "close-project-pane",
             ICON_CLOSE,
             "Close project",
-            Paint::QUIET,
+            Paint::quiet(),
         )
         .on_click(cx.listener(|v, _, _, cx| v.close_project_pane(cx)));
         if stacked {
@@ -254,7 +254,7 @@ impl View {
                         .px_3()
                         .gap_3()
                         .border_b_1()
-                        .border_color(border::SUBTLE),
+                        .border_color(border::subtle()),
                 )
         } else {
             title.child(actions).child(close)
@@ -271,7 +271,7 @@ impl View {
         Some(inline_form(
             CAT_DOCS,
             input,
-            button("confirm-new-file", Paint::TONAL)
+            button("confirm-new-file", Paint::tonal())
                 .on_click(cx.listener(move |v, _, w, cx| {
                     let raw = name.read(cx).value().to_string();
                     v.create_project_file(project, raw, w, cx);
@@ -296,7 +296,7 @@ impl View {
         Some(inline_form(
             ICON_IGNORE,
             input,
-            button("save-exclusions", Paint::TONAL)
+            button("save-exclusions", Paint::tonal())
                 .on_click(cx.listener(move |v, _, w, cx| {
                     let raw = patterns.read(cx).value().to_string();
                     v.save_project_exclusions(project, raw, w, cx);
@@ -316,8 +316,8 @@ impl View {
         let counts = self.board_ui.rows.counts;
         let chip = |id: usize, category: Option<FileCategory>, count: usize| {
             let selected = active == category;
-            control(("category", id), Paint::GHOST)
-                .selected(selected, Paint::SELECTED)
+            control(("category", id), Paint::ghost())
+                .selected(selected, Paint::selected())
                 .role(Role::Button)
                 .flex_none()
                 .h(px(metric::CONTROL_SMALL))
@@ -332,15 +332,15 @@ impl View {
                 .children(category.map(|c| {
                     icon(c.icon())
                         .small()
-                        .color(if selected { accent::BASE } else { c.color() })
+                        .color(if selected { accent::base() } else { c.color() })
                 }))
                 .child(category.map_or("All", FileCategory::label))
                 .child(
                     div()
                         .text_color(if selected {
-                            text::SECONDARY
+                            text::secondary()
                         } else {
-                            text::MUTED
+                            text::muted()
                         })
                         .child(count.to_string()),
                 )
@@ -354,7 +354,7 @@ impl View {
             .px_3()
             .py_2()
             .border_b_1()
-            .border_color(border::SUBTLE)
+            .border_color(border::subtle())
             .child(chip(0, None, counts.iter().sum()))
             .children(
                 FileCategory::ALL
@@ -381,22 +381,22 @@ impl View {
                     .flex_none()
                     .size(px(64.))
                     .child(icon(EMPTY_FOLDER).sized(64.).color(mix(
-                        border::STRONG,
-                        text::MUTED,
+                        border::strong(),
+                        text::muted(),
                         0.45,
                     )))
                     .child(
                         div()
                             .absolute()
                             .inset_0()
-                            .child(icon(EMPTY_FOLDER_ACCENT).sized(64.).color(accent::BASE)),
+                            .child(icon(EMPTY_FOLDER_ACCENT).sized(64.).color(accent::base())),
                     ),
             )
             .child(
                 div()
                     .mt_4()
                     .type_style(Type::Workspace)
-                    .text_color(text::PRIMARY)
+                    .text_color(text::primary())
                     .child("This project is empty"),
             )
             .child(
@@ -405,7 +405,7 @@ impl View {
                     .px_4()
                     .text_center()
                     .type_style(Type::Body)
-                    .text_color(text::SECONDARY)
+                    .text_color(text::secondary())
                     .child("Drop files here or open a folder to get started."),
             )
             .child(
@@ -414,7 +414,7 @@ impl View {
                     // The open form already asks for the file.
                     .when(self.board_ui.creating_file.is_none(), |d| {
                         d.child(
-                            button("empty-create-file", Paint::TONAL)
+                            button("empty-create-file", Paint::tonal())
                                 .on_click(cx.listener(move |v, _, w, cx| {
                                     v.toggle_create_file(project, w, cx);
                                 }))
@@ -423,7 +423,7 @@ impl View {
                         )
                     })
                     .child(
-                        button("empty-open-folder", Paint::SECONDARY)
+                        button("empty-open-folder", Paint::secondary())
                             .on_click(cx.listener(move |v, _, _, cx| {
                                 v.open_project_folder(project, cx);
                             }))
@@ -502,7 +502,7 @@ impl View {
                 .as_ref()
                 .is_some_and(|e| e.project_id == id && e.path == file.path);
         let conflict = file.conflict.is_some();
-        let meta = if open { text::SECONDARY } else { text::MUTED };
+        let meta = if open { text::secondary() } else { text::muted() };
         let column = |width: f32| {
             div()
                 .flex_none()
@@ -512,8 +512,8 @@ impl View {
         };
         let open_path = file.path.clone();
 
-        let row = control(("file", index), Paint::ROW)
-            .selected(open, Paint::SELECTED)
+        let row = control(("file", index), Paint::row())
+            .selected(open, Paint::selected())
             .role(Role::Button)
             .aria_label(file.path.clone())
             .h(px(metric::ROW))
@@ -526,9 +526,9 @@ impl View {
                 v.open_file_in_editor(id, open_path.clone(), w, cx);
             }))
             .child(icon(category.icon()).color(if conflict {
-                semantic::ERROR
+                semantic::error()
             } else if open {
-                accent::BASE
+                accent::base()
             } else {
                 category.color()
             }))
@@ -603,7 +603,7 @@ impl View {
             .when(!compact, |d| {
                 d.child(status(Status::Conflict, "Conflict", 1.).mr_2())
             })
-            .child(small_button(("review-conflict", index), Paint::TONAL)
+            .child(small_button(("review-conflict", index), Paint::tonal())
                 .tip("Compare and resolve versions")
                 .disabled(settling)
                 .on_click(cx.listener(move |v, _, w, cx| {
@@ -634,14 +634,14 @@ impl View {
                 None => (STATUS_AVAILABLE, "Fetch".into(), "Download this file"),
             };
             // Pulled out by its padding, so the label ends where the status icons do.
-            return small_button(("fetch-file", index), Paint::GHOST)
+            return small_button(("fetch-file", index), Paint::ghost())
                 .mr(px(-8.))
                 .tip(tip)
                 .on_click(cx.listener(move |v, _, w, cx| {
                     cx.stop_propagation();
                     v.fetch_project_file(id, target.clone(), false, w, cx);
                 }))
-                .child(icon(glyph).small().color(semantic::INFO))
+                .child(icon(glyph).small().color(semantic::info()))
                 .child(label)
                 .into_any_element();
         }
@@ -659,7 +659,7 @@ impl View {
                 .collect();
             return line()
                 .type_style(Type::Meta)
-                .text_color(semantic::COLLABORATION)
+                .text_color(semantic::collaboration())
                 .child(avatar_stack(
                     ("file-peers", index),
                     members,
@@ -685,10 +685,10 @@ fn inline_form(glyph: Glyph, input: &Entity<InputState>, confirm: Control, cance
         .flex_none()
         .h(px(metric::TOOLBAR_SECONDARY))
         .px_5()
-        .bg(surface::ELEVATED)
+        .bg(surface::elevated())
         .border_b_1()
-        .border_color(border::SUBTLE)
-        .text_color(text::SECONDARY)
+        .border_color(border::subtle())
+        .text_color(text::secondary())
         .child(icon(glyph))
         .child(field().child(Input::new(input).appearance(false).type_style(Type::Body)))
         .child(confirm)
@@ -708,7 +708,7 @@ fn section_row(category: FileCategory) -> Div {
         .text_color(category.color())
         .font_weight(FontWeight::SEMIBOLD)
         .child(category.label())
-        .child(div().flex_1().mb(px(8.)).h(px(1.)).bg(border::SUBTLE))
+        .child(div().flex_1().mb(px(8.)).h(px(1.)).bg(border::subtle()))
 }
 
 fn file_menu(

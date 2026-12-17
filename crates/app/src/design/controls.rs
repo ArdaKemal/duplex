@@ -27,7 +27,7 @@ pub fn line() -> Div {
 }
 
 pub fn divider_vertical() -> Div {
-    div().flex_none().w(px(1.)).h(px(16.)).bg(border::DEFAULT)
+    div().flex_none().w(px(1.)).h(px(16.)).bg(border::default())
 }
 
 /// Fill, text and border of a control in one state.
@@ -39,11 +39,11 @@ pub struct Look {
 }
 
 impl Look {
-    pub const fn new(fill: Rgba, text: Rgba) -> Self {
+    pub fn new(fill: Rgba, text: Rgba) -> Self {
         Self {
             fill,
             text,
-            border: wash::NONE,
+            border: wash::none(),
         }
     }
 
@@ -68,75 +68,105 @@ pub struct Paint {
 }
 
 impl Paint {
-    pub const WORKSPACE_CARD: Self = Self {
-        rest: Look::new(surface::PANE_L2_ACTIVE, text::PRIMARY).bordered(border::PANE_ACTIVE),
-        hover: Look::new(surface::ELEVATED, text::PRIMARY).bordered(border::STRONG),
-        pressed: surface::PANE_L0_BAR,
-    };
-    pub const CURRENT_WORKSPACE: Self = Self {
-        rest: Look::new(surface::NODE, text::PRIMARY).bordered(border::SELECTED),
-        hover: Look::new(surface::NODE_SELECTED, text::PRIMARY).bordered(border::SELECTED),
-        pressed: surface::PANE_L0_BAR,
-    };
-    pub const PRIMARY: Self = Self {
-        rest: Look::new(accent::ACTION, text::PRIMARY).bordered(border::STRONG),
-        hover: Look::new(accent::ACTION_HOVER, text::PRIMARY).bordered(border::SELECTED),
-        pressed: accent::ACTION_PRESSED,
-    };
+    /// The creation card that opens a new workspace.
+    pub fn workspace_card() -> Self {
+        Self {
+            rest: Look::new(surface::pane_l2_active(), text::primary()).bordered(border::pane_active()),
+            hover: Look::new(surface::elevated(), text::primary()).bordered(border::strong()),
+            pressed: surface::pane_l0_bar(),
+        }
+    }
+    /// The workspace you are currently in.
+    pub fn current_workspace() -> Self {
+        Self {
+            rest: Look::new(surface::node(), text::primary()).bordered(border::selected()),
+            hover: Look::new(surface::node_selected(), text::primary()).bordered(border::selected()),
+            pressed: surface::pane_l0_bar(),
+        }
+    }
+    /// The one strongly recommended action. The label carries the action foreground so it
+    /// stays crisp on the dark ink fill of every theme, light and dark alike.
+    pub fn primary() -> Self {
+        Self {
+            rest: Look::new(accent::action(), accent::action_foreground()).bordered(border::strong()),
+            hover: Look::new(accent::action_hover(), accent::action_foreground()).bordered(border::selected()),
+            pressed: accent::action_pressed(),
+        }
+    }
     /// Secondary creation actions inside panels.
-    pub const TONAL: Self = Self {
-        rest: Look::new(accent::SUBTLE, accent::BASE).bordered(accent::SELECTED_HOVER),
-        hover: Look::new(accent::SELECTED_HOVER, accent::HOVER),
-        pressed: accent::SUBTLE,
-    };
-    pub const SECONDARY: Self = Self {
-        rest: Look::new(wash::REST, text::PRIMARY).bordered(wash::PRESSED),
-        hover: Look::new(wash::PRESSED, text::PRIMARY).bordered(wash::STRONG),
-        pressed: wash::STRONG,
-    };
+    pub fn tonal() -> Self {
+        Self {
+            rest: Look::new(accent::subtle(), accent::base()).bordered(accent::selected_hover()),
+            hover: Look::new(accent::selected_hover(), accent::hover()),
+            pressed: accent::subtle(),
+        }
+    }
+    pub fn secondary() -> Self {
+        Self {
+            rest: Look::new(wash::rest(), text::primary()).bordered(wash::pressed()),
+            hover: Look::new(wash::pressed(), text::primary()).bordered(wash::strong()),
+            pressed: wash::strong(),
+        }
+    }
     /// One of several equal answers, such as the sides of a conflict.
-    pub const CHOICE: Self = Self {
-        rest: Look::new(wash::REST, text::SECONDARY),
-        ..Self::SECONDARY
-    };
-    pub const GHOST: Self = Self {
-        rest: Look::new(wash::NONE, text::SECONDARY),
-        hover: Look::new(wash::HOVER, text::PRIMARY),
-        pressed: wash::PRESSED,
-    };
+    pub fn choice() -> Self {
+        Self {
+            rest: Look::new(wash::rest(), text::secondary()),
+            ..Self::secondary()
+        }
+    }
+    pub fn ghost() -> Self {
+        Self {
+            rest: Look::new(wash::none(), text::secondary()),
+            hover: Look::new(wash::hover(), text::primary()),
+            pressed: wash::pressed(),
+        }
+    }
     /// A ghost that recedes until the pointer reaches it.
-    pub const QUIET: Self = Self {
-        rest: Look::new(wash::NONE, text::MUTED),
-        ..Self::GHOST
-    };
-    pub const DANGER: Self = Self {
-        hover: Look::new(semantic::ERROR_SUBTLE, semantic::ERROR),
-        ..Self::QUIET
-    };
+    pub fn quiet() -> Self {
+        Self {
+            rest: Look::new(wash::none(), text::muted()),
+            ..Self::ghost()
+        }
+    }
+    pub fn danger() -> Self {
+        Self {
+            hover: Look::new(semantic::error_subtle(), semantic::error()),
+            ..Self::quiet()
+        }
+    }
     /// A list row, whose name is the primary text of the list.
-    pub const ROW: Self = Self {
-        rest: Look::new(wash::NONE, text::PRIMARY),
-        hover: Look::new(wash::HOVER, text::PRIMARY),
-        pressed: wash::PRESSED,
-    };
+    pub fn row() -> Self {
+        Self {
+            rest: Look::new(wash::none(), text::primary()),
+            hover: Look::new(wash::hover(), text::primary()),
+            pressed: wash::pressed(),
+        }
+    }
     /// A file inside a message.
-    pub const ATTACHMENT: Self = Self {
-        rest: Look::new(surface::ELEVATED, text::PRIMARY).bordered(border::DEFAULT),
-        hover: Look::new(surface::HOVER, text::PRIMARY).bordered(border::STRONG),
-        pressed: surface::ELEVATED,
-    };
+    pub fn attachment() -> Self {
+        Self {
+            rest: Look::new(surface::elevated(), text::primary()).bordered(border::default()),
+            hover: Look::new(surface::hover(), text::primary()).bordered(border::strong()),
+            pressed: surface::elevated(),
+        }
+    }
     /// The frame around a picture.
-    pub const PHOTO: Self = Self {
-        rest: Look::new(surface::ELEVATED, text::PRIMARY).bordered(border::DEFAULT),
-        hover: Look::new(surface::ELEVATED, text::PRIMARY).bordered(border::STRONG),
-        pressed: surface::ELEVATED,
-    };
+    pub fn photo() -> Self {
+        Self {
+            rest: Look::new(surface::elevated(), text::primary()).bordered(border::default()),
+            hover: Look::new(surface::elevated(), text::primary()).bordered(border::strong()),
+            pressed: surface::elevated(),
+        }
+    }
     /// Selected rows, filters and navigation items.
-    pub const SELECTED: Self = Self {
-        rest: Look::new(accent::SELECTED, text::PRIMARY),
-        hover: Look::new(accent::SELECTED_HOVER, text::PRIMARY),
-        pressed: accent::SELECTED,
-    };
+    pub fn selected() -> Self {
+        Self {
+            rest: Look::new(accent::selected(), text::primary()),
+            hover: Look::new(accent::selected_hover(), text::primary()),
+            pressed: accent::selected(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -230,9 +260,9 @@ impl RenderOnce for Control {
         if self.disabled {
             return self
                 .base
-                .bg(wash::NONE)
-                .border_color(wash::NONE)
-                .text_color(text::DISABLED)
+                .bg(wash::none())
+                .border_color(wash::none())
+                .text_color(text::disabled())
                 .cursor_default()
                 .when_some(self.label, |d, label| d.tip_with(move || label()));
         }
@@ -268,7 +298,7 @@ impl RenderOnce for Control {
             .tab_index(0)
             .active(move |s| s.bg(pressed))
             .focus_visible(move |s| {
-                let s = s.border_color(border::FOCUS).shadow(focus_ring());
+                let s = s.border_color(border::focus()).shadow(focus_ring());
                 if hidden { s.opacity(1.) } else { s }
             })
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -296,7 +326,7 @@ impl RenderOnce for Control {
 /// Drawn inside the edge, so a scrolling or clipping parent never cuts it off.
 fn focus_ring() -> Vec<BoxShadow> {
     vec![BoxShadow {
-        color: border::FOCUS.into(),
+        color: border::focus().into(),
         offset: point(px(0.), px(0.)),
         blur_radius: px(0.),
         spread_radius: px(1.),
@@ -329,7 +359,7 @@ pub fn small_button(id: impl Into<ElementId>, paint: Paint) -> Control {
 
 /// A square button that always explains itself in a tooltip.
 pub fn icon_button(id: impl Into<ElementId>, glyph: Glyph, label: &'static str) -> Control {
-    icon_button_with(id, glyph, label, Paint::GHOST)
+    icon_button_with(id, glyph, label, Paint::ghost())
 }
 
 pub fn icon_button_with(
@@ -369,8 +399,8 @@ pub fn icon_button_small(
 
 /// A navigation row with a 16 px leading icon.
 pub fn nav_item(id: impl Into<ElementId>, selected: bool) -> Control {
-    control(id, Paint::GHOST)
-        .selected(selected, Paint::SELECTED)
+    control(id, Paint::ghost())
+        .selected(selected, Paint::selected())
         .flex_none()
         .h(px(metric::ROW))
         .pl(px(10.))
@@ -437,10 +467,10 @@ pub fn error_strip(message: impl Into<SharedString>, dismiss: Control) -> Div {
         .pr_1()
         .py_1()
         .rounded(radius::NAV)
-        .bg(semantic::ERROR_SUBTLE)
+        .bg(semantic::error_subtle())
         .type_style(Type::Meta)
-        .text_color(text::PRIMARY)
-        .child(icon(STATUS_CONFLICT).small().color(semantic::ERROR))
+        .text_color(text::primary())
+        .child(icon(STATUS_CONFLICT).small().color(semantic::error()))
         .child(div().flex_1().min_w_0().child(message.into()))
         .child(dismiss)
 }
@@ -456,10 +486,10 @@ pub fn drop_overlay(group: &'static str, label: impl Into<SharedString>) -> Div 
         .rounded(radius::NODE)
         .border_1()
         .border_dashed()
-        .border_color(accent::BASE)
-        .bg(fade(mix(surface::WORKSPACE, accent::BASE, 0.08), 0.94))
+        .border_color(accent::base())
+        .bg(fade(mix(surface::workspace(), accent::base(), 0.08), 0.94))
         .type_style(Type::Project)
-        .text_color(accent::BASE)
+        .text_color(accent::base())
         .invisible()
         .group_drag_over::<ExternalPaths>(group, |s| s.visible())
         .child(label.into())
@@ -471,12 +501,12 @@ pub fn composer_frame(focused: bool) -> Div {
         .gap_2()
         .p_2()
         .rounded(radius::NODE)
-        .bg(surface::ELEVATED)
+        .bg(surface::elevated())
         .border_1()
         .border_color(if focused {
-            border::SELECTED
+            border::selected()
         } else {
-            border::DEFAULT
+            border::default()
         })
         .shadow(node_shadow())
 }
@@ -491,9 +521,9 @@ pub fn field() -> Div {
         .items_center()
         .px_1()
         .rounded(radius::BUTTON)
-        .bg(surface::CANVAS)
+        .bg(surface::canvas())
         .border_1()
-        .border_color(border::STRONG)
+        .border_color(border::strong())
 }
 
 /// The bar at the top of a region.
@@ -507,7 +537,7 @@ pub fn toolbar(base: Rgba) -> Div {
         .bg(base)
         .px_5()
         .border_b_1()
-        .border_color(border::SUBTLE)
+        .border_color(border::subtle())
 }
 
 /// Where you are: a quiet parent, then the current place with its icon.
@@ -522,16 +552,16 @@ pub fn breadcrumb(
         .items_center()
         .gap(px(6.))
         .type_style(Type::Nav)
-        .text_color(text::MUTED)
+        .text_color(text::muted())
         .child(div().min_w_0().truncate().child(parent.into()))
-        .child(icon(ICON_CHEVRON).sized(12.).color(text::DISABLED))
+        .child(icon(ICON_CHEVRON).sized(12.).color(text::disabled()))
         .children(glyph.map(Icon::small))
         .child(
             div()
                 .min_w_0()
                 .truncate()
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(text::PRIMARY)
+                .text_color(text::primary())
                 .child(current.into()),
         )
 }

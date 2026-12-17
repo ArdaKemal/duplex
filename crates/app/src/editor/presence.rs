@@ -97,7 +97,7 @@ impl View {
                     if !bounds.contains(&caret.origin) { continue; }
                     window.paint_quad(fill(Bounds::new(caret.origin, size(px(2.), caret.size.height)), color));
                     let run = TextRun {
-                        len: name.len(), font: window.text_style().font(), color: surface::APP.into(),
+                        len: name.len(), font: window.text_style().font(), color: surface::app().into(),
                         background_color: None, underline: None, strikethrough: None,
                     };
                     let line = window.text_system().shape_line(name, px(11.), &[run], None);

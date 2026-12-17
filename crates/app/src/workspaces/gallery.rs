@@ -21,8 +21,8 @@ fn metric_label(glyph: Glyph, label: String) -> Div {
     line()
         .gap_1()
         .type_style(Type::Meta)
-        .text_color(text::SECONDARY)
-        .child(icon(glyph).small().color(text::MUTED))
+        .text_color(text::secondary())
+        .child(icon(glyph).small().color(text::muted()))
         .child(label)
 }
 
@@ -83,9 +83,9 @@ impl Workspaces {
             ("Offline".to_owned(), None)
         };
         let label = format!("{} {name}", if current { "Return to" } else { "Open" });
-        control(("workspace-card", index), Paint::WORKSPACE_CARD)
+        control(("workspace-card", index), Paint::workspace_card())
             .debug_selector(|| format!("workspace-card-{index}"))
-            .selected(current, Paint::CURRENT_WORKSPACE)
+            .selected(current, Paint::current_workspace())
             .role(Role::Button)
             .aria_label(label)
             .tip_with({
@@ -122,7 +122,7 @@ impl Workspaces {
                                 div()
                                     .truncate()
                                     .type_style(Type::Meta)
-                                    .text_color(text::MUTED)
+                                    .text_color(text::muted())
                                     .child(byline),
                             ),
                     )
@@ -131,13 +131,13 @@ impl Workspaces {
                             line()
                                 .gap_1()
                                 .type_style(Type::Label)
-                                .text_color(semantic::SUCCESS)
+                                .text_color(semantic::success())
                                 .child(icon(ICON_CHECK).small())
                                 .child("Current"),
                         )
                     })
                     .when(!current, |row| {
-                        row.child(icon(ICON_CHEVRON).small().color(text::MUTED))
+                        row.child(icon(ICON_CHEVRON).small().color(text::muted()))
                     }),
             )
             .child(
@@ -153,7 +153,7 @@ impl Workspaces {
                             .min_w_0()
                             .truncate()
                             .type_style(Type::Body)
-                            .text_color(text::SECONDARY)
+                            .text_color(text::secondary())
                             .child(preview),
                     )
                     .when_some(presence, |row, presence| {
@@ -162,8 +162,8 @@ impl Workspaces {
                                 .flex_none()
                                 .gap(px(6.))
                                 .type_style(Type::Meta)
-                                .text_color(text::MUTED)
-                                .child(div().size(px(6.)).rounded_full().bg(semantic::SUCCESS))
+                                .text_color(text::muted())
+                                .child(div().size(px(6.)).rounded_full().bg(semantic::success()))
                                 .child(presence),
                         )
                     }),
@@ -175,7 +175,7 @@ impl Workspaces {
                     .px_4()
                     .py_3()
                     .border_t_1()
-                    .border_color(wash::REST)
+                    .border_color(wash::rest())
                     .child(metric_label(ICON_FOLDER, count(projects.len(), "project")))
                     .child(metric_label(ICON_HASH, count(v.channels.len(), "channel")))
                     .child(metric_label(ICON_MEMBERS, people)),
@@ -213,14 +213,14 @@ impl Render for Workspaces {
         let actions = line()
             .when(self.creating.is_none() && self.pending.is_none(), |row| {
                 row.child(
-                    button("gallery-join", Paint::SECONDARY)
+                    button("gallery-join", Paint::secondary())
                         .debug_selector(|| "gallery-join".into())
                         .on_click(cx.listener(|host, _, w, cx| host.open_join_dialog(w, cx)))
                         .child(icon(ICON_LINK).small())
                         .child("Join"),
                 )
                 .child(
-                    button("gallery-create", Paint::PRIMARY)
+                    button("gallery-create", Paint::primary())
                         .debug_selector(|| "gallery-create".into())
                         .on_click(cx.listener(|host, _, w, cx| host.begin_create(w, cx)))
                         .child(icon(ICON_PLUS).small())
@@ -229,7 +229,7 @@ impl Render for Workspaces {
             })
             .when(self.active.is_some() && self.creating.is_none(), |row| {
                 row.child(
-                    icon_button_with("gallery-close", ICON_CLOSE, "Close (Esc)", Paint::QUIET)
+                    icon_button_with("gallery-close", ICON_CLOSE, "Close (Esc)", Paint::quiet())
                         .on_click(cx.listener(|host, _, w, cx| host.close_gallery(w, cx))),
                 )
             });
@@ -240,8 +240,8 @@ impl Render for Workspaces {
             .items_center()
             .font_family(cx.theme().font_family.clone())
             .type_style(Type::Body)
-            .text_color(text::PRIMARY)
-            .bg(surface::CANVAS)
+            .text_color(text::primary())
+            .bg(surface::canvas())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|host, e: &KeyDownEvent, w, cx| {
                 if e.keystroke.key == "escape" && host.join.is_none() {
@@ -275,7 +275,7 @@ impl Render for Workspaces {
                                         .child(Input::new(input).disabled(self.saving)),
                                 )
                                 .child(
-                                    button("cancel-create-workspace", Paint::GHOST)
+                                    button("cancel-create-workspace", Paint::ghost())
                                         .disabled(self.saving)
                                         .on_click(
                                             cx.listener(|host, _, w, cx| host.close_gallery(w, cx)),
@@ -283,7 +283,7 @@ impl Render for Workspaces {
                                         .child("Cancel"),
                                 )
                                 .child(
-                                    button("save-workspace", Paint::PRIMARY)
+                                    button("save-workspace", Paint::primary())
                                         .disabled(self.saving)
                                         .on_click(cx.listener(|host, _, w, cx| host.create(w, cx)))
                                         .child(if self.saving { "Creating…" } else { "Create" }),
@@ -294,10 +294,10 @@ impl Render for Workspaces {
                         d.child(
                             line()
                                 .mb_4()
-                                .child(icon(STATUS_PENDING).color(semantic::WARNING))
+                                .child(icon(STATUS_PENDING).color(semantic::warning()))
                                 .child(status)
                                 .child(
-                                    small_button("cancel-join-request", Paint::GHOST)
+                                    small_button("cancel-join-request", Paint::ghost())
                                         .on_click(cx.listener(|host, _, _, cx| {
                                             host.pending = None;
                                             host.status = None;
@@ -308,7 +308,7 @@ impl Render for Workspaces {
                         )
                     })
                     .when_some(self.error.clone(), |d, error| {
-                        d.child(div().mb_4().text_color(semantic::ERROR).child(error))
+                        d.child(div().mb_4().text_color(semantic::error()).child(error))
                     })
                     .child(
                         div()

@@ -72,7 +72,7 @@ pub(super) fn open(root: PathBuf, settings: settings::AppSettings, cx: &mut App)
                 Ok(dirs) => dirs,
                 Err(e) => {
                     let _ = tx.send(Err(e)).await;
-                    vec![(dir, None)]
+                    Vec::new()
                 }
             };
             for (path, expected) in dirs {

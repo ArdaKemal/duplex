@@ -165,7 +165,7 @@ impl Workspaces {
                                 .child(
                                     div()
                                         .type_style(Type::Label)
-                                        .text_color(text::SECONDARY)
+                                        .text_color(text::secondary())
                                         .child("Display / device name"),
                                 )
                                 .child(Input::new(&name_field).rounded(radius::BUTTON)),
@@ -178,7 +178,7 @@ impl Workspaces {
                                 .child(
                                     div()
                                         .type_style(Type::Label)
-                                        .text_color(text::SECONDARY)
+                                        .text_color(text::secondary())
                                         .child("Invite or device link"),
                                 )
                                 .child(Input::new(&code_field).rounded(radius::BUTTON)),
@@ -187,7 +187,7 @@ impl Workspaces {
                             d.child(
                                 div()
                                     .type_style(Type::Meta)
-                                    .text_color(semantic::ERROR)
+                                    .text_color(semantic::error())
                                     .child(e),
                             )
                         }),
@@ -196,7 +196,7 @@ impl Workspaces {
                     line()
                         .justify_end()
                         .child(
-                            button("cancel-join", Paint::GHOST)
+                            button("cancel-join", Paint::ghost())
                                 .on_click(move |_, w, cx| {
                                     let _ = cancel_v.update(cx, |v, _| v.join = None);
                                     w.close_dialog(cx);
@@ -204,7 +204,7 @@ impl Workspaces {
                                 .child("Cancel"),
                         )
                         .child(
-                            button("submit-join", Paint::PRIMARY)
+                            button("submit-join", Paint::primary())
                                 .on_click(move |_, w, cx| {
                                     let _ =
                                         submit_v.update(cx, |v, cx| v.submit_join_dialog(w, cx));

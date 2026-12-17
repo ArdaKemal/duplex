@@ -129,7 +129,7 @@ fn directory_and_sidebar_share_the_profile_without_overlapping_actions(app: &mut
     let dir = tempfile::tempdir().unwrap();
     app.update(|cx| {
         gpui_component::init(cx);
-        design::apply_theme(None, None, cx);
+        design::apply_theme(None, dir.path(), None, None, cx);
     });
     let (folder, id) = storage::create(dir.path(), "Atria Sense", "Kemal").unwrap();
     let data = storage::load(&folder, Some(id), app.background_executor.clone())
@@ -182,7 +182,7 @@ fn profile_opens_gallery_and_cards_restore_their_own_draft(app: &mut TestAppCont
 
     app.update(|cx| {
         gpui_component::init(cx);
-        design::apply_theme(None, None, cx);
+        design::apply_theme(None, dir.path(), None, None, cx);
     });
     let mut loaded = Vec::new();
     for name in ["Workshop", "Studio"] {

@@ -4,14 +4,26 @@ A black workspace with charcoal panels and graphite controls. Reserve color for 
 
 | Module | Holds |
 | --- | --- |
-| [`tokens.rs`](crates/app/src/design/tokens.rs) | Color, radius, size, motion and shadow tokens, with a contrast test |
+| [`palette.rs`](crates/app/src/design/palette.rs) | `Palette`, built-in embedded TOML themes (`duplex`, `zen-inspired`, `chalk`), shared TOML schema, active palette |
+| [`tokens.rs`](crates/app/src/design/tokens.rs) | Dynamic color accessors, radius, size, motion and shadow tokens, with contrast tests across all built-in themes |
 | [`typography.rs`](crates/app/src/design/typography.rs) | The type scale, applied with `.type_style(Type::…)` |
 | [`icons.rs`](crates/app/src/design/icons.rs) | The embedded icon set and the `icon(…)` element |
 | [`controls.rs`](crates/app/src/design/controls.rs) | `control`, buttons, navigation items, toolbars, fields, menus, tooltips, errors, drop overlay |
 | [`status.rs`](crates/app/src/design/status.rs) | Sync states: icon, color and label |
 | [`identity.rs`](crates/app/src/design/identity.rs) | Project icon and color, derived from the project name |
 | [`avatar.rs`](crates/app/src/design/avatar.rs) | Avatars and overlapping member stacks |
-| [`theme.rs`](crates/app/src/design/theme.rs) | Fonts, and the tokens projected onto gpui-component |
+| [`theme.rs`](crates/app/src/design/theme.rs) | Fonts, custom TOML theme discovery, and the active palette projected onto gpui-component |
+
+## Themes
+
+Themes are defined in TOML using the same schema for built-in and custom palettes:
+
+- **Duplex** ([`duplex.toml`](crates/app/themes/duplex.toml), default): dark obsidian tray with charcoal panels, graphite primary actions, and high-contrast ink.
+- **Zen Inspired** ([`zen-inspired.toml`](crates/app/themes/zen-inspired.toml)): warm oatmeal paper stage (`#E9E4D8`), cream sheets (`#F4EFE4`), and ink-black primary actions (`#2E2E2E`).
+- **Chalk** ([`chalk.toml`](crates/app/themes/chalk.toml)): cool blue-gray paper stage (`#F3F7FC`), bright paper sheets (`#F9FCFF`), and slate primary actions (`#101723`).
+- **Custom themes**: drop `.toml` files into `%LOCALAPPDATA%\Duplex\themes\`. Set `base = "duplex" | "zen-inspired" | "chalk"`, optional `mode = "dark" | "light"`, and override any keys under `[surface]`, `[border]`, `[text]`, `[accent]`, or `[semantic]`.
+
+All three built-in themes follow the same stepped surface elevation, quiet ink-like primary actions (`accent::action_foreground()` on `accent::action()`), and WCAG AA (>= 4.5:1) / primary action (>= 7:1) contrast guarantees. Light themes soften shadows and darken project/avatar hues so they stay legible on paper surfaces.
 
 ## Colors
 
@@ -40,18 +52,18 @@ Use translucent `wash` tokens for controls that sit on multiple surfaces.
 
 ### Borders and type
 
-- Use `#222222` for hairlines, `#303030` for standard edges and `#414141` for strong edges.
-- Pane rims lift from `#242424` to `#2B2B2B` on activation.
+- Use `#222222` for hairlines, `#2F2F2F` for standard edges and `#424242` for strong edges (in the default Duplex theme).
+- Pane rims lift from `#242424` to `#2C2C2C` on activation.
 - Graph branches use `#383838`. Highlight the selected branch with 32% gray over the canvas.
-- Keyboard focus has a white inner ring.
-- Primary text is `#E1E1E1`, secondary `#B4B4B4` and muted `#999999`. Reserve `#707070` for decorative and disabled content.
-- Test readable text at 4.5:1 or better and primary actions at 7:1 or better.
+- Keyboard focus has a high-contrast inner ring (`#FFFFFF` on dark, ink on light).
+- Primary text is `#E4E4E4`, secondary `#B6B6B6` and muted `#9A9A9A` in Duplex. Reserve `#707070` for decorative and disabled content.
+- Test readable text at 4.5:1 or better and primary actions at 7:1 or better across every built-in theme.
 
 ### Accent and status
 
-- Primary action `#303030`, hover `#383838`, pressed `#272727` and foreground `#E1E1E1`.
-- Selection uses a 7.5% gray wash without a border. Selected nodes have a muted `#505050` rim.
-- Success `#6BBD9D`, warning `#DBB679`, error `#E68E8E`, info `#87B5DC`, collaboration `#80BDC4`.
+- Primary action `#2C2C2C`, hover `#363636`, pressed `#232323` and foreground `#E8E8E8` in Duplex; ink/slate fills with paper foreground in Zen Inspired and Chalk.
+- Selection uses a 7.5% wash without a border. Selected nodes have a muted `#525252` rim in Duplex.
+- Success `#6BBD9D`, warning `#DBB679`, error `#E68E8E`, info `#87B5DC`, collaboration `#80BDC4` (dark) with matching deeper paper-safe values in Zen Inspired and Chalk.
 
 ## Typography
 

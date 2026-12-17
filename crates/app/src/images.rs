@@ -256,7 +256,7 @@ impl View {
     pub fn inline_image(&self, index: usize, image: &ChatImage, cx: &Context<Self>) -> AnyElement {
         let hash = image.digest();
         let notice = |glyph, label: &'static str| {
-            control(("image", index), Paint::ATTACHMENT)
+            control(("image", index), Paint::attachment())
                 .mt_1()
                 .max_w(px(220.))
                 .h(px(40.))
@@ -276,7 +276,7 @@ impl View {
                     .flex()
                     .items_start()
                     .child(
-                        control(("photo-frame", index), Paint::PHOTO)
+                        control(("photo-frame", index), Paint::photo())
                             .rounded(radius::NODE)
                             .overflow_hidden()
                             .role(Role::Button)
@@ -298,7 +298,7 @@ impl View {
                                             .px_3()
                                             .py_2()
                                             .type_style(Type::Meta)
-                                            .text_color(text::MUTED)
+                                            .text_color(text::muted())
                                             .child("Image unavailable")
                                             .into_any_element()
                                     }),
@@ -345,7 +345,7 @@ impl View {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(surface::LIGHTBOX)
+                .bg(surface::lightbox())
                 .p_8()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(close))
@@ -356,7 +356,7 @@ impl View {
                         .max_h_full()
                         .rounded(radius::NODE)
                         .overflow_hidden()
-                        .bg(surface::CANVAS)
+                        .bg(surface::canvas())
                         .shadow(floating_shadow())
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(|_, _, cx| cx.stop_propagation())
@@ -369,7 +369,7 @@ impl View {
                         ),
                 )
                 .child(
-                    icon_button_with("lightbox-close", ICON_CLOSE, "Close", Paint::SECONDARY)
+                    icon_button_with("lightbox-close", ICON_CLOSE, "Close", Paint::secondary())
                         .absolute()
                         .top_4()
                         .right_4()

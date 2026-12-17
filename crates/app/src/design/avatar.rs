@@ -1,4 +1,4 @@
-use super::{controls::Tip, tokens::*};
+use super::{controls::Tip, palette::active_palette, tokens::*};
 use duplex_core::PeerId;
 use gpui::{prelude::*, *};
 
@@ -9,24 +9,28 @@ pub struct Member {
     pub active: bool,
 }
 
-const HUES: [Rgba; 6] = [
-    semantic::SUCCESS,
-    semantic::INFO,
-    semantic::COLLABORATION,
-    semantic::WARNING,
-    Rgba {
-        r: 1.,
-        g: 0.62,
-        b: 0.56,
-        a: 1.,
-    },
-    Rgba {
-        r: 0.839,
-        g: 0.549,
-        b: 0.376,
-        a: 1.,
-    },
-];
+/// The presence hues. Dark themes paint them on tinted dark discs; on light paper the label
+/// is pulled further toward the dark text so small initials stay readable.
+fn hues() -> [Rgba; 6] {
+    [
+        semantic::success(),
+        semantic::info(),
+        semantic::collaboration(),
+        semantic::warning(),
+        Rgba {
+            r: 1.,
+            g: 0.62,
+            b: 0.56,
+            a: 1.,
+        },
+        Rgba {
+            r: 0.839,
+            g: 0.549,
+            b: 0.376,
+            a: 1.,
+        },
+    ]
+}
 
 pub fn peer_name(peer: PeerId, local: PeerId) -> String {
     if peer == local {
@@ -38,21 +42,31 @@ pub fn peer_name(peer: PeerId, local: PeerId) -> String {
 
 pub fn peer_color(peer: PeerId) -> Rgba {
     let bytes = peer.0.as_bytes();
-    HUES[(bytes[0] ^ bytes[1]) as usize % HUES.len()]
+    hues()[(bytes[0] ^ bytes[1]) as usize % hues().len()]
+}
+
+/// The disc fill and label color for an active avatar. Both stay opaque tints of the node
+/// surface; light paper needs a deeper pull toward the text so the initials keep contrast.
+fn active_look(hue: Rgba) -> (Rgba, Rgba) {
+    if active_palette().is_dark {
+        (mix(surface::node(), hue, 0.26), mix(hue, text::primary(), 0.25))
+    } else {
+        (mix(surface::node(), hue, 0.20), mix(hue, text::primary(), 0.45))
+    }
 }
 
 /// A tinted disc rather than a solid one: presence is frequent, so it stays quiet.
 pub fn avatar(member: Member, local: PeerId, size: f32) -> Div {
     let (hue, label) = if member.peer == local {
-        (accent::BASE, "Y".to_owned())
+        (accent::base(), "Y".to_owned())
     } else {
         let hex = member.peer.0.simple().to_string().to_ascii_uppercase();
         (peer_color(member.peer), hex[..2].to_owned())
     };
     let (fill, label_color) = if member.active {
-        (mix(surface::NODE, hue, 0.26), mix(hue, text::PRIMARY, 0.25))
+        active_look(hue)
     } else {
-        (surface::PRESSED, text::SECONDARY)
+        (surface::pressed(), text::secondary())
     };
     disc(size).bg(fill).text_color(label_color).child(label)
 }
@@ -75,11 +89,16 @@ pub fn profile_avatar(name: &str, peer: PeerId, active: bool, size: f32) -> Div 
     let hue = if active {
         peer_color(peer)
     } else {
-        text::MUTED
+        text::muted()
+    };
+    let (fill, label_color) = if active_palette().is_dark {
+        (mix(surface::node(), hue, 0.15), mix(hue, text::primary(), 0.22))
+    } else {
+        (mix(surface::node(), hue, 0.12), mix(hue, text::primary(), 0.45))
     };
     disc(size)
-        .bg(mix(surface::NODE, hue, 0.15))
-        .text_color(mix(hue, text::PRIMARY, 0.22))
+        .bg(fill)
+        .text_color(label_color)
         .text_size(px(size * 0.39))
         .child(initials(name))
 }
@@ -134,8 +153,8 @@ pub fn avatar_stack(
         .when(extra > 0, |row| {
             row.child(
                 stacked(disc(size), max)
-                    .bg(surface::PRESSED)
-                    .text_color(text::SECONDARY)
+                    .bg(surface::pressed())
+                    .text_color(text::secondary())
                     .child(format!("+{extra}")),
             )
         })

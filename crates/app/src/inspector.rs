@@ -273,13 +273,13 @@ fn render_json_node(value: &serde_json::Value, depth: usize) -> AnyElement {
             if map.is_empty() {
                 return div()
                     .type_style(Type::Meta)
-                    .text_color(text::MUTED)
+                    .text_color(text::muted())
                     .child("{}")
                     .into_any_element();
             }
             let mut list = div().flex().flex_col().gap_1();
             if depth > 0 {
-                list = list.pl_3().border_l_1().border_color(border::SUBTLE);
+                list = list.pl_3().border_l_1().border_color(border::subtle());
             }
             for (k, v) in map.iter().take(MAX_JSON_ITEMS) {
                 let is_container = v.is_object() || v.is_array();
@@ -293,7 +293,7 @@ fn render_json_node(value: &serde_json::Value, depth: usize) -> AnyElement {
                                 div()
                                     .type_style(Type::Meta)
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(accent::BASE)
+                                    .text_color(accent::base())
                                     .child(k.clone()),
                             )
                             .child(render_json_node(v, depth + 1)),
@@ -304,15 +304,15 @@ fn render_json_node(value: &serde_json::Value, depth: usize) -> AnyElement {
                             .flex()
                             .gap_2()
                             .type_style(Type::Meta)
-                            .child(div().text_color(accent::BASE).child(format!("{k}:")))
+                            .child(div().text_color(accent::base()).child(format!("{k}:")))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .text_color(if v.is_null() {
-                                        text::MUTED
+                                        text::muted()
                                     } else {
-                                        text::PRIMARY
+                                        text::primary()
                                     })
                                     .child(format_scalar(v)),
                             ),
@@ -325,13 +325,13 @@ fn render_json_node(value: &serde_json::Value, depth: usize) -> AnyElement {
             if items.is_empty() {
                 return div()
                     .type_style(Type::Meta)
-                    .text_color(text::MUTED)
+                    .text_color(text::muted())
                     .child("[]")
                     .into_any_element();
             }
             let mut list = div().flex().flex_col().gap_1();
             if depth > 0 {
-                list = list.pl_3().border_l_1().border_color(border::SUBTLE);
+                list = list.pl_3().border_l_1().border_color(border::subtle());
             }
             for (i, item) in items.iter().take(MAX_JSON_ITEMS).enumerate() {
                 list = list.child(
@@ -339,7 +339,7 @@ fn render_json_node(value: &serde_json::Value, depth: usize) -> AnyElement {
                         .flex()
                         .gap_2()
                         .type_style(Type::Meta)
-                        .child(div().text_color(text::MUTED).child(format!("[{i}]")))
+                        .child(div().text_color(text::muted()).child(format!("[{i}]")))
                         .child(div().flex_1().min_w_0().child(render_json_node(item, depth + 1))),
                 );
             }
@@ -348,9 +348,9 @@ fn render_json_node(value: &serde_json::Value, depth: usize) -> AnyElement {
         other => div()
             .type_style(Type::Meta)
             .text_color(if other.is_null() {
-                text::MUTED
+                text::muted()
             } else {
-                text::PRIMARY
+                text::primary()
             })
             .child(format_scalar(other))
             .into_any_element(),
@@ -418,16 +418,16 @@ impl View {
             }
             _ => inspector.format.to_string(),
         };
-        let header = toolbar(surface::PANE_L0_BAR_ACTIVE)
+        let header = toolbar(surface::pane_l0_bar_active())
             .pl_4()
             .pr_2()
-            .child(icon(categorize_file(&inspector.name).icon()).color(text::SECONDARY))
+            .child(icon(categorize_file(&inspector.name).icon()).color(text::secondary()))
             .child(
                 div()
                     .min_w_0()
                     .truncate()
                     .type_style(Type::Nav)
-                    .text_color(text::PRIMARY)
+                    .text_color(text::primary())
                     .child(inspector.name.clone()),
             )
             .child(
@@ -436,7 +436,7 @@ impl View {
                     .min_w_0()
                     .truncate()
                     .type_style(Type::Meta)
-                    .text_color(text::MUTED)
+                    .text_color(text::muted())
                     .child(subtitle),
             )
             .child(
@@ -451,19 +451,19 @@ impl View {
         let content: AnyElement = match &inspector.state {
             State::Loading { .. } => div()
                 .type_style(Type::Meta)
-                .text_color(text::MUTED)
+                .text_color(text::muted())
                 .child("Loading…")
                 .into_any_element(),
             State::Error(err) => div()
                 .type_style(Type::Meta)
-                .text_color(semantic::ERROR)
+                .text_color(semantic::error())
                 .child(err.clone())
                 .into_any_element(),
             State::Ready(Data::Table(t)) => {
                 if t.cols == 0 {
                     div()
                         .type_style(Type::Meta)
-                        .text_color(text::MUTED)
+                        .text_color(text::muted())
                         .child("Empty table")
                         .into_any_element()
                 } else {
@@ -472,10 +472,10 @@ impl View {
                         .flex()
                         .flex_col()
                         .border_1()
-                        .border_color(border::SUBTLE)
+                        .border_color(border::subtle())
                         .rounded(radius::NAV)
                         .overflow_hidden();
-                    table = table.child(div().flex().bg(surface::HOVER).children((0..t.cols).map(
+                    table = table.child(div().flex().bg(surface::hover()).children((0..t.cols).map(
                         |col| {
                             div()
                                 .flex_1()
@@ -484,7 +484,7 @@ impl View {
                                 .py_1()
                                 .type_style(Type::Meta)
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(text::PRIMARY)
+                                .text_color(text::primary())
                                 .truncate()
                                 .child(t.header(col).to_owned())
                         },
@@ -493,9 +493,9 @@ impl View {
                         table = table.child(
                             div()
                                 .flex()
-                                .when(row % 2 == 1, |d| d.bg(wash::REST))
+                                .when(row % 2 == 1, |d| d.bg(wash::rest()))
                                 .border_t_1()
-                                .border_color(border::SUBTLE)
+                                .border_color(border::subtle())
                                 .children((0..t.cols).map(|col| {
                                     div()
                                         .flex_1()
@@ -503,7 +503,7 @@ impl View {
                                         .px_2()
                                         .py_1()
                                         .type_style(Type::Meta)
-                                        .text_color(text::PRIMARY)
+                                        .text_color(text::primary())
                                         .truncate()
                                         .child(t.cell(row, col).to_owned())
                                 })),
@@ -514,7 +514,7 @@ impl View {
                         wrapper = wrapper.child(
                             div()
                                 .type_style(Type::Meta)
-                                .text_color(text::MUTED)
+                                .text_color(text::muted())
                                 .child(format!("Showing first {MAX_TABLE_ROWS} of {row_count} rows")),
                         );
                     }
@@ -531,9 +531,9 @@ impl View {
                 .flex_none()
                 .flex()
                 .flex_col()
-                .bg(surface::PANE_L2_ACTIVE)
+                .bg(surface::pane_l2_active())
                 .border_l_1()
-                .border_color(border::DEFAULT)
+                .border_color(border::default())
                 .child(header)
                 .child(
                     div()

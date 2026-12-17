@@ -113,27 +113,35 @@ impl GraphUi {
 struct Pan;
 
 impl Paint {
-    const NODE: Self = Self {
-        rest: Look::new(surface::NODE, text::PRIMARY).bordered(border::DEFAULT),
-        hover: Look::new(surface::HOVER, text::PRIMARY).bordered(border::STRONG),
-        pressed: surface::ELEVATED,
-    };
-    const NODE_CONFLICT: Self = Self {
-        rest: Look::new(surface::NODE, text::PRIMARY).bordered(semantic::ERROR_BORDER),
-        hover: Look::new(surface::HOVER, text::PRIMARY).bordered(semantic::ERROR),
-        pressed: surface::ELEVATED,
-    };
-    const NODE_SELECTED: Self = Self {
-        rest: Look::new(surface::NODE_SELECTED, text::PRIMARY).bordered(border::SELECTED),
-        hover: Look::new(surface::NODE_SELECTED_HOVER, text::PRIMARY).bordered(border::CONNECTION_ACTIVE),
-        pressed: surface::NODE,
-    };
+    pub fn node() -> Self {
+        Self {
+            rest: Look::new(surface::node(), text::primary()).bordered(border::default()),
+            hover: Look::new(surface::hover(), text::primary()).bordered(border::strong()),
+            pressed: surface::elevated(),
+        }
+    }
+    pub fn node_conflict() -> Self {
+        Self {
+            rest: Look::new(surface::node(), text::primary()).bordered(semantic::error_border()),
+            hover: Look::new(surface::hover(), text::primary()).bordered(semantic::error()),
+            pressed: surface::elevated(),
+        }
+    }
+    pub fn node_selected() -> Self {
+        Self {
+            rest: Look::new(surface::node_selected(), text::primary()).bordered(border::selected()),
+            hover: Look::new(surface::node_selected_hover(), text::primary()).bordered(border::connection_active()),
+            pressed: surface::node(),
+        }
+    }
     /// The empty slot that becomes the first project.
-    const NODE_GHOST: Self = Self {
-        rest: Look::new(surface::CANVAS, text::SECONDARY).bordered(border::STRONG),
-        hover: Look::new(surface::SIDEBAR, text::PRIMARY).bordered(border::SELECTED),
-        pressed: surface::CANVAS,
-    };
+    pub fn node_ghost() -> Self {
+        Self {
+            rest: Look::new(surface::canvas(), text::secondary()).bordered(border::strong()),
+            hover: Look::new(surface::sidebar(), text::primary()).bordered(border::selected()),
+            pressed: surface::canvas(),
+        }
+    }
 }
 
 /// Where a connection meets a node.
@@ -144,7 +152,7 @@ fn port(size: f32, color: Rgba) -> Div {
         .rounded_full()
         .bg(color)
         .border_1()
-        .border_color(surface::CANVAS)
+        .border_color(surface::canvas())
 }
 
 fn port_top(size: f32, color: Rgba) -> Div {
@@ -188,9 +196,9 @@ impl View {
         let origin = ui.origin.clone();
         let count = projects.len();
         let bg = if active {
-            surface::PANE_L0_ACTIVE
+            surface::pane_l0_active()
         } else {
-            surface::PANE_L0_INACTIVE
+            surface::pane_l0_inactive()
         };
 
         div()
@@ -200,7 +208,7 @@ impl View {
             .w_full()
             .min_h_0()
             .overflow_hidden()
-            .bg(shade(mix(bg, accent::BASE, 0.012), bg))
+            .bg(shade(mix(bg, accent::base(), 0.012), bg))
             .on_scroll(cx.listener(|v, e: &ScrollEvent, _, cx| {
                 v.board_ui.graph.scroll(e);
                 cx.stop_propagation();
@@ -276,7 +284,7 @@ impl View {
                 .items_center()
                 .mx(s(-5.))
                 .rounded(radius::CONTROL)
-                .bg(surface::CANVAS)
+                .bg(surface::canvas())
                 .child(
                     Input::new(input)
                         .appearance(false)
@@ -301,14 +309,14 @@ impl View {
                                 d.type_scaled(Type::Workspace, z)
                             }
                         })
-                        .text_color(text::PRIMARY)
+                        .text_color(text::primary())
                         .child(self.sync.workspace_name.clone()),
                 )
                 .child(
                     div()
                         .invisible()
                         .group_hover("root-name", |s| s.visible())
-                        .child(icon(ICON_EDIT).sized(12. * z).color(text::MUTED)),
+                        .child(icon(ICON_EDIT).sized(12. * z).color(text::muted())),
                 )
                 .into_any_element(),
         };
@@ -332,11 +340,11 @@ impl View {
                     .pr(s(18.))
                     .rounded(radius::NODE * z)
                     .bg(shade(
-                        mix(surface::NODE, accent::BASE, 0.014),
-                        surface::NODE,
+                        mix(surface::node(), accent::base(), 0.014),
+                        surface::node(),
                     ))
                     .border_1()
-                    .border_color(border::STRONG)
+                    .border_color(border::strong())
                     .shadow(node_shadow())
                     .child(
                         div()
@@ -346,11 +354,11 @@ impl View {
                             .justify_center()
                             .size(s(42.))
                             .rounded(s(12.))
-                            .bg(wash::REST)
+                            .bg(wash::rest())
                             .child(
                                 icon(ICON_WORKSPACE)
                                     .sized(22. * z)
-                                    .color(text::SECONDARY),
+                                    .color(text::secondary()),
                             ),
                     )
                     .child(
@@ -368,7 +376,7 @@ impl View {
                                     .h(s(18.))
                                     .when(z < DETAIL_ZOOM, |d| d.hidden().h_0())
                                     .type_scaled(Type::Meta, z)
-                                    .text_color(text::SECONDARY)
+                                    .text_color(text::secondary())
                                     .child(match count {
                                         1 => "1 project".to_owned(),
                                         n => format!("{n} projects"),
@@ -379,18 +387,18 @@ impl View {
                                         self.peer,
                                         4,
                                         16. * z,
-                                        surface::HOVER,
+                                        surface::hover(),
                                     )),
                             ),
                     )
-                    .child(port_bottom(9. * z, border::CONNECTION)),
+                    .child(port_bottom(9. * z, border::connection())),
             )
     }
 
     fn first_project_node(&self, camera: Camera, layout: &Layout, cx: &Context<Self>) -> Div {
         let spot = layout.spot(0);
-        node_frame(spot, camera, false, border::CONNECTION).child(
-            control("first-project", Paint::NODE_GHOST)
+        node_frame(spot, camera, false, border::connection()).child(
+            control("first-project", Paint::node_ghost())
                 .role(Role::Button)
                 .size_full()
                 .flex_col()
@@ -403,7 +411,7 @@ impl View {
                     v.run(Command::Open(Kind::Project), w, cx);
                 }))
                 .when(camera.zoom >= DETAIL_ZOOM, |d| {
-                    d.child(symbol_tile(ICON_PLUS, accent::BASE, 36. * camera.zoom))
+                    d.child(symbol_tile(ICON_PLUS, accent::base(), 36. * camera.zoom))
                         .child("Create first project")
                 })
                 .when(camera.zoom < DETAIL_ZOOM, |d| {
@@ -429,24 +437,24 @@ impl View {
         let transferring = self.sync.transfers.keys().any(|(p, _)| *p == pid);
         let identity = project_identity(&project.name);
         let ring = if selected {
-            surface::NODE_SELECTED
+            surface::node_selected()
         } else {
-            surface::NODE
+            surface::node()
         };
         let anchor = if selected {
-            border::SELECTED
+            border::selected()
         } else {
-            border::CONNECTION
+            border::connection()
         };
         let paint = if stats.conflicts > 0 {
-            Paint::NODE_CONFLICT
+            Paint::node_conflict()
         } else {
-            Paint::NODE
+            Paint::node()
         };
         let meta = if selected {
-            text::SECONDARY
+            text::secondary()
         } else {
-            text::MUTED
+            text::muted()
         };
         let name = div()
             .flex_1()
@@ -455,7 +463,7 @@ impl View {
             .child(project.name.clone());
 
         let node = control(("node", key), paint)
-            .selected(selected, Paint::NODE_SELECTED)
+            .selected(selected, Paint::node_selected())
             .role(Role::Button)
             .aria_label(project.name.clone())
             .size_full()
@@ -498,7 +506,7 @@ impl View {
                         .child("Empty"),
                 })
         } else {
-            let chat = control(("node-chat", key), Paint::QUIET)
+            let chat = control(("node-chat", key), Paint::quiet())
                 .role(Role::Button)
                 .aria_label("Open chat")
                 .tip("Open chat")
@@ -541,7 +549,7 @@ impl View {
                         .items_center()
                         .gap(s(10.))
                         .px(s(14.))
-                        .bg(shade(fade(text::PRIMARY, 0.010), wash::NONE))
+                        .bg(shade(fade(text::primary(), 0.010), wash::none()))
                         .child(project_badge(identity, 36. * z))
                         .child(
                             div()
@@ -557,7 +565,7 @@ impl View {
                                         div()
                                             .truncate()
                                             .type_scaled(Type::Meta, z)
-                                            .text_color(text::SECONDARY)
+                                            .text_color(text::secondary())
                                             .child(files),
                                     )
                                 }),
@@ -572,7 +580,7 @@ impl View {
                         .h(s(40.))
                         .px(s(14.))
                         .border_t_1()
-                        .border_color(wash::PRESSED)
+                        .border_color(wash::pressed())
                         .child(bottom)
                         .when(!members.is_empty(), |d| {
                             d.child(avatar_stack(
@@ -594,14 +602,14 @@ impl View {
     pub(super) fn canvas_controls(&self, cx: &Context<Self>) -> Div {
         let zoom = self.board_ui.graph.frame.camera.zoom;
         let fitted = self.board_ui.graph.camera.is_none();
-        let small = |id, glyph, label| icon_button_small(id, glyph, label, Paint::GHOST);
+        let small = |id, glyph, label| icon_button_small(id, glyph, label, Paint::ghost());
         div()
             .flex_none()
             .flex()
             .items_center()
             .p(px(3.))
             .rounded(radius::NAV)
-            .bg(wash::NONE)
+            .bg(wash::none())
             .occlude()
             .child(
                 small("zoom-out", ICON_MINUS, "Zoom out")
@@ -612,7 +620,7 @@ impl View {
                     })),
             )
             .child(
-                control("zoom-reset", Paint::GHOST)
+                control("zoom-reset", Paint::ghost())
                     .role(Role::Button)
                     .justify_center()
                     .w(px(44.))
@@ -641,7 +649,7 @@ impl View {
                         cx.notify();
                     })),
             )
-            .child(div().w(px(1.)).h(px(12.)).mx_1().bg(border::DEFAULT))
+            .child(div().w(px(1.)).h(px(12.)).mx_1().bg(border::default()))
             .child(
                 small("zoom-fit", ICON_FIT, "Fit to view")
                     .disabled(fitted)
@@ -745,14 +753,14 @@ fn paint_grid(bounds: Bounds<Pixels>, camera: Camera, window: &mut Window) {
                 let span = dot * 5.;
                 window.paint_quad(fill(
                     Bounds::new(point(at.x - dot * 2., at.y), size(span, dot)),
-                    border::GRID_MAJOR,
+                    border::grid_major(),
                 ));
                 window.paint_quad(fill(
                     Bounds::new(point(at.x, at.y - dot * 2.), size(dot, span)),
-                    border::GRID_MAJOR,
+                    border::grid_major(),
                 ));
             } else {
-                window.paint_quad(fill(Bounds::new(at, size(dot, dot)), border::GRID));
+                window.paint_quad(fill(Bounds::new(at, size(dot, dot)), border::grid()));
             }
         }
     }
@@ -810,9 +818,9 @@ fn paint_connections(
     // One path for the quiet branches, then the selected one over them.
     paint(
         &mut (0..count.max(1)).filter(|i| Some(*i) != selected),
-        border::CONNECTION,
+        border::connection(),
     );
     if selected.is_some() {
-        paint(&mut selected.into_iter(), border::CONNECTION_ACTIVE);
+        paint(&mut selected.into_iter(), border::connection_active());
     }
 }
