@@ -2,7 +2,7 @@ mod signed;
 use super::ledger::Ledger;
 use super::{Error, ProjectFileRecord, Result, WorkspaceStore, required};
 use duplex_core::PeerId;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 pub use signed::SignedChange;
 use uuid::Uuid;
@@ -22,6 +22,8 @@ pub struct Change {
     project_badge: Option<String>,
     #[serde(default)]
     file: Option<ProjectFileRecord>,
+    #[serde(default)]
+    stamp: i64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -34,6 +36,31 @@ struct Record {
     deleted: Option<i64>,
     images: Vec<super::ChatImage>,
     files: Vec<(String, u64, [u8; 32])>,
+}
+
+impl Record {
+    /// The message as it is now, which is what every change to it carries.
+    fn read(db: &Connection, id: Uuid) -> rusqlite::Result<Self> {
+        let files = db
+            .prepare_cached(
+                "SELECT name,size,hash FROM attachments WHERE message=? ORDER BY rowid",
+            )?
+            .query_map([id], |f| Ok((f.get(0)?, f.get(1)?, f.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        db.prepare_cached("SELECT body,reply,created,edited,deleted FROM messages WHERE id=?")?
+            .query_row([id], |r| {
+                Ok(Self {
+                    id,
+                    body: r.get(0)?,
+                    reply: r.get(1)?,
+                    created: r.get(2)?,
+                    edited: r.get(3)?,
+                    deleted: r.get(4)?,
+                    images: super::images::read(db, id)?,
+                    files,
+                })
+            })
+    }
 }
 
 impl WorkspaceStore {
@@ -50,36 +77,22 @@ impl WorkspaceStore {
     }
 
     pub fn next_change(&self, after: i64) -> Result<Option<Change>> {
-        let mut stmt=self.db.prepare_cached("SELECT x.revision,p.name,c.name,c.is_default,m.id,m.body,m.reply,m.created,m.edited,m.deleted,mc.kind,mc.payload,
+        let mut stmt = self.db.prepare_cached(
+            "SELECT x.revision,p.name,c.name,c.is_default,m.id,mc.kind,mc.payload,mc.stamp,
         (SELECT max(revision) FROM changes WHERE message=m.id)
         FROM changes x JOIN channels c ON x.channel=c.id LEFT JOIN projects p ON p.id=c.project
         LEFT JOIN messages m ON m.id=x.message
         LEFT JOIN meta_changes mc ON mc.revision=x.revision
-        WHERE x.revision>? ORDER BY x.revision LIMIT 1")?;
+        WHERE x.revision>? ORDER BY x.revision LIMIT 1",
+        )?;
         Ok(stmt
             .query_row([after], |r| {
-                let message = if let Some(id) = r.get::<_, Option<Uuid>>(4)? {
-                    let mut stmt = self.db.prepare_cached(
-                        "SELECT name,size,hash FROM attachments WHERE message=? ORDER BY rowid",
-                    )?;
-                    let files = stmt
-                        .query_map([id], |f| Ok((f.get(0)?, f.get(1)?, f.get(2)?)))?
-                        .collect::<rusqlite::Result<_>>()?;
-                    Some(Record {
-                        id,
-                        body: r.get(5)?,
-                        reply: r.get(6)?,
-                        created: r.get(7)?,
-                        edited: r.get(8)?,
-                        deleted: r.get(9)?,
-                        images: super::images::read(&self.db, id)?,
-                        files,
-                    })
-                } else {
-                    None
+                let message = match r.get::<_, Option<Uuid>>(4)? {
+                    Some(id) => Some(Record::read(&self.db, id)?),
+                    None => None,
                 };
-                let kind: Option<String> = r.get(10)?;
-                let payload: Option<String> = r.get(11)?;
+                let kind: Option<String> = r.get(5)?;
+                let payload: Option<String> = r.get(6)?;
                 let mut workspace_name = None;
                 let mut project_badge = None;
                 let mut file = None;
@@ -98,7 +111,7 @@ impl WorkspaceStore {
                 }
                 Ok(Change {
                     revision: r.get(0)?,
-                    snapshot: r.get(12)?,
+                    snapshot: r.get(8)?,
                     project: r.get(1)?,
                     channel: r.get(2)?,
                     default: r.get(3)?,
@@ -106,6 +119,7 @@ impl WorkspaceStore {
                     workspace_name,
                     project_badge,
                     file,
+                    stamp: r.get::<_, Option<i64>>(7)?.unwrap_or(0),
                 })
             })
             .optional()?)
@@ -223,18 +237,20 @@ impl WorkspaceStore {
         }
         if let Some(ws_name) = change.workspace_name {
             let ws_name = required(ws_name.trim())?;
-            tx.execute(
-                "INSERT INTO workspace_meta(singleton,name) VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET name=excluded.name",
-                [ws_name],
-            )?;
-            changed = true;
+            changed |= tx.execute(
+                "INSERT INTO workspace_meta(singleton,name,stamp) VALUES(1,?1,?2)
+                 ON CONFLICT(singleton) DO UPDATE SET name=excluded.name,stamp=excluded.stamp
+                 WHERE (excluded.stamp,excluded.name) > (stamp,name)",
+                params![ws_name, change.stamp],
+            )? != 0;
         }
         if let (Some(project_id), Some(badge)) = (project, change.project_badge) {
-            tx.execute(
-                "INSERT INTO project_meta(project,badge) VALUES(?,?) ON CONFLICT(project) DO UPDATE SET badge=excluded.badge",
-                params![project_id, badge.trim()],
-            )?;
-            changed = true;
+            changed |= tx.execute(
+                "INSERT INTO project_meta(project,badge,stamp) VALUES(?1,?2,?3)
+                 ON CONFLICT(project) DO UPDATE SET badge=excluded.badge,stamp=excluded.stamp
+                 WHERE (excluded.stamp,excluded.badge) > (stamp,badge)",
+                params![project_id, badge.trim(), change.stamp],
+            )? != 0;
         }
         if let (Some(project), Some(mut record)) = (project, change.file) {
             record.rename_peer(self.public, self.peer);

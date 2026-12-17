@@ -11,6 +11,10 @@ use std::{
     path::Path,
 };
 
+pub const MAX_BODY_BYTES: usize = 64 * 1024;
+pub const MAX_ATTACHMENTS: usize = 64;
+pub const MAX_IMAGES: usize = 16;
+
 pub struct Chat {
     store: WorkspaceStore,
 }
@@ -115,6 +119,13 @@ impl Chat {
         if attachments.is_empty() && images.is_empty() {
             required(body)?;
         }
+        if body.len() > MAX_BODY_BYTES
+            || attachments.len() > MAX_ATTACHMENTS
+            || images.len() > MAX_IMAGES
+            || attachments.iter().any(|a| a.name.len() > 1024)
+        {
+            return Err(Error::TooLarge);
+        }
         let id = MessageId::generate();
         let peer = self.peer();
         let tx = self.store.transaction()?;
@@ -134,7 +145,17 @@ impl Chat {
     }
 
     pub fn edit(&self, id: MessageId, body: &str) -> Result<()> {
-        if self.connection().execute("UPDATE messages SET body=?,edited=unixepoch() WHERE id=? AND author=? AND deleted IS NULL",params![required(body)?,id.0,self.peer().0])? == 0 {return Err(Error::Unavailable)}
+        let body = required(body)?;
+        if body.len() > MAX_BODY_BYTES {
+            return Err(Error::TooLarge);
+        }
+        if self.connection().execute(
+            "UPDATE messages SET body=?,edited=unixepoch() WHERE id=? AND author=? AND deleted IS NULL",
+            params![body, id.0, self.peer().0],
+        )? == 0
+        {
+            return Err(Error::Unavailable);
+        }
         Ok(())
     }
 

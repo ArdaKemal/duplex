@@ -30,6 +30,10 @@ pub enum Error {
     NoFolder,
     #[error("The file just changed. Try again")]
     Changed,
+    #[error("The message is too large to send")]
+    TooLarge,
+    #[error("Another project uses this folder")]
+    FolderInUse,
     #[error("{0:#}")]
     Disk(#[from] anyhow::Error),
 }
@@ -60,6 +64,9 @@ fn add_missing_columns(db: &Connection) -> Result<()> {
         ("project_files", "heads TEXT"),
         ("project_files", "moved_to TEXT"),
         ("local_file_state", "base_clock TEXT"),
+        ("workspace_meta", "stamp INTEGER NOT NULL DEFAULT 0"),
+        ("project_meta", "stamp INTEGER NOT NULL DEFAULT 0"),
+        ("meta_changes", "stamp INTEGER NOT NULL DEFAULT 0"),
     ] {
         let name = column.split(' ').next().unwrap_or_default();
         let known: bool = db.query_row(

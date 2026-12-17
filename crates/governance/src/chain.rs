@@ -1,3 +1,5 @@
+mod resolve;
+
 use crate::{Error, PublicKey, Result, Signer, UserId};
 use duplex_core::Uuid;
 use serde::{Deserialize, Serialize};
@@ -414,7 +416,7 @@ impl InviteRecord {
 }
 
 /// Deterministic workspace membership, device, and permission state computed from the chain.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkspaceState {
     pub workspace_id: Uuid,
     pub workspace_name: String,
@@ -616,25 +618,9 @@ impl Ledger {
         Self::from_events(vec![genesis])
     }
 
-    /// Verifies and replays a set of governance events starting from Genesis.
+    /// Verifies a history from Genesis and resolves its state.
     pub fn from_events(events: Vec<Event>) -> Result<Self> {
-        let (ordered, tips, state) = verify_and_replay(events)?;
-        let by_hash = ordered
-            .iter()
-            .enumerate()
-            .map(|(i, e)| (e.hash, i))
-            .collect();
-        let mut checkpoints = Vec::with_capacity(ordered.len());
-        for event in &ordered {
-            extend_checkpoint(&mut checkpoints, event);
-        }
-        Ok(Self {
-            checkpoints,
-            events: ordered,
-            by_hash,
-            tips,
-            state,
-        })
+        Self::build(verify(events)?)
     }
 
     /// Verifies a chain and asserts it is anchored to the expected Owner's Genesis pin.
@@ -693,8 +679,23 @@ impl Ledger {
             .collect()
     }
 
+    /// Signs actions on top of every tip, or fails with the reason the first
+    /// one would not take effect. Nothing known races these events.
+    pub fn sign_checked(
+        &self,
+        signer: &Signer,
+        actions: impl IntoIterator<Item = Action>,
+    ) -> Result<Vec<Event>> {
+        let events = self.sign_actions(signer, actions);
+        let mut state = self.state.clone();
+        for event in &events {
+            apply_action(&mut state, event)?;
+        }
+        Ok(events)
+    }
+
     pub fn append(&mut self, signer: &Signer, action: Action) -> Result<Event> {
-        let events = self.sign_actions(signer, [action]);
+        let events = self.sign_checked(signer, [action])?;
         Ok(self.merge(events)?.pop().unwrap())
     }
 
@@ -702,34 +703,63 @@ impl Ledger {
         self.merge_persisted(incoming, |_, _| Ok(()))
     }
 
-    /// Stage changes, persist the validated delta, then publish. A normal append
-    /// reuses the verified prefix. Only historical forks need a canonical replay.
+    /// Stage changes, persist the validated delta, then publish. Only forged
+    /// or malformed events fail. An event that its author was not allowed to
+    /// make stays in history without effect.
     pub fn merge_persisted<E: From<Error>>(
         &mut self,
         incoming: Vec<Event>,
         persist: impl FnOnce(&[Event], &WorkspaceState) -> std::result::Result<(), E>,
     ) -> std::result::Result<Vec<Event>, E> {
+        let added = self.admit(incoming)?;
+        if added.is_empty() {
+            return Ok(added);
+        }
+        if !self.extends_head(&added) {
+            // Concurrent events can void others anywhere in history.
+            let mut events = self.events.clone();
+            events.extend(added.iter().cloned());
+            events.sort_by_key(|e| (e.height, e.hash));
+            let candidate = Self::build(events)?;
+            persist(&added, &candidate.state)?;
+            *self = candidate;
+            return Ok(added);
+        }
+        // Nothing known races a line of events on top of every tip, so they
+        // apply in order.
+        let mut state = self.state.clone();
+        for event in &added {
+            let _ = apply_action(&mut state, event);
+        }
+        persist(&added, &state)?;
+        self.state = state;
+        for event in &added {
+            for parent in &event.parents {
+                self.tips.remove(parent);
+            }
+            self.tips.insert(event.hash);
+            self.by_hash.insert(event.hash, self.events.len());
+            extend_checkpoint(&mut self.checkpoints, event);
+            self.events.push(event.clone());
+        }
+        Ok(added)
+    }
+
+    /// The unknown events in canonical order, with hashes, signatures and
+    /// links checked.
+    fn admit(&self, incoming: Vec<Event>) -> Result<Vec<Event>> {
         let mut seen = HashSet::new();
         let mut added: Vec<_> = incoming
             .into_iter()
             .filter(|e| !self.contains(&e.hash) && seen.insert(e.hash))
             .collect();
-        if added.is_empty() {
-            return Ok(added);
-        }
         added.sort_by_key(|e| (e.height, e.hash));
-        let last = self.events.last().unwrap();
-        if (added[0].height, added[0].hash) < (last.height, last.hash) {
-            let candidate = Self::from_events(self.events.iter().chain(&added).cloned().collect())?;
-            persist(&added, &candidate.state)?;
-            *self = candidate;
-            return Ok(added);
-        }
-        let mut state = self.state.clone();
-        let mut tips = self.tips.clone();
         let mut heights = HashMap::new();
         for event in &added {
             event.verify_crypto()?;
+            if matches!(event.action, Action::Genesis { .. }) {
+                return Err(Error::MultipleGenesis);
+            }
             let mut max = None;
             for parent in &event.parents {
                 let height = self
@@ -737,86 +767,83 @@ impl Ledger {
                     .map(|i| self.events[i].height)
                     .or_else(|| heights.get(parent).copied())
                     .ok_or(Error::MissingParent)?;
-                max = Some(max.unwrap_or(0).max(height));
-                tips.remove(parent);
+                max = max.max(Some(height));
             }
             if max.ok_or(Error::MissingParent)?.checked_add(1) != Some(event.height) {
-                return Err(Error::InvalidHeight.into());
+                return Err(Error::InvalidHeight);
             }
-            apply_action(&mut state, event)?;
             heights.insert(event.hash, event.height);
-            tips.insert(event.hash);
-        }
-        persist(&added, &state)?;
-        self.state = state;
-        self.tips = tips;
-        for event in &added {
-            self.by_hash.insert(event.hash, self.events.len());
-            extend_checkpoint(&mut self.checkpoints, event);
-            self.events.push(event.clone());
         }
         Ok(added)
     }
+
+    /// Whether the events form one line that descends from every tip.
+    fn extends_head(&self, events: &[Event]) -> bool {
+        self.tips.iter().all(|tip| events[0].parents.contains(tip))
+            && events.windows(2).all(|w| w[1].parents.contains(&w[0].hash))
+    }
+
+    /// Indexes verified events in canonical order and resolves their state.
+    fn build(events: Vec<Event>) -> Result<Self> {
+        let mut by_hash = HashMap::with_capacity(events.len());
+        let mut checkpoints = Vec::with_capacity(events.len());
+        let mut tips = BTreeSet::new();
+        for (i, event) in events.iter().enumerate() {
+            for parent in &event.parents {
+                tips.remove(parent);
+            }
+            tips.insert(event.hash);
+            by_hash.insert(event.hash, i);
+            extend_checkpoint(&mut checkpoints, event);
+        }
+        let state = resolve::resolve(&events, &by_hash)?;
+        Ok(Self {
+            events,
+            checkpoints,
+            by_hash,
+            tips,
+            state,
+        })
+    }
 }
 
-fn verify_and_replay(
-    events: Vec<Event>,
-) -> Result<(Vec<Event>, BTreeSet<[u8; 32]>, WorkspaceState)> {
-    if events.is_empty() {
-        return Err(Error::MissingGenesis);
-    }
-
-    // 1. Deduplicate and verify cryptographic integrity (hash + Ed25519 signature) of every event.
+/// Checks every event's hash, signature and links, and returns the events in
+/// canonical order, Genesis first.
+fn verify(events: Vec<Event>) -> Result<Vec<Event>> {
     let mut map: HashMap<[u8; 32], Event> = HashMap::with_capacity(events.len());
-    for ev in events {
-        ev.verify_crypto()?;
-        map.insert(ev.hash, ev);
+    for event in events {
+        event.verify_crypto()?;
+        map.insert(event.hash, event);
     }
-
-    // 2. Locate the unique Genesis block and check parent links + heights.
-    let mut genesis_hash = None;
-    let mut referenced_parents: HashSet<[u8; 32]> = HashSet::new();
-    for ev in map.values() {
-        match &ev.action {
-            Action::Genesis { .. } => {
-                if ev.height != 0 || !ev.parents.is_empty() {
-                    return Err(Error::InvalidGenesis);
-                }
-                if genesis_hash.replace(ev.hash).is_some() {
-                    return Err(Error::MultipleGenesis);
-                }
+    let mut genesis = false;
+    for event in map.values() {
+        if matches!(event.action, Action::Genesis { .. }) {
+            if event.height != 0 || !event.parents.is_empty() {
+                return Err(Error::InvalidGenesis);
             }
-            _ => {
-                if ev.parents.is_empty() || ev.height == 0 {
-                    return Err(Error::MissingParent);
-                }
-                let mut max_h = 0u64;
-                for p in &ev.parents {
-                    let parent = map.get(p).ok_or(Error::MissingParent)?;
-                    max_h = max_h.max(parent.height);
-                    referenced_parents.insert(*p);
-                }
-                if ev.height != max_h + 1 {
-                    return Err(Error::InvalidHeight);
-                }
+            if std::mem::replace(&mut genesis, true) {
+                return Err(Error::MultipleGenesis);
             }
+            continue;
+        }
+        let mut max = None;
+        for parent in &event.parents {
+            max = max.max(Some(map.get(parent).ok_or(Error::MissingParent)?.height));
+        }
+        if max.ok_or(Error::MissingParent)?.checked_add(1) != Some(event.height) {
+            return Err(Error::InvalidHeight);
         }
     }
-    let _genesis_hash = genesis_hash.ok_or(Error::MissingGenesis)?;
-
-    // 3. Deterministic topological ordering by (height, hash).
+    if !genesis {
+        return Err(Error::MissingGenesis);
+    }
     let mut ordered: Vec<Event> = map.into_values().collect();
-    ordered.sort_by(|a, b| a.height.cmp(&b.height).then_with(|| a.hash.cmp(&b.hash)));
+    ordered.sort_by_key(|e| (e.height, e.hash));
+    Ok(ordered)
+}
 
-    // 4. Compute DAG tips.
-    let tips: BTreeSet<[u8; 32]> = ordered
-        .iter()
-        .map(|e| e.hash)
-        .filter(|h| !referenced_parents.contains(h))
-        .collect();
-
-    // 5. Replay actions strictly enforcing authorization rules.
-    let first = &ordered[0];
+/// The state that the Genesis event establishes.
+fn genesis(first: &Event) -> Result<WorkspaceState> {
     let Action::Genesis {
         workspace_id,
         workspace_name,
@@ -826,15 +853,18 @@ fn verify_and_replay(
     else {
         return Err(Error::MissingGenesis);
     };
-    let workspace_name = sanitize_name(workspace_name)?;
-    let owner_name = sanitize_name(owner_name)?;
-    let owner_device_name = sanitize_name(owner_device_name)?;
-    let owner_uid = UserId(first.actor);
-
+    let owner = UserId(first.actor);
+    let device = DeviceInfo {
+        public_key: first.actor,
+        name: sanitize_name(owner_device_name)?,
+        linked_at: first.timestamp,
+        linked_by: first.actor,
+        active: true,
+    };
     let mut state = WorkspaceState {
         workspace_id: *workspace_id,
-        workspace_name,
-        owner: owner_uid,
+        workspace_name: sanitize_name(workspace_name)?,
+        owner,
         members: BTreeMap::new(),
         invites: BTreeMap::new(),
         routes: HashMap::new(),
@@ -845,39 +875,22 @@ fn verify_and_replay(
         by_pin: HashMap::new(),
         by_peer: HashMap::new(),
     };
-
-    let mut devices = BTreeMap::new();
-    devices.insert(
-        first.actor,
-        DeviceInfo {
-            public_key: first.actor,
-            name: owner_device_name,
-            linked_at: first.timestamp,
-            linked_by: first.actor,
-            active: true,
-        },
-    );
     state.members.insert(
-        owner_uid,
+        owner,
         MemberInfo {
-            user_id: owner_uid,
-            display_name: owner_name,
+            user_id: owner,
+            display_name: sanitize_name(owner_name)?,
             role: Role::Owner,
             permissions: Permissions::OWNER,
             joined_at: first.timestamp,
-            added_by: owner_uid,
+            added_by: owner,
             active: true,
-            devices,
+            devices: BTreeMap::from([(first.actor, device)]),
         },
     );
-    index_device(&mut state, owner_uid, first.actor);
+    index_device(&mut state, owner, first.actor);
     state.admissions.insert(first.actor.pin(), first.hash);
-
-    for ev in &ordered[1..] {
-        apply_action(&mut state, ev)?;
-    }
-
-    Ok((ordered, tips, state))
+    Ok(state)
 }
 
 fn index_device(state: &mut WorkspaceState, user: UserId, device: PublicKey) {
@@ -886,6 +899,8 @@ fn index_device(state: &mut WorkspaceState, user: UserId, device: PublicKey) {
     state.by_peer.insert(device.peer_id(), device);
 }
 
+/// Applies one event, or returns why it cannot take effect and leaves the
+/// state unchanged.
 fn apply_action(state: &mut WorkspaceState, ev: &Event) -> Result<()> {
     let actor_uid = state
         .user_for_device(&ev.actor)

@@ -86,13 +86,17 @@ CREATE TABLE IF NOT EXISTS chat_images (
 );
 CREATE INDEX IF NOT EXISTS images_by_message ON chat_images(message);
 CREATE INDEX IF NOT EXISTS images_by_hash ON chat_images(hash,message);
+-- The stamp orders renames, so peers settle on the same name in any arrival order.
+-- Zero means no stamp yet, as with names from before stamps.
 CREATE TABLE IF NOT EXISTS workspace_meta (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-    name TEXT NOT NULL DEFAULT 'Duplex'
+    name TEXT NOT NULL DEFAULT 'Duplex',
+    stamp INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS project_meta (
     project BLOB PRIMARY KEY NOT NULL REFERENCES projects(id),
-    badge TEXT NOT NULL DEFAULT ''
+    badge TEXT NOT NULL DEFAULT '',
+    stamp INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS project_settings (
     project BLOB PRIMARY KEY NOT NULL REFERENCES projects(id),
@@ -126,7 +130,8 @@ CREATE TABLE IF NOT EXISTS local_file_state (
 CREATE TABLE IF NOT EXISTS meta_changes (
     revision INTEGER PRIMARY KEY REFERENCES changes(revision),
     kind TEXT NOT NULL,
-    payload TEXT NOT NULL
+    payload TEXT NOT NULL,
+    stamp INTEGER NOT NULL DEFAULT 0
 );
 
 -- Only the latest signed body for a message is retained. Older revision

@@ -197,3 +197,143 @@ fn workspace_badges_and_project_file_metadata_replication_and_conflicts() -> Res
     let _ = std::fs::remove_dir_all(dir);
     Ok(())
 }
+
+#[test]
+fn concurrent_renames_settle_on_one_name() -> anyhow::Result<()> {
+    let mut a = Chat::open(":memory:")?;
+    let mut b = Chat::open(":memory:")?;
+    let mut c = Chat::open(":memory:")?;
+    a.create_project("Engine")?;
+    catch_up(&a, &mut b)?;
+    let engine = |chat: &Chat| chat.project_by_name("Engine").map(Option::unwrap);
+    // Projects travel by name, so each has its own id for it.
+    let (on_a, on_b) = (engine(&a)?.id, engine(&b)?.id);
+    // Neither has heard of the other's rename yet.
+    a.set_workspace_name("Atlas")?;
+    a.set_project_badge(on_a, "Red")?;
+    b.set_workspace_name("Borealis")?;
+    b.set_project_badge(on_b, "Blue")?;
+    // Each hears them in another order.
+    catch_up(&a, &mut b)?;
+    catch_up(&b, &mut a)?;
+    catch_up(&b, &mut c)?;
+    catch_up(&a, &mut c)?;
+    let (name, badge) = (a.workspace_name()?, engine(&a)?.badge);
+    assert!(["Atlas", "Borealis"].contains(&name.as_str()));
+    for chat in [&b, &c] {
+        assert_eq!(chat.workspace_name()?, name);
+        assert_eq!(engine(chat)?.badge, badge);
+    }
+
+    // A rename that follows the others wins, whatever it says.
+    c.set_workspace_name("Aa")?;
+    catch_up(&c, &mut a)?;
+    catch_up(&c, &mut b)?;
+    for chat in [&a, &b, &c] {
+        assert_eq!(chat.workspace_name()?, "Aa");
+    }
+    Ok(())
+}
+
+#[test]
+fn projects_never_share_a_folder() -> anyhow::Result<()> {
+    let dir = std::env::temp_dir().join(format!("duplex-{}", Uuid::new_v4()));
+    std::fs::create_dir(&dir)?;
+    let mut a = Chat::open(dir.join("a.db"))?;
+    let mut b = Chat::open(dir.join("b.db"))?;
+    // Nobody knows what this folder holds, so no project takes it over.
+    std::fs::create_dir_all(dir.join("a.projects").join("Notes"))?;
+    // Different names that folders cannot hold or tell apart.
+    let names = [
+        "a:b", "a/b", "a-b", "Docs", "Docs.", "Über", "über", "CON", "project", "Notes",
+    ];
+    for name in names {
+        a.create_project(name)?;
+    }
+    catch_up(&a, &mut b)?;
+    for chat in [&a, &b] {
+        let folders: Vec<String> = chat
+            .projects()?
+            .into_iter()
+            .map(|p| p.root_dir.unwrap())
+            .collect();
+        assert_eq!(folders.len(), names.len());
+        let distinct: std::collections::HashSet<String> =
+            folders.iter().map(|f| f.to_lowercase()).collect();
+        assert_eq!(distinct.len(), folders.len(), "{folders:?}");
+        assert!(folders.iter().all(|f| std::path::Path::new(f).is_dir()));
+    }
+    let notes = a.project_by_name("Notes")?.unwrap().root_dir.unwrap();
+    assert!(notes.ends_with("Notes (2)"), "{notes}");
+    drop((a, b));
+    let _ = std::fs::remove_dir_all(dir);
+    Ok(())
+}
+
+#[test]
+fn projects_that_shared_a_folder_are_separated() -> anyhow::Result<()> {
+    use duplex_files::{IgnoreRules, scan_directory};
+    let dir = std::env::temp_dir().join(format!("duplex-{}", Uuid::new_v4()));
+    std::fs::create_dir(&dir)?;
+    let path = dir.join("a.db");
+    let mut a = Chat::open(&path)?;
+    a.create_project("a:b")?;
+    a.create_project("a/b")?;
+    let shared = a.project_by_name("a:b")?.unwrap().root_dir.unwrap();
+    let second = a.project_by_name("a/b")?.unwrap().id;
+    let in_use = |sent: Result<()>| matches!(sent, Err(Error::FolderInUse));
+    assert!(in_use(a.set_project_dir(second, Some(&shared))));
+    // The same folder under another spelling, where the file system ignores case.
+    let upper = shared.to_uppercase();
+    if std::path::Path::new(&upper).is_dir() {
+        assert!(in_use(a.set_project_dir(second, Some(&upper))));
+    }
+    // What earlier versions did with these names.
+    a.connection().execute(
+        "UPDATE project_settings SET root_dir=? WHERE project=?",
+        rusqlite::params![shared, second.0],
+    )?;
+    std::fs::write(std::path::Path::new(&shared).join("x.txt"), "x")?;
+    let scan = scan_directory(shared.as_ref(), &IgnoreRules::default())?;
+    assert_eq!(a.sync_local_scan(second, &scan)?, 1);
+    drop(a);
+
+    let mut a = Chat::open(&path)?;
+    // The older project keeps the folder.
+    assert_eq!(a.project_by_name("a:b")?.unwrap().root_dir.unwrap(), shared);
+    let moved = a.project_by_name("a/b")?.unwrap().root_dir.unwrap();
+    assert_ne!(moved.to_lowercase(), shared.to_lowercase());
+    // Its new folder is empty, which deletes nothing for anyone.
+    let scan = scan_directory(moved.as_ref(), &IgnoreRules::default())?;
+    assert_eq!(a.sync_local_scan(second, &scan)?, 0);
+    let files = a.project_files(second)?;
+    assert!(files.len() == 1 && !files[0].deleted && !files[0].cached);
+    drop(a);
+    let _ = std::fs::remove_dir_all(dir);
+    Ok(())
+}
+
+#[test]
+fn oversized_messages_are_refused() -> anyhow::Result<()> {
+    let mut a = Chat::open(":memory:")?;
+    let channel = a.channels()?[0].id;
+    let too_large = |sent: Result<MessageId>| matches!(sent, Err(Error::TooLarge));
+    assert!(too_large(a.send(
+        channel,
+        &"a".repeat(duplex_chat::MAX_BODY_BYTES + 1),
+        None,
+        &[]
+    )));
+    let many: Vec<Attachment> = (0..=duplex_chat::MAX_ATTACHMENTS)
+        .map(|n| file(&format!("file-{n}.txt")))
+        .collect();
+    assert!(too_large(a.send(channel, "", None, &many)));
+    assert!(a.history(channel, None, 10)?.is_empty());
+
+    let id = a.send(channel, "ok", None, &[])?;
+    assert!(matches!(
+        a.edit(id, &"b".repeat(duplex_chat::MAX_BODY_BYTES + 1)),
+        Err(Error::TooLarge)
+    ));
+    Ok(())
+}

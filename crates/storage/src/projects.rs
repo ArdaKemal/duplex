@@ -3,12 +3,20 @@ use super::versions::Clock;
 use super::{WorkspaceStore, Error, Result, required};
 use duplex_core::{PeerId, Project, ProjectId, Uuid};
 use duplex_files::{DEFAULT_EXCLUSIONS, Hash, safe_join};
-use rusqlite::{OptionalExtension, TransactionBehavior::Immediate, params};
+use rusqlite::{
+    Connection, OptionalExtension, Transaction, TransactionBehavior::Immediate, params,
+};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashSet,
     fs::File,
+    io::ErrorKind,
     path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
 };
+
+/// Leaves ample room within the 255 bytes that file systems allow for one name.
+const MAX_FOLDER_BYTES: usize = 120;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileConflict {
@@ -88,17 +96,20 @@ fn parse_exclusions(raw: &str) -> Vec<String> {
 }
 
 pub fn sanitize_folder_name(name: &str) -> String {
-    let cleaned: String = name
-        .trim()
-        .chars()
-        .map(|c| {
-            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() {
-                '-'
-            } else {
-                c
-            }
-        })
-        .collect();
+    let mut cleaned = String::new();
+    for c in name.trim().chars() {
+        let c = if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+            || c.is_control()
+        {
+            '-'
+        } else {
+            c
+        };
+        if cleaned.len() + c.len_utf8() > MAX_FOLDER_BYTES {
+            break;
+        }
+        cleaned.push(c);
+    }
     let trimmed = cleaned.trim_matches(|c| c == '.' || c == ' ');
     let upper = trimmed.to_ascii_uppercase();
     let reserved = matches!(
@@ -133,38 +144,72 @@ pub fn sanitize_folder_name(name: &str) -> String {
     }
 }
 
+/// Normalizes a folder path so duplicates (including case variants) compare equal.
+fn folder_identity(root: &str) -> String {
+    let resolved = std::fs::canonicalize(root)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| root.to_owned());
+    let stripped = resolved.strip_prefix(r"\\?\").unwrap_or(&resolved);
+    stripped.to_lowercase()
+}
+
+fn assigned_root(db: &Connection, project: ProjectId) -> Result<Option<PathBuf>> {
+    let root: Option<String> = db
+        .query_row(
+            "SELECT root_dir FROM project_settings WHERE project=?",
+            [project.0],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    Ok(root.filter(|s| !s.trim().is_empty()).map(PathBuf::from))
+}
+
+/// Later than the current value, which already covers every change its author has seen, so
+/// a change always wins over the ones it replaces. Concurrent ones are settled by the stamp
+/// first and the text second, the same way on every peer.
+fn next_stamp(current: i64) -> i64 {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    now.max(current.saturating_add(1))
+}
+
 impl WorkspaceStore {
     pub fn ensure_project_folders(&self) -> Result<()> {
-        let mut stmt = self.db.prepare("SELECT id, name FROM projects")?;
-        let projects: Vec<(ProjectId, String)> = stmt
-            .query_map([], |r| Ok((ProjectId(r.get(0)?), r.get(1)?)))?
+        let mut stmt = self.db.prepare(
+            "SELECT p.id, p.name, s.root_dir FROM projects p
+             LEFT JOIN project_settings s ON s.project = p.id
+             ORDER BY p.rowid",
+        )?;
+        let projects: Vec<(ProjectId, String, Option<String>)> = stmt
+            .query_map([], |r| Ok((ProjectId(r.get(0)?), r.get(1)?, r.get(2)?)))?
             .collect::<rusqlite::Result<_>>()?;
-        for (pid, name) in projects {
+        // Projects that share a folder publish each other's files. The oldest one keeps it.
+        let mut used = HashSet::new();
+        for (pid, name, root) in projects {
+            if let Some(root) = root.filter(|s| !s.trim().is_empty())
+                && !used.insert(folder_identity(&root))
+            {
+                self.db.execute(
+                    "UPDATE project_settings SET root_dir=NULL WHERE project=? AND root_dir=?",
+                    params![pid.0, root],
+                )?;
+            }
             self.provision_project_folder(pid, &name)?;
         }
         Ok(())
     }
 
     pub fn provision_project_folder(&self, project: ProjectId, name: &str) -> Result<PathBuf> {
-        let existing: Option<String> = self
-            .db
-            .query_row(
-                "SELECT root_dir FROM project_settings WHERE project=?",
-                [project.0],
-                |r| r.get(0),
-            )
-            .optional()?
-            .flatten();
-        let path = match existing.filter(|s| !s.trim().is_empty()) {
-            Some(p) => PathBuf::from(p),
-            None => {
-                let dir = self.projects_folder.join(sanitize_folder_name(name));
-                let dir_str = dir.to_string_lossy().into_owned();
-                self.set_project_dir(project, Some(&dir_str))?;
-                dir
+        let (path, created) = match assigned_root(&self.db, project)? {
+            Some(path) => {
+                let created = !path.is_dir() && std::fs::create_dir_all(&path).is_ok();
+                (path, created)
             }
+            None => self.claim_project_folder(project, name)?,
         };
-        if !path.is_dir() && std::fs::create_dir_all(&path).is_ok() {
+        if created {
             // A folder that went missing as a whole must not read as everything in it having
             // been deleted, for everyone.
             self.db.execute(
@@ -173,6 +218,55 @@ impl WorkspaceStore {
             )?;
         }
         Ok(path)
+    }
+
+    /// Names the folder after the project unless another project or anything else on disk
+    /// has that name already, in which case a number follows. Creating the folder claims it.
+    fn claim_project_folder(&self, project: ProjectId, name: &str) -> Result<(PathBuf, bool)> {
+        let taken: HashSet<String> = self
+            .db
+            .prepare(
+                "SELECT root_dir FROM project_settings WHERE project<>? AND root_dir IS NOT NULL",
+            )?
+            .query_map([project.0], |r| r.get::<_, String>(0))?
+            .map(|root| root.map(|r| folder_identity(&r)))
+            .collect::<rusqlite::Result<_>>()?;
+        let _ = std::fs::create_dir_all(&self.projects_folder);
+        let base = sanitize_folder_name(name);
+        let (path, created) = (1..1000)
+            .find_map(|n| {
+                let candidate = match n {
+                    1 => self.projects_folder.join(&base),
+                    n => self.projects_folder.join(format!("{base} ({n})")),
+                };
+                if taken.contains(&folder_identity(&candidate.to_string_lossy())) {
+                    return None;
+                }
+                match std::fs::create_dir(&candidate) {
+                    Ok(()) => Some((candidate, true)),
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists => None,
+                    Err(_) => Some((candidate, false)),
+                }
+            })
+            .unwrap_or_else(|| (self.projects_folder.join(project.0.to_string()), false));
+        let tx = Transaction::new_unchecked(&self.db, Immediate)?;
+        if let Some(existing) = assigned_root(&tx, project)? {
+            if created {
+                let _ = std::fs::remove_dir(&path);
+            }
+            return Ok((existing, false));
+        }
+        tx.execute(
+            "INSERT INTO project_settings(project,root_dir,exclusions) VALUES(?,?,?)
+             ON CONFLICT(project) DO UPDATE SET root_dir=excluded.root_dir",
+            params![
+                project.0,
+                path.to_string_lossy(),
+                DEFAULT_EXCLUSIONS.join(", ")
+            ],
+        )?;
+        tx.commit()?;
+        Ok((path, created))
     }
     pub fn workspace_name(&self) -> Result<String> {
         let name: Option<String> = self
@@ -186,10 +280,19 @@ impl WorkspaceStore {
 
     pub fn set_workspace_name(&mut self, name: &str) -> Result<()> {
         let name = required(name.trim())?.to_owned();
-        let tx = self.db.transaction()?;
+        let tx = self.db.transaction_with_behavior(Immediate)?;
+        let current: Option<i64> = tx
+            .query_row(
+                "SELECT stamp FROM workspace_meta WHERE singleton=1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let stamp = next_stamp(current.unwrap_or(0));
         tx.execute(
-            "INSERT INTO workspace_meta(singleton,name) VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET name=excluded.name",
-            [&name],
+            "INSERT INTO workspace_meta(singleton,name,stamp) VALUES(1,?,?)
+             ON CONFLICT(singleton) DO UPDATE SET name=excluded.name,stamp=excluded.stamp",
+            params![&name, stamp],
         )?;
         let default_channel: Uuid = tx.query_row(
             "SELECT id FROM channels WHERE project IS NULL AND is_default=1",
@@ -200,8 +303,8 @@ impl WorkspaceStore {
         let rev = tx.last_insert_rowid();
         let payload = serde_json::to_string(&name).map_err(|_| Error::Invalid)?;
         tx.execute(
-            "INSERT INTO meta_changes(revision,kind,payload) VALUES(?,'workspace',?)",
-            params![rev, payload],
+            "INSERT INTO meta_changes(revision,kind,payload,stamp) VALUES(?,'workspace',?,?)",
+            params![rev, payload, stamp],
         )?;
         tx.commit()?;
         Ok(())
@@ -244,10 +347,19 @@ impl WorkspaceStore {
 
     pub fn set_project_badge(&mut self, project: ProjectId, badge: &str) -> Result<()> {
         let badge = badge.trim().to_owned();
-        let tx = self.db.transaction()?;
+        let tx = self.db.transaction_with_behavior(Immediate)?;
+        let current: Option<i64> = tx
+            .query_row(
+                "SELECT stamp FROM project_meta WHERE project=?",
+                [project.0],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let stamp = next_stamp(current.unwrap_or(0));
         tx.execute(
-            "INSERT INTO project_meta(project,badge) VALUES(?,?) ON CONFLICT(project) DO UPDATE SET badge=excluded.badge",
-            params![project.0, &badge],
+            "INSERT INTO project_meta(project,badge,stamp) VALUES(?,?,?)
+             ON CONFLICT(project) DO UPDATE SET badge=excluded.badge,stamp=excluded.stamp",
+            params![project.0, &badge, stamp],
         )?;
         let default_channel: Uuid = tx.query_row(
             "SELECT id FROM channels WHERE project=? AND is_default=1",
@@ -258,8 +370,8 @@ impl WorkspaceStore {
         let rev = tx.last_insert_rowid();
         let payload = serde_json::to_string(&badge).map_err(|_| Error::Invalid)?;
         tx.execute(
-            "INSERT INTO meta_changes(revision,kind,payload) VALUES(?,'badge',?)",
-            params![rev, payload],
+            "INSERT INTO meta_changes(revision,kind,payload,stamp) VALUES(?,'badge',?,?)",
+            params![rev, payload, stamp],
         )?;
         tx.commit()?;
         Ok(())
@@ -267,6 +379,18 @@ impl WorkspaceStore {
 
     pub fn set_project_dir(&self, project: ProjectId, root_dir: Option<&str>) -> Result<()> {
         let clean = root_dir.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(root) = clean {
+            let identity = folder_identity(root);
+            let mut others = self.db.prepare(
+                "SELECT root_dir FROM project_settings WHERE project<>? AND root_dir IS NOT NULL",
+            )?;
+            let mut rows = others.query([project.0])?;
+            while let Some(row) = rows.next()? {
+                if folder_identity(&row.get::<_, String>(0)?) == identity {
+                    return Err(Error::FolderInUse);
+                }
+            }
+        }
         self.db.execute(
             "INSERT INTO project_settings(project,root_dir,exclusions) VALUES(?,?,?)
              ON CONFLICT(project) DO UPDATE SET root_dir=excluded.root_dir",

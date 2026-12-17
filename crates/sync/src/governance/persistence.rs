@@ -25,7 +25,7 @@ impl Node {
     pub(super) fn commit_actions(&self, actions: impl IntoIterator<Item = Action>) -> Result<()> {
         let mut db = WorkspaceStore::open(&self.path)?;
         let mut ledger = self.gov.ledger.write().unwrap();
-        let events = ledger.sign_actions(self.identity.signer(), actions);
+        let events = ledger.sign_checked(self.identity.signer(), actions)?;
         for ev in &events {
             if let Action::AcceptMember {
                 invite_id, member, ..

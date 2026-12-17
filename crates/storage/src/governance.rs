@@ -137,9 +137,10 @@ impl WorkspaceStore {
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute("UPDATE local SET workspace=?", [state.workspace_id])?;
+        // Any rename in the workspace history replaces the name it started with.
         tx.execute(
-            "INSERT INTO workspace_meta(singleton, name) VALUES(1, ?)
-             ON CONFLICT(singleton) DO UPDATE SET name=excluded.name",
+            "INSERT INTO workspace_meta(singleton, name, stamp) VALUES(1, ?, 0)
+             ON CONFLICT(singleton) DO UPDATE SET name=excluded.name, stamp=0",
             [&state.workspace_name],
         )?;
         tx.execute("DELETE FROM governance_events", [])?;
