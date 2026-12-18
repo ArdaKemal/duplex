@@ -53,7 +53,7 @@ pub(super) fn install(
 
 // Retain the actual displaced file if an external program wins the last race
 // between the hash check and the OS operation. Never delete an unverified backup.
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn verify_previous(previous: &Path, expected: Hash) -> Result<()> {
     if !hash_file(previous).is_ok_and(|(hash, _, _)| hash == expected) {
         bail!("Concurrent write detected. Previous file preserved at {}", previous.display());
@@ -96,7 +96,26 @@ fn replace(tmp: NamedTempFile, dest: &Path, expected: Hash) -> Result<()> {
     verify_previous(&previous, expected)
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+fn replace(tmp: NamedTempFile, dest: &Path, expected: Hash) -> Result<()> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let staged = tmp.into_temp_path();
+    let c_path = |path: &Path| {
+        CString::new(path.as_os_str().as_bytes()).expect("path contains no NUL on this platform")
+    };
+    let (from, to) = (c_path(&staged), c_path(dest));
+    // SAFETY: renamex_np does not retain the pointers; both CStrings outlive the call.
+    // RENAME_SWAP atomically exchanges staged and dest, like Linux's EXCHANGE
+    // above, leaving the displaced file at the staged path for verification.
+    let ok = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_SWAP) };
+    if ok != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    let previous = staged.keep().map_err(|err| err.error)?;
+    verify_previous(&previous, expected)
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn replace(tmp: NamedTempFile, dest: &Path, _: Hash) -> Result<()> {
     tmp.persist(dest).map_err(|e| e.error)?;
     Ok(())
@@ -135,7 +154,7 @@ mod tests {
         let base = hash_bytes(b"old");
         assert!(apply_atomic_bytes(dir.path(), "file", b"new", hash_bytes(b"new"), Some(base), false).is_err());
         assert!(!dest.exists());
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         {
             std::fs::write(&dest, b"raced")?;
             assert!(verify_previous(&dest, base).is_err());

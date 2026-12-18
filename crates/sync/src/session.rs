@@ -226,6 +226,10 @@ impl Node {
             ),
             replication,
         );
-        future::race(sync, self.sync_governance(pin, cursor, output, input)).await
+        let result = future::race(sync, self.sync_governance(pin, cursor, output, input)).await;
+        if !self.gov.is_trusted(&pin) {
+            connection.close(403u32.into(), b"removed");
+        }
+        result
     }
 }

@@ -280,28 +280,111 @@ mod tests {
             Err(Error::Unauthorized)
         ));
 
-        // Alice revokes her old Desktop from her Laptop; Laptop stays Owner!
-        ledger.append(
-            &alice_laptop,
-            Action::RevokeDevice {
-                user: alice_uid,
-                device: alice_desktop.public_key(),
-            },
-        )?;
-        assert!(!ledger.state().is_active_pin(&alice_desktop.pin()));
-        assert!(ledger.state().is_owner_device(&alice_laptop.public_key()));
-        // Cannot revoke the last remaining active device.
+        // Paired device (Laptop) cannot revoke the origin device (Desktop).
         assert!(matches!(
             ledger.append(
                 &alice_laptop,
                 Action::RevokeDevice {
                     user: alice_uid,
-                    device: alice_laptop.public_key(),
-                }
+                    device: alice_desktop.public_key(),
+                },
             ),
-            Err(Error::CannotRevokeLastDevice)
+            Err(Error::Unauthorized)
         ));
 
+        // Origin device (Desktop) revokes the paired device (Laptop).
+        ledger.append(
+            &alice_desktop,
+            Action::RevokeDevice {
+                user: alice_uid,
+                device: alice_laptop.public_key(),
+            },
+        )?;
+        assert!(!ledger.state().is_active_pin(&alice_laptop.pin()));
+        assert!(ledger.state().is_owner_device(&alice_desktop.public_key()));
+        // Origin device cannot revoke itself.
+        assert!(matches!(
+            ledger.append(
+                &alice_desktop,
+                Action::RevokeDevice {
+                    user: alice_uid,
+                    device: alice_desktop.public_key(),
+                }
+            ),
+            Err(Error::Unauthorized)
+        ));
+
+        // A paired device can revoke itself (leave) without affecting the origin device.
+        let (alice_phone, _) = Signer::generate()?;
+        ledger.append(
+            &alice_desktop,
+            Action::LinkDevice {
+                user: alice_uid,
+                device: alice_phone.public_key(),
+                device_name: "Phone".into(),
+            },
+        )?;
+        assert!(ledger.state().is_active_pin(&alice_phone.pin()));
+        ledger.append(
+            &alice_phone,
+            Action::RevokeDevice {
+                user: alice_uid,
+                device: alice_phone.public_key(),
+            },
+        )?;
+        assert!(!ledger.state().is_active_pin(&alice_phone.pin()));
+        assert!(ledger.state().is_active_pin(&alice_desktop.pin()));
+
+        Ok(())
+    }
+
+    #[test]
+    fn member_can_leave_workspace() -> Result<()> {
+        let (alice, _) = Signer::generate()?;
+        let (bob, _) = Signer::generate()?;
+        let (carol, _) = Signer::generate()?;
+        let mut ledger = Ledger::create_genesis(&alice, Uuid::new_v4(), "WS", "Alice", "Desktop")?;
+        let invite = InviteCode::generate(
+            ledger.state().workspace_id,
+            alice.pin(),
+            alice.pin(),
+            "https://relay.example",
+        )?;
+        ledger.append(
+            &alice,
+            Action::PublishInvite {
+                invite_id: invite.invite_id(),
+                code_hash: invite.code_hash(),
+                expires_at: None,
+                max_uses: None,
+            },
+        )?;
+        for (signer, name) in [(&bob, "Bob"), (&carol, "Carol")] {
+            ledger.append(
+                &alice,
+                Action::AcceptMember {
+                    member: signer.public_key(),
+                    display_name: name.into(),
+                    device_name: "Desktop".into(),
+                    invite_id: invite.invite_id(),
+                },
+            )?;
+        }
+
+        // Bob cannot remove Carol, and Alice (owner) cannot remove herself.
+        assert!(matches!(
+            ledger.append(&bob, Action::RemoveMember { user: UserId(carol.public_key()) }),
+            Err(Error::Unauthorized)
+        ));
+        assert!(matches!(
+            ledger.append(&alice, Action::RemoveMember { user: UserId(alice.public_key()) }),
+            Err(Error::Unauthorized)
+        ));
+
+        // Bob can leave the workspace himself.
+        ledger.append(&bob, Action::RemoveMember { user: UserId(bob.public_key()) })?;
+        assert!(!ledger.state().is_active_pin(&bob.pin()));
+        assert!(ledger.state().is_active_pin(&carol.pin()));
         Ok(())
     }
 }

@@ -67,7 +67,9 @@ impl View {
             .contributors
             .get(&project.id)
             .map_or(&[][..], Vec::as_slice);
-        members(self.working_peers(project), known)
+        members(self.working_peers(project), known, |peer| {
+            self.member_name(peer)
+        })
     }
 
     /// Everyone in the workspace, online people first.
@@ -90,7 +92,7 @@ impl View {
                 }
             }
         }
-        members(online, &known)
+        members(online, &known, |peer| self.member_name(peer))
     }
 
     pub fn begin_edit_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -673,18 +675,19 @@ impl View {
     }
 }
 
-fn members(active: Vec<PeerId>, known: &[PeerId]) -> Vec<Member> {
+fn members(
+    active: Vec<PeerId>,
+    known: &[PeerId],
+    name_of: impl Fn(PeerId) -> Option<String>,
+) -> Vec<Member> {
     let here = active.len();
     let mut members: Vec<Member> = active
         .into_iter()
-        .map(|peer| Member { peer, active: true })
+        .map(|peer| Member::new(peer, true, name_of(peer)))
         .collect();
     for &peer in known {
         if !members[..here].iter().any(|m| m.peer == peer) {
-            members.push(Member {
-                peer,
-                active: false,
-            });
+            members.push(Member::new(peer, false, name_of(peer)));
         }
     }
     members
@@ -697,11 +700,11 @@ mod tests {
     #[::core::prelude::v1::test]
     fn members_list_active_people_first_and_everyone_once() {
         let [a, b, c] = [(); 3].map(|_| PeerId::generate());
-        let list = members(vec![b], &[a, b, c]);
+        let list = members(vec![b], &[a, b, c], |_| None);
         assert_eq!(
             list.iter().map(|m| (m.peer, m.active)).collect::<Vec<_>>(),
             [(b, true), (a, false), (c, false)]
         );
-        assert!(members(vec![], &[]).is_empty());
+        assert!(members(vec![], &[], |_| None).is_empty());
     }
 }

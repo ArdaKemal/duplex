@@ -115,6 +115,10 @@ impl Changes {
         self.gov_node()?.remove_member(user)
     }
 
+    pub fn leave_workspace(&self) -> Result<()> {
+        self.gov_node()?.leave_workspace()
+    }
+
     pub fn set_display_name(&self, name: String) -> Result<()> {
         self.gov_node()?.set_display_name(name)
     }

@@ -381,6 +381,18 @@ impl Node {
         self.commit_publish([Action::RemoveMember { user }], true, false)
     }
 
+    pub(crate) fn leave_workspace(self: &Arc<Self>) -> Result<()> {
+        let user = self
+            .local_user_id()
+            .context("Local device is not active in this workspace")?;
+        let local_pk = self.identity.public_key();
+        if local_pk != user.0 {
+            self.revoke_device(user, local_pk)
+        } else {
+            self.remove_member(user)
+        }
+    }
+
     pub(crate) fn set_display_name(self: &Arc<Self>, name: String) -> Result<()> {
         let user = self
             .local_user_id()
@@ -400,12 +412,10 @@ impl Node {
         self.gov.changed.notify(usize::MAX);
     }
 
-    /// Announces a committed governance change: optionally reap memberships or
-    /// reschedule peers, broadcast to replicas, then notify the UI.
-    fn publish_governance(&self, disconnect: bool, schedule: bool) {
-        if disconnect {
-            self.disconnect_inactive();
-        }
+    /// Announces a committed governance change: broadcast to replicas (which
+    /// also flushes revocations before closing removed peers), optionally
+    /// reschedule peers, then notify the UI.
+    fn publish_governance(&self, _disconnect: bool, schedule: bool) {
         self.broadcast_governance();
         if schedule {
             self.schedule_peers();

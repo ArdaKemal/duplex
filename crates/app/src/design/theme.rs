@@ -4,15 +4,37 @@ use gpui_component::{Theme, ThemeMode};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Windows 11 ships the variable system font only under its optical-size names. GPUI matches
-/// exact family names, so "Segoe UI Variable" alone silently falls through to another font.
-const UI_FONTS: [&str; 3] = ["Segoe UI Variable Text", "Segoe UI", ".SystemUIFont"];
-const MONO_FONTS: [&str; 3] = ["Cascadia Mono", "Consolas", "Menlo"];
+/// Platform default UI and monospace font stacks.
+/// On Windows 11, the variable system font is registered under its optical-size name
+/// ("Segoe UI Variable Text"); on macOS, `.SystemUIFont` is CoreText's virtual system UI font.
+#[cfg(target_os = "windows")]
+const UI_FONTS: &[&str] = &["Segoe UI Variable Text", "Segoe UI"];
+#[cfg(target_os = "macos")]
+const UI_FONTS: &[&str] = &[".SystemUIFont", "SF Pro Text", "Helvetica Neue"];
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+const UI_FONTS: &[&str] = &["Inter", "Noto Sans", "Ubuntu", "DejaVu Sans"];
+
+#[cfg(target_os = "windows")]
+const MONO_FONTS: &[&str] = &["Cascadia Mono", "Consolas"];
+#[cfg(target_os = "macos")]
+const MONO_FONTS: &[&str] = &["SF Mono", "Menlo", "Monaco"];
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+const MONO_FONTS: &[&str] = &[
+    "JetBrains Mono",
+    "Cascadia Mono",
+    "Ubuntu Mono",
+    "DejaVu Sans Mono",
+    "Liberation Mono",
+];
+
+fn is_available(name: &str, installed: &[String]) -> bool {
+    (cfg!(target_os = "macos") && name.starts_with('.')) || installed.iter().any(|f| f == name)
+}
 
 fn first_installed(wanted: &[&'static str], installed: &[String]) -> Option<SharedString> {
     wanted
         .iter()
-        .find(|name| name.starts_with('.') || installed.iter().any(|f| f == *name))
+        .find(|name| is_available(name, installed))
         .map(|name| SharedString::new_static(name))
 }
 
@@ -22,7 +44,7 @@ fn resolve_font(
     installed: &[String],
 ) -> Option<SharedString> {
     if let Some(name) = chosen.map(str::trim).filter(|s| !s.is_empty())
-        && (name.starts_with('.') || installed.iter().any(|f| f == name))
+        && is_available(name, installed)
     {
         return Some(SharedString::from(name.to_owned()));
     }
@@ -30,21 +52,21 @@ fn resolve_font(
 }
 
 pub fn default_ui_font(installed: &[String]) -> Option<SharedString> {
-    first_installed(&UI_FONTS, installed)
+    first_installed(UI_FONTS, installed)
 }
 
 pub fn default_mono_font(installed: &[String]) -> Option<SharedString> {
-    first_installed(&MONO_FONTS, installed)
+    first_installed(MONO_FONTS, installed)
 }
 
 /// Applies the selected UI and monospace fonts (or system defaults when `None`).
 pub fn apply_fonts(ui_font: Option<&str>, mono_font: Option<&str>, cx: &mut App) {
     let installed = cx.text_system().all_font_names();
     Theme::update(cx, |theme| {
-        if let Some(font) = resolve_font(ui_font, &UI_FONTS, &installed) {
+        if let Some(font) = resolve_font(ui_font, UI_FONTS, &installed) {
             theme.font_family = font;
         }
-        if let Some(font) = resolve_font(mono_font, &MONO_FONTS, &installed) {
+        if let Some(font) = resolve_font(mono_font, MONO_FONTS, &installed) {
             theme.mono_font_family = font;
         }
     });
@@ -191,10 +213,10 @@ pub fn apply_theme(
     );
     let installed = cx.text_system().all_font_names();
     Theme::update(cx, |theme| {
-        if let Some(font) = resolve_font(ui_font, &UI_FONTS, &installed) {
+        if let Some(font) = resolve_font(ui_font, UI_FONTS, &installed) {
             theme.font_family = font;
         }
-        if let Some(font) = resolve_font(mono_font, &MONO_FONTS, &installed) {
+        if let Some(font) = resolve_font(mono_font, MONO_FONTS, &installed) {
             theme.mono_font_family = font;
         }
         theme.radius = radius::POPOVER;
@@ -257,34 +279,39 @@ mod tests {
 
     #[test]
     fn picks_the_first_installed_font_and_never_an_unlisted_one() {
-        let win11 = ["IBM Plex Sans", "Segoe UI", "Segoe UI Variable Text"].map(String::from);
-        let win10 = ["IBM Plex Sans", "Segoe UI"].map(String::from);
+        let candidates = ["Preferred Sans", "Fallback Sans"];
+        let both = ["Other", "Fallback Sans", "Preferred Sans"].map(String::from);
+        let fallback_only = ["Other", "Fallback Sans"].map(String::from);
         assert_eq!(
-            first_installed(&UI_FONTS, &win11).unwrap(),
-            "Segoe UI Variable Text"
+            first_installed(&candidates, &both).unwrap(),
+            "Preferred Sans"
         );
-        assert_eq!(first_installed(&UI_FONTS, &win10).unwrap(), "Segoe UI");
-        assert_eq!(first_installed(&UI_FONTS, &[]).unwrap(), ".SystemUIFont");
-        assert_eq!(first_installed(&MONO_FONTS, &win10), None);
+        assert_eq!(
+            first_installed(&candidates, &fallback_only).unwrap(),
+            "Fallback Sans"
+        );
+        assert_eq!(first_installed(&candidates, &[]), None);
     }
 
     #[test]
     fn custom_font_overrides_default_only_when_installed() {
-        let installed = ["IBM Plex Sans", "JetBrains Mono", "Segoe UI"].map(String::from);
+        let ui = ["Fallback Sans"];
+        let mono = ["Fallback Mono"];
+        let installed = ["IBM Plex Sans", "JetBrains Mono", "Fallback Sans"].map(String::from);
         assert_eq!(
-            resolve_font(Some("IBM Plex Sans"), &UI_FONTS, &installed).unwrap(),
+            resolve_font(Some("IBM Plex Sans"), &ui, &installed).unwrap(),
             "IBM Plex Sans"
         );
         assert_eq!(
-            resolve_font(Some("Missing Font"), &UI_FONTS, &installed).unwrap(),
-            "Segoe UI"
+            resolve_font(Some("Missing Font"), &ui, &installed).unwrap(),
+            "Fallback Sans"
         );
         assert_eq!(
-            resolve_font(None, &UI_FONTS, &installed).unwrap(),
-            "Segoe UI"
+            resolve_font(None, &ui, &installed).unwrap(),
+            "Fallback Sans"
         );
         assert_eq!(
-            resolve_font(Some("JetBrains Mono"), &MONO_FONTS, &installed).unwrap(),
+            resolve_font(Some("JetBrains Mono"), &mono, &installed).unwrap(),
             "JetBrains Mono"
         );
     }

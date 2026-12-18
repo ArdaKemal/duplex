@@ -152,9 +152,11 @@ fn font_options(default_name: Option<SharedString>, installed: &[String]) -> Vec
         Some(name) => format!("System default ({name})").into(),
         None => SharedString::new_static("System default"),
     };
+    // CoreText reports virtual families (`.SystemUIFont`, …) on macOS; keep
+    // them out of the picker, where the "System default" entry covers them.
     let mut names: Vec<String> = installed
         .iter()
-        .filter(|n| !n.starts_with('.'))
+        .filter(|n| !(cfg!(target_os = "macos") && n.starts_with('.')))
         .cloned()
         .collect();
     names.sort_by(|a, b| {
@@ -770,12 +772,7 @@ impl View {
             }
             return;
         }
-        #[cfg(target_os = "windows")]
-        let _ = std::process::Command::new("explorer").arg(&dir).spawn();
-        #[cfg(target_os = "macos")]
-        let _ = std::process::Command::new("open").arg(&dir).spawn();
-        #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-        let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
+        let _ = open_path(&dir);
     }
 
     fn set_ui_font(&mut self, font: Option<String>, cx: &mut Context<Self>) {
@@ -843,15 +840,21 @@ impl View {
     }
 }
 
-/// The user's home directory (`USERPROFILE` on Windows, `HOME` elsewhere).
-pub(crate) fn home_dir() -> PathBuf {
+/// Opens a folder in the platform file manager.
+pub(crate) fn open_path(path: &Path) -> io::Result<std::process::Child> {
     #[cfg(windows)]
-    let home = std::env::var_os("USERPROFILE");
-    #[cfg(not(windows))]
-    let home = std::env::var_os("HOME");
-    home.filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
+    let program = "explorer";
+    #[cfg(target_os = "macos")]
+    let program = "open";
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let program = "xdg-open";
+    std::process::Command::new(program).arg(path).spawn()
+}
+
+/// The user's home directory, resolved by std for the host platform
+/// (`USERPROFILE` on Windows, `HOME` elsewhere).
+pub(crate) fn home_dir() -> PathBuf {
+    std::env::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// Duplex's per-user data directory: `%LOCALAPPDATA%\Duplex` on Windows,

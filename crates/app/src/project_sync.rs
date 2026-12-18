@@ -288,13 +288,7 @@ impl View {
             cx.notify();
             return;
         }
-        #[cfg(target_os = "windows")]
-        let res = std::process::Command::new("explorer").arg(&path).spawn();
-        #[cfg(target_os = "macos")]
-        let res = std::process::Command::new("open").arg(&path).spawn();
-        #[cfg(all(unix, not(target_os = "macos")))]
-        let res = std::process::Command::new("xdg-open").arg(&path).spawn();
-        if let Err(e) = res {
+        if let Err(e) = crate::settings::open_path(&path) {
             self.error = Some(format!("Could not open folder: {e}"));
             cx.notify();
         }

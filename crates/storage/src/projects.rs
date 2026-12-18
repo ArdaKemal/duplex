@@ -144,13 +144,29 @@ pub fn sanitize_folder_name(name: &str) -> String {
     }
 }
 
-/// Normalizes a folder path so duplicates (including case variants) compare equal.
+/// Normalizes a folder path so duplicates compare equal. Canonicalization
+/// already resolves case variants on case-insensitive filesystems (Windows,
+/// default APFS); only Windows folders spelled with different case need the
+/// extra fold, and on case-sensitive filesystems different case is a
+/// different folder.
 fn folder_identity(root: &str) -> String {
     let resolved = std::fs::canonicalize(root)
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|_| root.to_owned());
-    let stripped = resolved.strip_prefix(r"\\?\").unwrap_or(&resolved);
-    stripped.to_lowercase()
+    #[cfg(windows)]
+    {
+        // Drop the verbatim prefix canonicalize adds (`\\?\C:\...`, `\\?\UNC\srv\...`).
+        let stripped = resolved
+            .strip_prefix(r"\\?\UNC\")
+            .map(|rest| format!(r"\\{rest}"))
+            .or_else(|| resolved.strip_prefix(r"\\?\").map(str::to_owned))
+            .unwrap_or(resolved);
+        stripped.to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        resolved
+    }
 }
 
 fn assigned_root(db: &Connection, project: ProjectId) -> Result<Option<PathBuf>> {

@@ -3,10 +3,23 @@ use duplex_core::PeerId;
 use gpui::{prelude::*, *};
 
 /// Someone who belongs to a project or workspace, and whether they are working in it now.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// `name` is their display name when governance knows them; avatars without
+/// one fall back to the legacy peer-id label.
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Member {
     pub peer: PeerId,
     pub active: bool,
+    pub name: Option<SharedString>,
+}
+
+impl Member {
+    pub fn new(peer: PeerId, active: bool, name: Option<String>) -> Self {
+        Self {
+            peer,
+            active,
+            name: name.map(SharedString::from),
+        }
+    }
 }
 
 /// The presence hues. Dark themes paint them on tinted dark discs; on light paper the label
@@ -55,14 +68,24 @@ fn active_look(hue: Rgba) -> (Rgba, Rgba) {
     }
 }
 
+fn avatar_label(member: &Member, local: PeerId) -> String {
+    if let Some(name) = &member.name {
+        return initials(name);
+    }
+    if member.peer == local {
+        return "Y".to_owned();
+    }
+    member.peer.0.simple().to_string().to_ascii_uppercase()[..2].to_owned()
+}
+
 /// A tinted disc rather than a solid one: presence is frequent, so it stays quiet.
 pub fn avatar(member: Member, local: PeerId, size: f32) -> Div {
-    let (hue, label) = if member.peer == local {
-        (accent::base(), "Y".to_owned())
+    let hue = if member.peer == local {
+        accent::base()
     } else {
-        let hex = member.peer.0.simple().to_string().to_ascii_uppercase();
-        (peer_color(member.peer), hex[..2].to_owned())
+        peer_color(member.peer)
     };
+    let label = avatar_label(&member, local);
     let (fill, label_color) = if member.active {
         active_look(hue)
     } else {
@@ -148,7 +171,7 @@ pub fn avatar_stack(
                 .iter()
                 .take(max)
                 .enumerate()
-                .map(|(i, &m)| stacked(avatar(m, local, size), i)),
+                .map(|(i, m)| stacked(avatar(m.clone(), local, size), i)),
         )
         .when(extra > 0, |row| {
             row.child(
@@ -164,7 +187,10 @@ pub fn avatar_stack(
                 if !names.is_empty() {
                     names.push_str(", ");
                 }
-                names.push_str(&peer_name(m.peer, local));
+                match &m.name {
+                    Some(name) => names.push_str(name),
+                    None => names.push_str(&peer_name(m.peer, local)),
+                }
                 if !m.active {
                     names.push_str(" (away)");
                 }
@@ -180,5 +206,20 @@ mod tests {
         assert_eq!(super::initials("Kemal"), "K");
         assert_eq!(super::initials("  özge   deniz  çalışkan "), "ÖÇ");
         assert_eq!(super::initials("  "), "?");
+    }
+
+    #[test]
+    fn avatar_label_uses_display_name_then_legacy_fallbacks() {
+        use super::{Member, avatar_label};
+        use duplex_core::PeerId;
+        let local = PeerId::generate();
+        let named = Member::new(local, true, Some("Kemal Yilmaz".into()));
+        assert_eq!(avatar_label(&named, local), "KY");
+        let unnamed_local = Member::new(local, true, None);
+        assert_eq!(avatar_label(&unnamed_local, local), "Y");
+        let other = PeerId::generate();
+        let unnamed_other = Member::new(other, true, None);
+        let expected = other.0.simple().to_string().to_ascii_uppercase()[..2].to_owned();
+        assert_eq!(avatar_label(&unnamed_other, local), expected);
     }
 }

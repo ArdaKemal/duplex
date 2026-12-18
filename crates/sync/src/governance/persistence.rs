@@ -81,7 +81,16 @@ impl Node {
         if !changed {
             return Ok(());
         }
-        self.disconnect_inactive();
+        if !self
+            .gov
+            .ledger
+            .read()
+            .unwrap()
+            .state()
+            .is_active_pin(&self.identity.fingerprint())
+        {
+            self.disconnect_inactive();
+        }
         self.schedule_peers();
         self.broadcast_governance();
         (self.received)(Update::Governance);

@@ -2,11 +2,16 @@
 //! the app icon and "Duplex" in Explorer instead of Cargo's defaults.
 //! No-op on other platforms (bundling there owns the icon).
 
-use std::{env, fs, path::PathBuf};
-
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=assets/duplex.ico");
+    embed_windows_resources();
+}
+
+// Decides by target, not host: a build script runs on the host, so
+// `cfg(windows)` here would mean the host and break cross-compilation.
+fn embed_windows_resources() {
+    use std::{env, fs, path::PathBuf};
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }

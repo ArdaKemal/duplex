@@ -657,7 +657,7 @@ impl View {
         if !live.is_empty() {
             let members = live
                 .into_iter()
-                .map(|peer| Member { peer, active: true })
+                .map(|peer| Member::new(peer, true, self.member_name(peer)))
                 .collect();
             return line()
                 .type_style(Type::Meta)

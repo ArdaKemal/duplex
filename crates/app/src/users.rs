@@ -25,6 +25,16 @@ pub struct CodeModal {
 }
 
 impl View {
+    /// The member's real display name for a device peer, including for this
+    /// device's own user (unlike [`member_display_name`], which says "You").
+    /// `None` when governance does not know the peer as an active member.
+    pub(super) fn member_name(&self, peer: PeerId) -> Option<String> {
+        self.changes
+            .workspace_state()?
+            .member_by_peer(peer)
+            .map(|m| m.display_name.clone())
+    }
+
     pub(super) fn member_display_name(&self, peer: PeerId) -> String {
         if peer == self.peer {
             return "You".to_owned();
@@ -127,6 +137,11 @@ impl View {
             n => format!("{n} members · {online_count} online"),
         };
 
+        let is_origin = local_uid
+            .zip(local_pk)
+            .is_some_and(|(uid, pk)| pk == uid.0);
+        let can_leave = local_uid.is_some() && (!is_owner || !is_origin);
+
         div()
             .flex_1()
             .min_w_0()
@@ -135,7 +150,7 @@ impl View {
             .flex_col()
             .rounded(radius::PANE_INNER)
             .bg(surface::workspace())
-            .child(self.users_toolbar(summary, can_accept, window, cx))
+            .child(self.users_toolbar(summary, can_accept, can_leave, window, cx))
             .children(self.error_bar(cx))
             .child(
                 div()
@@ -185,10 +200,28 @@ impl View {
             )
     }
 
+    fn confirm_leave_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Leave workspace?",
+            None,
+            &["Leave", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |weak, cx| {
+            let Ok(0) = answer.await else { return };
+            let _ = weak.update_in(cx, |v, w, cx| {
+                v.run_governance(w, cx, |changes| changes.leave_workspace());
+            });
+        })
+        .detach();
+    }
+
     fn users_toolbar(
         &self,
         summary: String,
         can_accept: bool,
+        can_leave: bool,
         _window: &mut Window,
         cx: &Context<Self>,
     ) -> Div {
@@ -212,6 +245,14 @@ impl View {
                     .truncate()
                     .child(summary),
             )
+            .when(can_leave, |bar| {
+                bar.child(
+                    button("leave-workspace", Paint::danger())
+                        .on_click(cx.listener(|v, _, w, cx| v.confirm_leave_workspace(w, cx)))
+                        .child(icon(ICON_CLOSE).small())
+                        .child("Leave"),
+                )
+            })
             .child(
                 button("join-workspace", Paint::secondary())
                     .tip("Join a workspace or link this device to an existing account")
@@ -595,7 +636,10 @@ impl View {
         online_set: &HashSet<PeerId>,
         cx: &Context<Self>,
     ) -> Div {
-        let can_revoke = devices.len() > 1;
+        let is_origin = local_uid
+            .zip(local_pk)
+            .is_some_and(|(uid, pk)| pk == uid.0);
+        let can_revoke = is_origin && devices.len() > 1;
         let link = small_button("link-new-device", Paint::secondary())
             .debug_selector(|| "link-new-device".into())
             .on_click(cx.listener(|v, _, w, cx| v.create_and_open_device_link(w, cx)))

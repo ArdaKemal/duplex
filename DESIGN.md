@@ -67,7 +67,7 @@ Use translucent `wash` tokens for controls that sit on multiple surfaces.
 
 ## Typography
 
-Segoe UI Variable Text, then Segoe UI. Monospace is Cascadia Mono, then Consolas. Fonts are matched by exact family name against what is installed: `Segoe UI Variable` alone is not a family and silently falls back to something else.
+The platform system font first: Segoe UI Variable Text, then Segoe UI on Windows; `.SystemUIFont` on macOS; Inter/Noto Sans elsewhere. Monospace is Cascadia Mono then Consolas on Windows, SF Mono/Menlo on macOS, JetBrains Mono elsewhere. Fonts are matched by exact family name against what is installed: `Segoe UI Variable` alone is not a family and silently falls back to something else.
 
 | Style | Size / line | Weight |
 | --- | --- | --- |

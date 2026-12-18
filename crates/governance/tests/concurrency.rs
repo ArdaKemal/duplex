@@ -174,16 +174,13 @@ fn devices_revoking_each_other_leave_the_first_in_order() -> Result<()> {
         device: device.public_key(),
     };
     let first = a.append(&desktop, revoke(&laptop))?;
-    let second = b.append(&laptop, revoke(&desktop))?;
+    assert!(b.append(&laptop, revoke(&desktop)).is_err());
+    let second = b.append(&laptop, revoke(&laptop))?;
     a.merge(vec![second.clone()])?;
     b.merge(vec![first.clone()])?;
     assert_converged(&a, &b)?;
-    let survivor = if first.hash < second.hash {
-        &desktop
-    } else {
-        &laptop
-    };
-    assert!(a.state().is_owner_device(&survivor.public_key()));
+    assert!(a.state().is_owner_device(&desktop.public_key()));
+    assert!(!a.state().is_active_pin(&laptop.pin()));
     assert_eq!(a.state().member(&owner).unwrap().active_devices().len(), 1);
     Ok(())
 }

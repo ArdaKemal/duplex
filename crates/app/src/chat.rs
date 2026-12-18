@@ -176,10 +176,7 @@ impl View {
     }
 
     fn author_line(&self, author: PeerId, time: String) -> Div {
-        let member = Member {
-            peer: author,
-            active: true,
-        };
+        let member = Member::new(author, true, self.member_name(author));
         line()
             .mt_4()
             .mb(px(2.))

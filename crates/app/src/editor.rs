@@ -143,7 +143,7 @@ impl View {
             let count = live.len() + 1;
             let members = live
                 .into_iter()
-                .map(|peer| Member { peer, active: true })
+                .map(|peer| Member::new(peer, true, self.member_name(peer)))
                 .collect();
             line()
                 .flex_none()

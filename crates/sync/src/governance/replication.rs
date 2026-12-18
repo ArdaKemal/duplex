@@ -136,20 +136,37 @@ impl Node {
         let transmit = async {
             loop {
                 let wake = self.gov.changed.listen();
-                let chunk = {
+                let (authorized, chunk) = {
                     let ledger = self.gov.ledger.read().unwrap();
-                    ensure!(self.gov.authorized(ledger.state(), &pin), "Peer revoked");
+                    let authorized = self.gov.authorized(ledger.state(), &pin);
                     let cursor = common(&ledger, &sent);
                     ensure!(cursor > 0, "Governance genesis changed");
                     let end = (cursor + BATCH).min(ledger.events().len());
                     let chunk = ledger.events()[cursor..end].to_vec();
                     sent = checkpoints(&ledger, end);
-                    chunk
+                    (authorized, chunk)
                 };
+                if !chunk.is_empty() {
+                    send_batch(&mut send, &chunk).await?;
+                }
+                if !authorized {
+                    if chunk.is_empty() {
+                        let _ = send.finish();
+                        let _ = crate::wire::with_timeout(
+                            Duration::from_secs(2),
+                            "Revocation flush timed out",
+                            async {
+                                let _ = send.stopped().await;
+                                Ok(())
+                            },
+                        )
+                        .await;
+                        anyhow::bail!("Peer revoked");
+                    }
+                    continue;
+                }
                 if chunk.is_empty() {
                     wake.await;
-                } else {
-                    send_batch(&mut send, &chunk).await?;
                 }
             }
         };

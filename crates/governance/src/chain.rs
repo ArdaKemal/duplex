@@ -905,7 +905,7 @@ fn apply_action(state: &mut WorkspaceState, ev: &Event) -> Result<()> {
             entry.permissions = *permissions;
         }
         Action::RemoveMember { user } => {
-            if actor_uid != state.owner || *user == state.owner {
+            if (actor_uid != state.owner && actor_uid != *user) || *user == state.owner {
                 return Err(Error::Unauthorized);
             }
             let entry = state
@@ -998,7 +998,10 @@ fn apply_action(state: &mut WorkspaceState, ev: &Event) -> Result<()> {
             state.admissions.insert(device.pin(), ev.hash);
         }
         Action::RevokeDevice { user, device } => {
-            if actor_uid != *user && actor_uid != state.owner {
+            let is_origin = ev.actor == user.0;
+            let is_self_leave = actor_uid == *user && ev.actor == *device && *device != user.0;
+            let is_owner_origin = ev.actor == state.owner.0 && *user != state.owner;
+            if !((is_origin && *device != user.0) || is_self_leave || is_owner_origin) {
                 return Err(Error::Unauthorized);
             }
             let entry = state

@@ -335,24 +335,36 @@ fn relay_invite_accept_delegate_and_chat_sync() -> Result<()> {
         "Message from Laptop did not sync back to Desktop"
     );
 
-    // Alice revokes her old Desktop from her Laptop -> Laptop stays Owner!
-    laptop_node
-        .changes()
-        .revoke_device(alice_uid, a_node.changes().local_public_key().unwrap())?;
+    // Paired device (Laptop) cannot revoke the origin device (Desktop).
+    assert!(
+        laptop_node
+            .changes()
+            .revoke_device(alice_uid, a_node.changes().local_public_key().unwrap())
+            .is_err()
+    );
+
+    // Alice's origin device (Desktop) revokes her paired Laptop.
+    a_node.changes().revoke_device(alice_uid, laptop_pk)?;
     assert!(
         wait_until(Duration::from_secs(8), || {
             !b_node
                 .changes()
                 .workspace_state()
                 .unwrap()
-                .is_active_pin(&a_node.changes().local_public_key().unwrap().pin())
+                .is_active_pin(&laptop_pk.pin())
                 && b_node
                     .changes()
                     .workspace_state()
                     .unwrap()
-                    .is_owner_device(&laptop_pk)
+                    .is_owner_device(&a_node.changes().local_public_key().unwrap())
         }),
         "Device revocation did not gossip to Bob"
+    );
+    assert!(
+        wait_until(Duration::from_secs(8), || {
+            laptop_node.changes().local_user_id().is_none()
+        }),
+        "Revoked device did not observe its own revocation"
     );
 
     laptop_node.close();
@@ -440,6 +452,12 @@ fn join_and_reconnect_beyond_single_frame_limit() -> Result<()> {
             .workspace_state()
             .unwrap()
             .is_active_pin(&bob_pk.pin())
+    );
+    assert!(
+        wait_until(Duration::from_secs(8), || {
+            b.changes().local_user_id().is_none()
+        }),
+        "Removed member did not observe its own removal"
     );
     let result = futures_lite::future::block_on(a.connect(b.address()?, bob_pk.pin()));
     assert!(

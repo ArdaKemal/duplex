@@ -9,6 +9,8 @@ edition.workspace = true
 name = "Duplex"
 path = "src/main.rs"
 
+# Always available: build.rs decides from CARGO_CFG_TARGET_OS at build time,
+# so cross-compiling to Windows from macOS/Linux still embeds the icon.
 [build-dependencies]
 embed-resource = "3"
 
@@ -17,7 +19,7 @@ duplex-agent.workspace = true
 duplex-core.workspace = true
 duplex-chat.workspace = true
 gpui = "=0.3.0"
-gpui_platform = "0.3"
+gpui_platform = { version = "0.3", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
 gpui-component = "1"
 chrono = "0.4"
 
