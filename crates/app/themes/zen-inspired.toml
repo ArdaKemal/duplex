@@ -3,8 +3,8 @@ name = "Zen Inspired"
 mode = "light"
 
 [surface]
-app = "#dfd9cb"
-sidebar = "#e3ddcf"
+app = "#d9d3c3"
+sidebar = "#ebe4d5"
 canvas = "#e9e4d8"
 workspace = "#f0ebe0"
 pane_l0_inactive = "#e6e1d4"

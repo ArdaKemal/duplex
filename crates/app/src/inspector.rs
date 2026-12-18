@@ -419,6 +419,7 @@ impl View {
             _ => inspector.format.to_string(),
         };
         let header = toolbar(surface::pane_l0_bar_active())
+            .rounded_tr(radius::PANE_INNER)
             .pl_4()
             .pr_2()
             .child(icon(categorize_file(&inspector.name).icon()).color(text::secondary()))
@@ -531,6 +532,8 @@ impl View {
                 .flex_none()
                 .flex()
                 .flex_col()
+                .rounded_tr(radius::PANE_INNER)
+                .rounded_br(radius::PANE_INNER)
                 .bg(surface::pane_l2_active())
                 .border_l_1()
                 .border_color(border::default())

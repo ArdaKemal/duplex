@@ -180,6 +180,8 @@ impl WorkspaceStore {
         let mut stmt = self.db.prepare(
             "SELECT p.id, p.name, s.root_dir FROM projects p
              LEFT JOIN project_settings s ON s.project = p.id
+             LEFT JOIN project_meta m ON m.project = p.id
+             WHERE IFNULL(m.deleted, 0) = 0
              ORDER BY p.rowid",
         )?;
         let projects: Vec<(ProjectId, String, Option<String>)> = stmt
@@ -316,6 +318,7 @@ impl WorkspaceStore {
              FROM projects p
              LEFT JOIN project_meta m ON m.project = p.id
              LEFT JOIN project_settings s ON s.project = p.id
+             WHERE IFNULL(m.deleted, 0) = 0
              ORDER BY p.name",
         )?;
         let rows = stmt
@@ -375,6 +378,52 @@ impl WorkspaceStore {
         )?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Records the project as deleted (or revived) under a fresh stamp and
+    /// announces it on the project's default channel, like a badge change.
+    /// Rows are kept: the journal is sequential, so history cannot be purged
+    /// without breaking peers that have not caught up. Returns whether the
+    /// state changed.
+    pub fn set_project_deleted(&mut self, project: ProjectId, deleted: bool) -> Result<bool> {
+        let tx = self.db.transaction_with_behavior(Immediate)?;
+        let current: Option<(i64, bool)> = tx
+            .query_row(
+                "SELECT deleted_stamp, deleted FROM project_meta WHERE project=?",
+                [project.0],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? != 0)),
+            )
+            .optional()?;
+        let (stamp, was_deleted) = current.unwrap_or((0, false));
+        if current.is_some() && was_deleted == deleted {
+            return Ok(false);
+        }
+        let stamp = next_stamp(stamp);
+        tx.execute(
+            "INSERT INTO project_meta(project,badge,stamp,deleted,deleted_stamp) VALUES(?, '', 0, ?, ?)
+             ON CONFLICT(project) DO UPDATE SET deleted=excluded.deleted, deleted_stamp=excluded.deleted_stamp",
+            params![project.0, deleted as i32, stamp],
+        )?;
+        let default_channel: Uuid = tx.query_row(
+            "SELECT id FROM channels WHERE project=? AND is_default=1",
+            [project.0],
+            |r| r.get(0),
+        )?;
+        tx.execute("INSERT INTO changes(channel) VALUES(?)", [default_channel])?;
+        let rev = tx.last_insert_rowid();
+        let payload = serde_json::to_string(&deleted).map_err(|_| Error::Invalid)?;
+        tx.execute(
+            "INSERT INTO meta_changes(revision,kind,payload,stamp) VALUES(?,'project',?,?)",
+            params![rev, payload, stamp],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Deletes the project for everyone. Its folder and cached contents stay
+    /// on disk; only the listing goes away.
+    pub fn delete_project(&mut self, project: ProjectId) -> Result<bool> {
+        self.set_project_deleted(project, true)
     }
 
     pub fn set_project_dir(&self, project: ProjectId, root_dir: Option<&str>) -> Result<()> {

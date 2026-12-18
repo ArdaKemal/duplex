@@ -502,7 +502,7 @@ mod tests {
 
         let zen = BuiltInTheme::ZenInspired.palette();
         assert!(!zen.is_dark);
-        assert_eq!(zen.app, rgba(0xdfd9cb));
+        assert_eq!(zen.app, rgba(0xd9d3c3));
         assert_eq!(zen.text_primary, rgba(0x1e1e1e));
         assert_eq!(zen.border_focus, rgba(0x2e2e2e));
         assert_eq!(zen.accent_action_pressed, rgba(0x1f1f1f));
@@ -513,7 +513,7 @@ mod tests {
 
         let chalk = BuiltInTheme::Chalk.palette();
         assert!(!chalk.is_dark);
-        assert_eq!(chalk.app, rgba(0xe4eaf2));
+        assert_eq!(chalk.app, rgba(0xdde5f0));
         assert_eq!(chalk.elevated, rgba(0xffffff));
         assert_eq!(chalk.text_secondary, rgba(0x343c4a));
         assert_eq!(chalk.border_selected, rgba(0x637083));

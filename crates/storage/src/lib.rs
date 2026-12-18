@@ -13,7 +13,7 @@ pub use reconcile::{Recorded, Resolution};
 pub use versions::Clock;
 pub mod replication;
 use duplex_core::*;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
 
 #[derive(Debug, thiserror::Error)]
@@ -50,6 +50,29 @@ pub struct WorkspaceStore {
     public: PeerId,
 }
 
+/// Adds the project-deletion columns to databases created before they existed.
+/// Runs on both open paths: the sync engine applies changes through
+/// `open_existing`, which otherwise never sees schema updates.
+fn ensure_project_deletion_columns(db: &Connection) -> Result<()> {
+    let columns: Vec<String> = {
+        let mut stmt = db.prepare("PRAGMA table_info(project_meta)")?;
+        stmt.query_map([], |r| r.get::<_, String>(1))?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    for (name, ddl) in [
+        ("deleted", "INTEGER NOT NULL DEFAULT 0"),
+        ("deleted_stamp", "INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        if !columns.iter().any(|c| c == name) {
+            db.execute(
+                &format!("ALTER TABLE project_meta ADD COLUMN {name} {ddl}"),
+                [],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 fn required(value: &str) -> Result<&str> {
     if value.trim().is_empty() {
         Err(Error::Empty)
@@ -73,6 +96,7 @@ impl WorkspaceStore {
         db.busy_timeout(std::time::Duration::from_secs(10))?;
         let _ = db.pragma_update(None, "synchronous", "NORMAL");
         db.pragma_update(None, "foreign_keys", true)?;
+        ensure_project_deletion_columns(&db)?;
         let (workspace, peer) = db.query_row("SELECT workspace,peer FROM local", [], |r| {
             Ok((WorkspaceId(r.get(0)?), PeerId(r.get(1)?)))
         })?;
@@ -127,6 +151,7 @@ impl WorkspaceStore {
             tx.commit()?;
             ids
         };
+        ensure_project_deletion_columns(&db)?;
         let store = Self {
             db,
             chat_folder,
@@ -149,6 +174,29 @@ impl WorkspaceStore {
 
     pub fn create_project(&mut self, name: &str) -> Result<ChannelId> {
         let name = required(name.trim())?.to_owned();
+        // A deleted project keeps its row, so creating the name again revives
+        // it (history included) instead of failing on the unique name.
+        let deleted: Option<(Uuid, i64)> = self
+            .db
+            .query_row(
+                "SELECT p.id, IFNULL(m.deleted, 0) FROM projects p
+                 LEFT JOIN project_meta m ON m.project = p.id
+                 WHERE p.name=?",
+                [&name],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((existing, 1)) = deleted {
+            let project = ProjectId(existing);
+            self.set_project_deleted(project, false)?;
+            self.provision_project_folder(project, &name)?;
+            let channel: Uuid = self.db.query_row(
+                "SELECT id FROM channels WHERE project=? AND is_default=1",
+                [project.0],
+                |r| r.get(0),
+            )?;
+            return Ok(ChannelId(channel));
+        }
         let project = ProjectId::generate();
         let id = ChannelId::generate();
         let tx = self.db.transaction()?;
@@ -180,5 +228,98 @@ impl WorkspaceStore {
     }
     pub fn transaction(&mut self) -> Result<rusqlite::Transaction<'_>> {
         Ok(self.db.transaction()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_deletion_columns_are_added_to_old_databases() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("duplex-migrate-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("workspace.db");
+        let project = ProjectId::generate();
+        let channel = ChannelId::generate();
+        {
+            let db = Connection::open(&path)?;
+            db.execute_batch(
+                "CREATE TABLE local (
+                     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                     workspace BLOB NOT NULL,
+                     peer BLOB NOT NULL
+                 );
+                 CREATE TABLE projects (
+                     id BLOB PRIMARY KEY NOT NULL,
+                     name TEXT NOT NULL UNIQUE COLLATE NOCASE
+                 );
+                 CREATE TABLE channels (
+                     id BLOB PRIMARY KEY NOT NULL,
+                     name TEXT NOT NULL COLLATE NOCASE,
+                     project BLOB REFERENCES projects(id),
+                     is_default INTEGER NOT NULL
+                 );
+                 CREATE TABLE project_meta (
+                     project BLOB PRIMARY KEY NOT NULL REFERENCES projects(id),
+                     badge TEXT NOT NULL DEFAULT '',
+                     stamp INTEGER NOT NULL DEFAULT 0
+                 );
+                 CREATE TABLE project_settings (
+                     project BLOB PRIMARY KEY NOT NULL REFERENCES projects(id),
+                     root_dir TEXT,
+                     exclusions TEXT NOT NULL DEFAULT ''
+                 );
+                 CREATE TABLE local_file_state (
+                     project BLOB NOT NULL REFERENCES projects(id),
+                     path TEXT NOT NULL,
+                     base_hash BLOB,
+                     base_clock TEXT,
+                     conflict_hash BLOB,
+                     conflict_size INTEGER,
+                     conflict_author BLOB,
+                     PRIMARY KEY (project, path)
+                 );
+                 CREATE TABLE changes (
+                     revision INTEGER PRIMARY KEY AUTOINCREMENT,
+                     channel BLOB NOT NULL REFERENCES channels(id),
+                     message BLOB
+                 );
+                 CREATE TABLE meta_changes (
+                     revision INTEGER PRIMARY KEY REFERENCES changes(revision),
+                     kind TEXT NOT NULL,
+                     payload TEXT NOT NULL,
+                     stamp INTEGER NOT NULL DEFAULT 0
+                 );",
+            )?;
+            db.execute(
+                "INSERT INTO local VALUES(1,?,?)",
+                params![WorkspaceId::generate().0, PeerId::generate().0],
+            )?;
+            db.execute(
+                "INSERT INTO projects VALUES(?,?)",
+                params![project.0, "Engine"],
+            )?;
+            db.execute(
+                "INSERT INTO channels VALUES(?,?,?,1)",
+                params![channel.0, "Engine", project.0],
+            )?;
+            db.execute(
+                "INSERT INTO project_meta(project,badge,stamp) VALUES(?,'',0)",
+                [project.0],
+            )?;
+        }
+        // The sync engine's path migrates too, before any listing is read.
+        let existing = WorkspaceStore::open_existing(&path)?;
+        assert_eq!(existing.projects()?.len(), 1);
+        drop(existing);
+
+        let mut store = WorkspaceStore::open(&path)?;
+        assert_eq!(store.projects()?.len(), 1);
+        assert!(store.delete_project(project)?);
+        assert!(store.projects()?.is_empty());
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+        Ok(())
     }
 }

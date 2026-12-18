@@ -466,6 +466,118 @@ impl View {
         );
     }
 
+    /// Asks before deleting a project for everyone. The folder itself stays
+    /// on disk; peers keep their copies too, as with file deletions.
+    pub fn delete_project(
+        &mut self,
+        project: ProjectId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(found) = self.sync.project(project) else {
+            return;
+        };
+        let (id, name) = (found.id, found.name.clone());
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("Delete {name} for everyone?"),
+            Some("Its files stay in the project folder."),
+            &["Delete", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |weak, cx| {
+            let Ok(choice) = answer.await else { return };
+            if choice == 0 {
+                weak.update_in(cx, |v, w, cx| v.delete_project_now(id, w, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn delete_project_now(
+        &mut self,
+        project: ProjectId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sync.project(project).is_none() {
+            return;
+        }
+        let fallback = if self.current().project == Some(project) {
+            self.channels
+                .iter()
+                .find(|c| c.project.is_none() && c.is_default)
+                .or_else(|| self.channels.iter().find(|c| c.project.is_none()))
+                .map(|c| c.id)
+        } else {
+            None
+        };
+        if self.sync.selected == Some(project) {
+            self.sync.selected = None;
+            self.board_ui.active_category = None;
+        }
+        if self
+            .board_ui
+            .editing_exclusions
+            .as_ref()
+            .is_some_and(|(id, _, _)| *id == project)
+        {
+            self.board_ui.editing_exclusions = None;
+        }
+        if self
+            .board_ui
+            .creating_file
+            .as_ref()
+            .is_some_and(|(id, _, _)| *id == project)
+        {
+            self.board_ui.creating_file = None;
+        }
+        if self
+            .editor
+            .as_ref()
+            .is_some_and(|ed| ed.project_id == project)
+        {
+            self.editor = None;
+            if self.panes.detail == Some(panes::Detail::File) {
+                self.close_detail(cx);
+            }
+        }
+        if self
+            .opening_file
+            .as_ref()
+            .is_some_and(|(id, _)| *id == project)
+        {
+            self.opening_file = None;
+        }
+        if self.current().project == Some(project) {
+            self.inspector = None;
+        }
+        self.sync.transfers.retain(|(pid, _), _| *pid != project);
+        self.sync.settling.retain(|(pid, _)| *pid != project);
+
+        let changes = self.changes.clone();
+        self.with_db(
+            window,
+            cx,
+            move |db| -> anyhow::Result<()> {
+                if db.delete_project(project)? {
+                    changes.wake();
+                }
+                Ok(())
+            },
+            move |this, deleted, window, cx| {
+                if let Err(e) = deleted {
+                    this.error = Some(format!("Could not delete project: {e}"));
+                }
+                match fallback {
+                    Some(channel) => this.run(Command::Select(channel), window, cx),
+                    None => this.run(Command::Refresh, window, cx),
+                }
+            },
+        );
+    }
+
     pub fn import_dropped_project_files(
         &mut self,
         project: ProjectId,

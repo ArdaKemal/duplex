@@ -208,6 +208,8 @@ impl View {
             .w_full()
             .min_h_0()
             .overflow_hidden()
+            .rounded_bl(radius::PANE_INNER)
+            .rounded_br(radius::PANE_INNER)
             .bg(shade(mix(bg, accent::base(), 0.012), bg))
             .on_scroll(cx.listener(|v, e: &ScrollEvent, _, cx| {
                 v.board_ui.graph.scroll(e);
@@ -702,6 +704,13 @@ pub(crate) fn project_menu(
             "Rescan files",
             view,
             move |v, _, _| v.sync.request_scan(project, true),
+        ))
+        .separator()
+        .item(menu_item(
+            ICON_DELETE,
+            "Delete project",
+            view,
+            move |v, w, cx| v.delete_project(project, w, cx),
         ))
 }
 

@@ -59,9 +59,34 @@ struct Workspaces {
     write_selection: Option<Task<()>>,
 }
 
+/// Logical client size the app asks for on first open. Clamped to the
+/// current display's usable area so it fits on 1080p screens and high-DPI
+/// laptops instead of relying on GPUI's 1536x1095 default, which can exceed
+/// the work area once the title bar and borders are added.
+const PREFERRED_WINDOW: (f32, f32) = (1440., 900.);
+/// Room for the native title bar, borders and a small visual margin. Bounds
+/// are the client area, while the OS adds non-client chrome around them.
+const WINDOW_MARGIN: f32 = 96.;
+const MIN_WINDOW: (f32, f32) = (860., 560.);
+
+fn initial_window_bounds(cx: &App) -> Option<Bounds<Pixels>> {
+    let display = cx.primary_display()?;
+    let visible = display.visible_bounds();
+    let available_w = f32::from(visible.size.width);
+    let available_h = f32::from(visible.size.height);
+    let width = PREFERRED_WINDOW.0.min((available_w - WINDOW_MARGIN).max(MIN_WINDOW.0));
+    let height = PREFERRED_WINDOW.1.min((available_h - WINDOW_MARGIN).max(MIN_WINDOW.1));
+    let origin = point(
+        px(f32::from(visible.origin.x) + (available_w - width) / 2.),
+        px(f32::from(visible.origin.y) + (available_h - height) / 2.),
+    );
+    Some(Bounds::new(origin, size(px(width), px(height))))
+}
+
 pub(super) fn open(root: PathBuf, settings: settings::AppSettings, cx: &mut App) {
     let executor = cx.background_executor().clone();
     let dir = root.clone();
+    let window_bounds = initial_window_bounds(cx);
     // Start showing the last workspace as soon as it's ready. Other databases
     // may need to migrate or scan large project lists.
     let (tx, rx) = async_channel::bounded(1);
@@ -92,7 +117,8 @@ pub(super) fn open(root: PathBuf, settings: settings::AppSettings, cx: &mut App)
                     title: Some("Duplex".into()),
                     ..Default::default()
                 }),
-                window_min_size: Some(size(px(860.), px(560.))),
+                window_bounds: window_bounds.map(WindowBounds::Windowed),
+                window_min_size: Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1))),
                 ..Default::default()
             },
             move |window, cx| {

@@ -80,6 +80,12 @@ impl View {
             .flex_col()
             .flex_none()
             .w(px(metric::SIDEBAR))
+            .ml(px(panes::TRAY_INSET))
+            .mt(px(panes::TRAY_INSET))
+            .mb(px(panes::TRAY_INSET))
+            .rounded(radius::PANE)
+            .border_1()
+            .border_color(border::default())
             .bg(surface::sidebar())
             .child(
                 div()

@@ -1020,3 +1020,115 @@ fn everyone_ends_up_with_the_same_files() {
         }
     }
 }
+
+#[test]
+fn deleting_a_project_hides_it_for_everyone() {
+    let mut team = team(2);
+    team[0].write("notes.txt", "hello");
+    sync(&mut team);
+    assert_eq!(team[1].current().len(), 1);
+
+    let project = team[0].project;
+    assert!(team[0].chat.delete_project(project).unwrap());
+    // Deleting again changes nothing and announces nothing new.
+    assert!(!team[0].chat.delete_project(project).unwrap());
+    sync(&mut team);
+
+    for computer in &team {
+        assert!(computer.chat.projects().unwrap().is_empty());
+        assert!(
+            computer
+                .chat
+                .channels()
+                .unwrap()
+                .iter()
+                .all(|c| c.project.is_none())
+        );
+    }
+    // The folder and its files stay on disk.
+    assert!(team[0].root.join("notes.txt").is_file());
+}
+
+#[test]
+fn a_deleted_project_stays_deleted_when_a_peer_keeps_working() {
+    let mut team = team(2);
+    team[0].write("notes.txt", "hello");
+    sync(&mut team);
+    let project = team[0].project;
+    team[0].chat.delete_project(project).unwrap();
+
+    // This peer has not heard yet: it edits files, rebadges the project and
+    // posts in the project's channel.
+    team[1].write("later.txt", "after");
+    let peer_project = team[1].project;
+    team[1]
+        .chat
+        .set_project_badge(peer_project, "New badge")
+        .unwrap();
+    let default = team[1]
+        .chat
+        .channels()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.project == Some(team[1].project) && c.is_default)
+        .unwrap()
+        .id;
+    team[1]
+        .chat
+        .send_message(default, "still here?", None, &[], &[])
+        .unwrap();
+
+    sync(&mut team);
+    for _ in 0..2 {
+        for computer in &team {
+            assert!(computer.chat.projects().unwrap().is_empty());
+            assert!(
+                computer
+                    .chat
+                    .channels()
+                    .unwrap()
+                    .iter()
+                    .all(|c| c.project.is_none())
+            );
+        }
+        sync(&mut team);
+    }
+}
+
+#[test]
+fn recreating_a_deleted_project_revives_it_for_everyone() {
+    let mut team = team(2);
+    team[0].write("notes.txt", "hello");
+    sync(&mut team);
+    let default_before = team[0]
+        .chat
+        .channels()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.project == Some(team[0].project) && c.is_default)
+        .unwrap()
+        .id;
+    let project = team[0].project;
+    team[0].chat.delete_project(project).unwrap();
+    sync(&mut team);
+    assert!(team[1].chat.projects().unwrap().is_empty());
+
+    let revived = team[0].chat.create_project("Engine").unwrap();
+    assert_eq!(revived, default_before);
+    assert_eq!(team[0].chat.projects().unwrap().len(), 1);
+    sync(&mut team);
+
+    for computer in &team {
+        assert_eq!(computer.chat.projects().unwrap().len(), 1);
+        assert!(
+            computer
+                .chat
+                .channels()
+                .unwrap()
+                .iter()
+                .any(|c| c.project.is_some() && c.is_default)
+        );
+    }
+    // The retained history comes back with it.
+    assert!(team[1].current().iter().any(|f| f.path == "notes.txt"));
+}

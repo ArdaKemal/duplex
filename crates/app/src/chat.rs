@@ -72,6 +72,8 @@ impl View {
             self.l2_toolbar(active, cx)
         } else {
             toolbar(surface::pane_l0_bar_active())
+                .rounded_tl(radius::PANE_INNER)
+                .rounded_tr(radius::PANE_INNER)
         };
         bar.child(breadcrumb(parent, Some(glyph), channel.name.clone()))
             .child(div().flex_1())

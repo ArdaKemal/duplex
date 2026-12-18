@@ -284,7 +284,9 @@ impl View {
     pub fn prepare_board(&mut self, window: &mut Window, _cx: &mut App) {
         let viewport = window.viewport_size();
         let tray = 2. * panes::TRAY_INSET;
-        let main_width = (f32::from(viewport.width) - metric::SIDEBAR - tray).max(1.);
+        // The sidebar sheet also sits a tray inset in from the left edge.
+        let main_width =
+            (f32::from(viewport.width) - metric::SIDEBAR - tray - panes::TRAY_INSET).max(1.);
         let maximized = window.is_maximized();
         let l1_open = self.sync.selected.is_some();
         self.panes.prepare(main_width, maximized, l1_open);
@@ -303,6 +305,8 @@ impl View {
         } else {
             surface::pane_l2_inactive()
         })
+        .rounded_tl(radius::PANE_INNER)
+        .rounded_tr(radius::PANE_INNER)
         .pl_4()
         .pr_3()
         .when(show_back, |bar| {
@@ -439,6 +443,8 @@ impl View {
             surface::pane_l0_bar()
         };
         let header = toolbar(bar_bg)
+            .rounded_tl(radius::PANE_INNER)
+            .rounded_tr(radius::PANE_INNER)
             .pl_4()
             .pr_3()
             .child(

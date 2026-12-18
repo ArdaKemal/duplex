@@ -236,4 +236,28 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn a_deletion_an_old_peer_cannot_see_does_not_hide_the_project() -> anyhow::Result<()> {
+        let mut source = WorkspaceStore::open(":memory:")?;
+        let mut sink = WorkspaceStore::open(":memory:")?;
+        // As an older build sees it: the deletion field is simply absent.
+        let without_deletion = |change: Change| -> Change {
+            let mut value = serde_json::to_value(&change).unwrap();
+            value.as_object_mut().unwrap().remove("project_deleted");
+            serde_json::from_value(value).unwrap()
+        };
+        source.create_project("Engine")?;
+        for n in 1..=2 {
+            let change = source.next_change(n - 1)?.unwrap();
+            sink.apply(source.peer, without_deletion(change))?;
+        }
+        let project = source.projects()?[0].id;
+        source.delete_project(project)?;
+        let change = source.next_change(2)?.unwrap();
+        assert_eq!(change.project_deleted, Some(true));
+        sink.apply(source.peer, without_deletion(change))?;
+        assert_eq!(sink.projects()?.len(), 1);
+        Ok(())
+    }
 }

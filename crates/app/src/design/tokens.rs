@@ -277,6 +277,11 @@ pub mod radius {
     pub const NODE: Pixels = px(10.);
     pub const POPOVER: Pixels = px(8.);
     pub const PANE: Pixels = px(10.);
+    /// A pane's curve inside its 1 px rim. Full-bleed children that touch a pane
+    /// corner take this radius: GPUI clips overflow to the rectangle inside the
+    /// border, so a square child would otherwise paint into the corner notch
+    /// outside the pane's rounded border instead of leaving it transparent.
+    pub const PANE_INNER: Pixels = px(9.);
     pub const MODAL: Pixels = px(16.);
 }
 

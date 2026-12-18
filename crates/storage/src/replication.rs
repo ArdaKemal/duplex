@@ -21,6 +21,8 @@ pub struct Change {
     #[serde(default)]
     project_badge: Option<String>,
     #[serde(default)]
+    project_deleted: Option<bool>,
+    #[serde(default)]
     file: Option<ProjectFileRecord>,
     #[serde(default)]
     stamp: i64,
@@ -95,11 +97,13 @@ impl WorkspaceStore {
                 let payload: Option<String> = r.get(6)?;
                 let mut workspace_name = None;
                 let mut project_badge = None;
+                let mut project_deleted = None;
                 let mut file = None;
                 if let (Some(kind), Some(payload)) = (kind.as_deref(), payload.as_deref()) {
                     match kind {
                         "workspace" => workspace_name = serde_json::from_str(payload).ok(),
                         "badge" => project_badge = serde_json::from_str(payload).ok(),
+                        "project" => project_deleted = serde_json::from_str(payload).ok(),
                         "file" => {
                             file = serde_json::from_str(payload).ok();
                             if let Some(file) = file.as_mut() {
@@ -118,6 +122,7 @@ impl WorkspaceStore {
                     message,
                     workspace_name,
                     project_badge,
+                    project_deleted,
                     file,
                     stamp: r.get::<_, Option<i64>>(7)?.unwrap_or(0),
                 })
@@ -252,6 +257,14 @@ impl WorkspaceStore {
                 params![project_id, badge.trim(), change.stamp],
             )? != 0;
         }
+        if let (Some(project_id), Some(deleted)) = (project, change.project_deleted) {
+            changed |= tx.execute(
+                "INSERT INTO project_meta(project,badge,stamp,deleted,deleted_stamp) VALUES(?1,'',0,?2,?3)
+                 ON CONFLICT(project) DO UPDATE SET deleted=excluded.deleted,deleted_stamp=excluded.deleted_stamp
+                 WHERE (excluded.deleted_stamp,excluded.deleted) > (deleted_stamp,deleted)",
+                params![project_id, deleted as i32, change.stamp],
+            )? != 0;
+        }
         if let (Some(project), Some(mut record)) = (project, change.file) {
             record.rename_peer(self.public, self.peer);
             let ledger = Ledger {
@@ -268,7 +281,19 @@ impl WorkspaceStore {
         )?;
         tx.commit()?;
         if let (Some(project_id), Some(project_name)) = (project, change.project.as_deref()) {
-            let _ = self.provision_project_folder(duplex_core::ProjectId(project_id), project_name);
+            let deleted: i64 = self
+                .db
+                .query_row(
+                    "SELECT IFNULL(deleted, 0) FROM project_meta WHERE project=?",
+                    [project_id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(0);
+            if deleted == 0 {
+                let _ =
+                    self.provision_project_folder(duplex_core::ProjectId(project_id), project_name);
+            }
         }
         Ok(Some(changed))
     }

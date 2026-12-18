@@ -113,6 +113,7 @@ impl View {
             .h_full()
             .flex()
             .flex_col()
+            .rounded(radius::PANE_INNER)
             .bg(surface::workspace())
             .child(self.users_toolbar(summary, can_accept, window, cx))
             .children(self.error_bar(cx))
@@ -172,6 +173,8 @@ impl View {
         cx: &Context<Self>,
     ) -> Div {
         toolbar(surface::pane_l0_bar_active())
+            .rounded_tl(radius::PANE_INNER)
+            .rounded_tr(radius::PANE_INNER)
             .gap_3()
             .child(symbol_tile(ICON_MEMBERS, accent::base(), 32.))
             .child(

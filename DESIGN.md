@@ -36,7 +36,7 @@ The black tray frames progressively lighter sheets. Use a subtle vertical shift 
 | Token | Value | Use |
 | --- | --- | --- |
 | `surface::APP` | `#000000` | Recessed tray |
-| `surface::SIDEBAR` | `#0C0C0C` | Solid navigation and profile surface |
+| `surface::SIDEBAR` | `#161616` | Solid navigation and profile surface |
 | `surface::CANVAS` | `#070707` | Editor and recessed fields |
 | `surface::PANE_L0_INACTIVE` / `PANE_L0_ACTIVE` | `#070707` / `#0A0A0A` | Graph |
 | `surface::PANE_L0_BAR` / `PANE_L0_BAR_ACTIVE` | `#101010` / `#121212` | Toolbars |

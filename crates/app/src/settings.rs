@@ -329,6 +329,8 @@ impl View {
         };
 
         let header = toolbar(surface::pane_l0_bar_active())
+            .rounded_tl(radius::PANE_INNER)
+            .rounded_tr(radius::PANE_INNER)
             .pl_4()
             .pr_3()
             .child(
@@ -352,6 +354,7 @@ impl View {
 
         let rail = div()
             .id("settings-rail")
+            .rounded_bl(radius::PANE_INNER)
             .bg(surface::pane_l1_inactive())
             .w(px(200.))
             .flex_none()
@@ -648,6 +651,7 @@ impl View {
             .flex()
             .flex_col()
             .size_full()
+            .rounded(radius::PANE_INNER)
             .bg(surface::pane_l0_active())
             .child(header)
             .child(

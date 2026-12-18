@@ -3,8 +3,8 @@ name = "Chalk"
 mode = "light"
 
 [surface]
-app = "#e4eaf2"
-sidebar = "#eef2f9"
+app = "#dde5f0"
+sidebar = "#f4f8fc"
 canvas = "#f3f7fc"
 workspace = "#f7fafe"
 pane_l0_inactive = "#eef3fa"

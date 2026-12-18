@@ -164,21 +164,31 @@ impl View {
         let task = cx.background_executor().spawn(async move { changes.probe_sources(&hashes).await });
         self.images.sources = Some(cx.spawn(async move |weak, cx| {
             task.await;
-            weak.update(cx, |_, cx| cx.notify()).ok();
+            // Sources may have appeared for images that were waiting on them.
+            weak.update(cx, |v, cx| {
+                v.retry_images(cx);
+                cx.notify();
+            })
+            .ok();
         }));
     }
 
     pub fn load_images(&mut self, cx: &mut Context<Self>) {
-        self.prepare_images(None, cx);
+        self.prepare_images(true, cx);
     }
 
-    fn prepare_images(&mut self, requested: Option<Hash>, cx: &mut Context<Self>) {
+    /// Fetch again without re-probing: availability changed, or the user asked.
+    pub fn retry_images(&mut self, cx: &mut Context<Self>) {
+        self.prepare_images(false, cx);
+    }
+
+    fn prepare_images(&mut self, probe: bool, cx: &mut Context<Self>) {
         let Some(db) = self.db.as_ref() else { return };
         if self.images.channel != self.active {
             self.images = Images::new(self.active);
         }
         let store = db.images(self.active);
-        if requested.is_none() {
+        if probe {
             self.probe_attachments(cx);
         }
         let mut visible = HashSet::new();
@@ -193,9 +203,10 @@ impl View {
                 }
                 let author = m.author;
                 match self.images.previews.get(&hash) {
-                    Some(Preview::OnDemand(_) | Preview::Failed) if requested == Some(hash) => {}
-                    Some(_) => continue,
-                    None => {}
+                    // Waiting on availability (or a failed fetch) retries whenever
+                    // the chat is looked at again; in-flight and ready stay put.
+                    Some(Preview::OnDemand(_) | Preview::Failed) | None => {}
+                    Some(Preview::Loading { .. } | Preview::Ready(..)) => continue,
                 }
                 let store = store.clone();
                 let changes = self.changes.clone();
@@ -208,7 +219,9 @@ impl View {
                         if local {
                             return Preview::Failed;
                         }
-                        if requested != Some(hash) {
+                        // Looking at the chat is the demand: fetch without a
+                        // click, but only once some peer actually has the bytes.
+                        if !changes.available(author, hash) {
                             return Preview::OnDemand(author);
                         }
                         if changes
@@ -314,13 +327,13 @@ impl View {
                 .into_any_element(),
             Some(Preview::OnDemand(_)) => notice(ICON_DOWNLOAD, "Load image")
                 .on_click(cx.listener(move |v, _, _, cx| {
-                    v.prepare_images(Some(hash), cx);
+                    v.retry_images(cx);
                     cx.notify();
                 }))
                 .into_any_element(),
             Some(Preview::Failed) => notice(ICON_REFRESH, "Retry image")
                 .on_click(cx.listener(move |v, _, _, cx| {
-                    v.prepare_images(Some(hash), cx);
+                    v.retry_images(cx);
                     cx.notify();
                 }))
                 .into_any_element(),

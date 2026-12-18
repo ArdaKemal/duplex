@@ -143,6 +143,8 @@ impl View {
         let wide = width >= 480.;
         let stacked = width < if show_back { 420. } else { 390. };
         let title = toolbar(bg)
+            .rounded_tl(radius::PANE_INNER)
+            .rounded_tr(radius::PANE_INNER)
             .pl_4()
             .pr_3()
             .when(show_back, |bar| {
