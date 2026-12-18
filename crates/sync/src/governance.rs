@@ -4,10 +4,9 @@ mod join;
 mod persistence;
 mod replication;
 pub(super) use admission::Admission;
-use join::{JoinWireReply, read_join_frame, write_join_frame};
+use join::JoinWireReply;
 
 use super::*;
-use crate::relay_socket::RelayRouter;
 use async_channel::Sender;
 use duplex_governance::{
     Action, Event, InviteCode, Ledger, LinkCode, Permissions, PublicKey, UserId, WorkspaceState,
@@ -65,7 +64,6 @@ pub(super) struct GovernanceHub {
     pub(super) ledger: RwLock<Ledger>,
     /// Serializes governance commits so SQLite disk I/O never blocks `ledger` readers.
     pub(super) commit_lock: Mutex<()>,
-    pub(super) configured: HashSet<Pin>,
     pub(super) local: PublicKey,
     pub(super) route_key: crate::rendezvous::RouteKey,
     pub(super) changed: event_listener::Event,
@@ -76,14 +74,12 @@ pub(super) struct GovernanceHub {
     pub(super) pending_links: RwLock<HashMap<PublicKey, PendingLinkRequest>>,
     link_waiters: Mutex<HashMap<PublicKey, Sender<JoinDecision>>>,
     pub(super) join_status: RwLock<JoinStatus>,
-    join_generation: Mutex<u64>,
     rate_limit: Mutex<HashMap<Pin, (u32, Instant)>>,
 }
 
 impl GovernanceHub {
     pub(super) fn new(
         ledger: Ledger,
-        configured: Vec<Pin>,
         local: PublicKey,
         route_key: crate::rendezvous::RouteKey,
         pending_list: Vec<PendingJoinRequest>,
@@ -92,7 +88,6 @@ impl GovernanceHub {
         Arc::new(Self {
             ledger: RwLock::new(ledger),
             commit_lock: Mutex::new(()),
-            configured: configured.into_iter().collect(),
             local,
             route_key,
             changed: event_listener::Event::new(),
@@ -102,7 +97,6 @@ impl GovernanceHub {
             pending_links: RwLock::new(HashMap::new()),
             link_waiters: Mutex::new(HashMap::new()),
             join_status: RwLock::new(JoinStatus::Idle),
-            join_generation: Mutex::new(0),
             rate_limit: Mutex::new(HashMap::new()),
         })
     }
@@ -113,19 +107,7 @@ impl GovernanceHub {
     }
 
     fn authorized(&self, state: &WorkspaceState, pin: &Pin) -> bool {
-        state.is_active_pin(&self.local.pin())
-            && (state.is_active_pin(pin)
-                || (self.configured.contains(pin) && state.paired_key(self.local, pin).is_some()))
-    }
-
-    pub(super) fn can_bootstrap(&self, pin: &Pin) -> bool {
-        self.configured.contains(pin)
-            && self
-                .ledger
-                .read()
-                .unwrap()
-                .state()
-                .can_pair(self.local, pin)
+        state.is_active_pin(&self.local.pin()) && state.is_active_pin(pin)
     }
 
     fn check_rate_limit(&self, pin: Pin) -> bool {
@@ -167,11 +149,11 @@ impl GovHandle {
 }
 
 impl Node {
-    pub fn local_public_key(&self) -> PublicKey {
+    pub(crate) fn local_public_key(&self) -> PublicKey {
         self.identity.public_key()
     }
 
-    pub fn local_user_id(&self) -> Option<UserId> {
+    pub(crate) fn local_user_id(&self) -> Option<UserId> {
         self.gov
             .ledger
             .read()
@@ -180,17 +162,17 @@ impl Node {
             .user_for_device(&self.identity.public_key())
     }
 
-    pub fn workspace_state(&self) -> WorkspaceState {
+    pub(crate) fn workspace_state(&self) -> WorkspaceState {
         self.gov.ledger.read().unwrap().state().clone()
     }
 
-    pub fn pending_requests(&self) -> Vec<PendingJoinRequest> {
+    pub(crate) fn pending_requests(&self) -> Vec<PendingJoinRequest> {
         let mut list: Vec<_> = self.gov.pending.read().unwrap().values().cloned().collect();
         list.sort_by_key(|r| r.requested_at);
         list
     }
 
-    pub fn pending_link_requests(&self) -> Vec<PendingLinkRequest> {
+    pub(crate) fn pending_link_requests(&self) -> Vec<PendingLinkRequest> {
         let mut list: Vec<_> = self
             .gov
             .pending_links
@@ -203,19 +185,19 @@ impl Node {
         list
     }
 
-    pub fn join_status(&self) -> JoinStatus {
+    pub(crate) fn join_status(&self) -> JoinStatus {
         self.gov.join_status.read().unwrap().clone()
     }
 
-    pub fn relay_url(&self) -> String {
+    pub(crate) fn relay_url(&self) -> String {
         self.router.relay_url()
     }
 
-    pub fn relay_connected(&self) -> bool {
+    pub(crate) fn relay_connected(&self) -> bool {
         self.router.is_connected()
     }
 
-    pub fn set_relay_url(self: &Arc<Self>, url: String) -> Result<()> {
+    pub(crate) fn set_relay_url(self: &Arc<Self>, url: String) -> Result<()> {
         let trimmed = url.trim().to_owned();
         WorkspaceStore::open_existing(&self.path)?.set_relay_url(&trimmed)?;
         self.router.set_relay_url(trimmed);
@@ -224,7 +206,7 @@ impl Node {
         Ok(())
     }
 
-    pub fn create_invite(
+    pub(crate) fn create_invite(
         self: &Arc<Self>,
         expires_in_secs: Option<i64>,
         max_uses: Option<u32>,
@@ -256,25 +238,24 @@ impl Node {
             InviteCode::generate(ws_id, owner_pin, self.identity.fingerprint(), relay)?;
         invite.fallbacks = fallbacks;
         let expires_at = expires_in_secs.map(|s| unix_now().saturating_add(s));
-        self.commit_actions([Action::PublishInvite {
-            invite_id: invite.invite_id(),
-            code_hash: invite.code_hash(),
-            expires_at,
-            max_uses,
-        }])?;
-        self.broadcast_governance();
-        (self.received)(Update::Governance);
+        self.commit_publish(
+            [Action::PublishInvite {
+                invite_id: invite.invite_id(),
+                code_hash: invite.code_hash(),
+                expires_at,
+                max_uses,
+            }],
+            false,
+            false,
+        )?;
         Ok(invite)
     }
 
-    pub fn revoke_invite(self: &Arc<Self>, invite_id: [u8; 16]) -> Result<()> {
-        self.commit_actions([Action::RevokeInvite { invite_id }])?;
-        self.broadcast_governance();
-        (self.received)(Update::Governance);
-        Ok(())
+    pub(crate) fn revoke_invite(self: &Arc<Self>, invite_id: [u8; 16]) -> Result<()> {
+        self.commit_publish([Action::RevokeInvite { invite_id }], false, false)
     }
 
-    pub fn accept_join_request(self: &Arc<Self>, pubkey: PublicKey) -> Result<()> {
+    pub(crate) fn accept_join_request(self: &Arc<Self>, pubkey: PublicKey) -> Result<()> {
         let req = self
             .gov
             .pending
@@ -285,26 +266,25 @@ impl Node {
             .context("Join request no longer pending")?;
         let key = req.route_key;
         self.gov.route_key.validate(key)?;
-        self.commit_actions([
-            Action::AcceptMember {
-                member: req.pubkey,
-                display_name: req.display_name,
-                device_name: "Primary device".into(),
-                invite_id: req.invite_id,
-            },
-            Action::BindRoute {
-                device: pubkey,
-                key,
-            },
-        ])?;
-        self.disconnect_inactive();
-        self.broadcast_governance();
-        self.schedule_peers();
-        (self.received)(Update::Governance);
-        Ok(())
+        self.commit_publish(
+            [
+                Action::AcceptMember {
+                    member: req.pubkey,
+                    display_name: req.display_name,
+                    device_name: "Primary device".into(),
+                    invite_id: req.invite_id,
+                },
+                Action::BindRoute {
+                    device: pubkey,
+                    key,
+                },
+            ],
+            true,
+            true,
+        )
     }
 
-    pub fn decline_join_request(self: &Arc<Self>, pubkey: PublicKey) -> Result<()> {
+    pub(crate) fn decline_join_request(self: &Arc<Self>, pubkey: PublicKey) -> Result<()> {
         WorkspaceStore::open_existing(&self.path)?.remove_pending_join_request(&pubkey)?;
         self.gov.pending.write().unwrap().remove(&pubkey);
         if let Some(waiter) = self.gov.waiters.lock().unwrap().remove(&pubkey) {
@@ -315,7 +295,7 @@ impl Node {
     }
 
     /// Generates a short-lived code/QR to link another device to our own account.
-    pub fn create_device_link(self: &Arc<Self>) -> Result<LinkCode> {
+    pub(crate) fn create_device_link(self: &Arc<Self>) -> Result<LinkCode> {
         let relay = self.router.relay_url();
         ensure!(!relay.is_empty(), "Configure a relay server address first");
         let (ws_id, owner_pin, user_id) = {
@@ -343,7 +323,7 @@ impl Node {
     }
 
     /// Approves a pending device link request for our account and appends `Action::LinkDevice`.
-    pub fn approve_device_link(self: &Arc<Self>, device: PublicKey) -> Result<()> {
+    pub(crate) fn approve_device_link(self: &Arc<Self>, device: PublicKey) -> Result<()> {
         let req = self
             .gov
             .pending_links
@@ -372,14 +352,11 @@ impl Node {
         if let Some(waiter) = self.gov.link_waiters.lock().unwrap().remove(&device) {
             let _ = waiter.try_send(JoinDecision::Accepted);
         }
-        self.disconnect_inactive();
-        self.broadcast_governance();
-        self.schedule_peers();
-        (self.received)(Update::Governance);
+        self.publish_governance(true, true);
         Ok(())
     }
 
-    pub fn decline_device_link(self: &Arc<Self>, device: PublicKey) -> Result<()> {
+    pub(crate) fn decline_device_link(self: &Arc<Self>, device: PublicKey) -> Result<()> {
         self.gov.pending_links.write().unwrap().remove(&device);
         if let Some(waiter) = self.gov.link_waiters.lock().unwrap().remove(&device) {
             let _ = waiter.try_send(JoinDecision::Declined);
@@ -388,49 +365,63 @@ impl Node {
         Ok(())
     }
 
-    pub fn revoke_device(self: &Arc<Self>, user: UserId, device: PublicKey) -> Result<()> {
-        self.commit_actions([Action::RevokeDevice { user, device }])?;
-        self.disconnect_inactive();
-        self.broadcast_governance();
-        (self.received)(Update::Governance);
-        Ok(())
+    pub(crate) fn revoke_device(self: &Arc<Self>, user: UserId, device: PublicKey) -> Result<()> {
+        self.commit_publish([Action::RevokeDevice { user, device }], true, false)
     }
 
-    pub fn set_member_permissions(
+    pub(crate) fn set_member_permissions(
         self: &Arc<Self>,
         user: UserId,
         permissions: Permissions,
     ) -> Result<()> {
-        self.commit_actions([Action::SetPermissions { user, permissions }])?;
-        self.broadcast_governance();
-        (self.received)(Update::Governance);
-        Ok(())
+        self.commit_publish([Action::SetPermissions { user, permissions }], false, false)
     }
 
-    pub fn remove_member(self: &Arc<Self>, user: UserId) -> Result<()> {
-        self.commit_actions([Action::RemoveMember { user }])?;
-        self.disconnect_inactive();
-        self.broadcast_governance();
-        (self.received)(Update::Governance);
-        Ok(())
+    pub(crate) fn remove_member(self: &Arc<Self>, user: UserId) -> Result<()> {
+        self.commit_publish([Action::RemoveMember { user }], true, false)
     }
 
-    pub fn set_display_name(self: &Arc<Self>, name: String) -> Result<()> {
+    pub(crate) fn set_display_name(self: &Arc<Self>, name: String) -> Result<()> {
         let user = self
             .local_user_id()
             .context("Local device is not active in this workspace")?;
-        self.commit_actions([Action::SetDisplayName {
-            user,
-            display_name: name,
-        }])?;
-        self.broadcast_governance();
-        (self.received)(Update::Governance);
-        Ok(())
+        self.commit_publish(
+            [Action::SetDisplayName {
+                user,
+                display_name: name,
+            }],
+            false,
+            false,
+        )
     }
 
     fn broadcast_governance(&self) {
         self.router.refresh_routes();
         self.gov.changed.notify(usize::MAX);
+    }
+
+    /// Announces a committed governance change: optionally reap memberships or
+    /// reschedule peers, broadcast to replicas, then notify the UI.
+    fn publish_governance(&self, disconnect: bool, schedule: bool) {
+        if disconnect {
+            self.disconnect_inactive();
+        }
+        self.broadcast_governance();
+        if schedule {
+            self.schedule_peers();
+        }
+        (self.received)(Update::Governance);
+    }
+
+    fn commit_publish(
+        &self,
+        actions: impl IntoIterator<Item = Action>,
+        disconnect: bool,
+        schedule: bool,
+    ) -> Result<()> {
+        self.commit_actions(actions)?;
+        self.publish_governance(disconnect, schedule);
+        Ok(())
     }
 
     pub(super) fn disconnect_peer(&self, peer: PeerId) {

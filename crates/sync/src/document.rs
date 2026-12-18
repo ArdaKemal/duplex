@@ -1,6 +1,6 @@
 //! One open text document. Only peers with the same initial content share a
 //! Yrs history. A newly opened, untouched checkpoint may join a running history.
-use crate::{EditPayload, LiveEdit};
+use crate::LiveEdit;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{ops::Range, sync::{Arc, Mutex}};
@@ -159,11 +159,11 @@ impl LiveDocument {
             path: path.to_owned(),
             revision: self.sequence,
             base_hash: self.seed,
-            payload: EditPayload::Shared(SessionMessage {
+            message: SessionMessage {
                 session: self.doc.client_id().get(),
                 cursor: self.anchors(selection),
                 operation,
-            }),
+            },
         }
     }
 
@@ -205,9 +205,7 @@ impl LiveDocument {
     }
 
     pub fn receive(&mut self, edit: &LiveEdit) -> Result<Received> {
-        let EditPayload::Shared(message) = &edit.payload else {
-            anyhow::bail!("This peer needs to update Duplex for live editing");
-        };
+        let message = &edit.message;
         let mut received = Received { session: message.session, ..Default::default() };
         if self.seed != edit.base_hash {
             match &message.operation {

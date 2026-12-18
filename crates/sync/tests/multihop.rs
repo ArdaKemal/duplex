@@ -2,7 +2,7 @@ use anyhow::Result;
 use duplex_chat::Chat;
 use duplex_core::Uuid;
 use duplex_governance::{Action, Ledger};
-use duplex_sync::{Identity, Node, Runtime, wrap_socket};
+use duplex_sync::{Identity, Node, Runtime};
 use std::{fs, sync::Arc, time::Duration};
 mod common;
 use common::{ThreadRuntime, wait_until};
@@ -35,7 +35,6 @@ fn signed_metadata_survives_an_offline_author_and_an_indirect_edit() -> Result<(
         let node = Node::bind(
             "127.0.0.1:0".parse()?,
             identity,
-            vec![],
             path,
             rt.clone(),
             |_| {},
@@ -48,7 +47,7 @@ fn signed_metadata_survives_an_offline_author_and_an_indirect_edit() -> Result<(
     let c = bind("c.db", carol)?;
     let connect = |from: &Arc<Node>, to: &Arc<Node>| -> Result<()> {
         let addr = to.address()?;
-        let pin = to.local_public_key().pin();
+        let pin = to.changes().local_public_key().unwrap().pin();
         let node = from.clone();
         rt.spawn(Box::pin(async move {
             let _ = node.connect(addr, pin).await;
@@ -77,7 +76,12 @@ fn signed_metadata_survives_an_offline_author_and_an_indirect_edit() -> Result<(
     connect(&c, &b)?;
     assert!(wait_until(wait, || has(&dest, "new body")));
     assert!(!c.changes().online(alice_id));
-    assert_eq!(dest.cursor(alice_id)?, middle.cursor(alice_id)?);
+    assert!(
+        wait_until(wait, || dest.cursor(alice_id).unwrap() == middle.cursor(alice_id).unwrap()),
+        "direct cursor {} did not catch up to indirect cursor {}",
+        dest.cursor(alice_id).unwrap(),
+        middle.cursor(alice_id).unwrap()
+    );
     b.close();
     c.close();
     drop((source, middle, dest));

@@ -127,7 +127,7 @@ impl Node {
                     return;
                 }
                 let pin = pubkey.pin();
-                if !node.gov.is_trusted(&pin) && !node.gov.can_bootstrap(&pin) {
+                if !node.gov.is_trusted(&pin) {
                     connection.close(403u32.into(), b"untrusted");
                     return;
                 }
@@ -140,10 +140,7 @@ impl Node {
 
     pub async fn connect(self: &Arc<Self>, addr: SocketAddr, pin: Pin) -> Result<()> {
         let virtual_peer = relay_socket::is_virtual_addr(addr);
-        ensure!(
-            self.gov.is_trusted(&pin) || (!virtual_peer && self.gov.can_bootstrap(&pin)),
-            "Unknown peer"
-        );
+        ensure!(self.gov.is_trusted(&pin), "Unknown peer");
         let config = if virtual_peer {
             self.identity.client_peer(pin)?
         } else {
@@ -176,13 +173,7 @@ impl Node {
             .context("Missing peer key")?;
         let key = identity.first().context("Empty peer key")?;
         let pin = blake3::hash(key);
-        let local_pair = !relay_socket::is_virtual_addr(connection.remote_address())
-            && self.gov.can_bootstrap(&pin);
-        ensure!(
-            local_pair || self.gov.is_trusted(&pin),
-            "Peer authentication failed"
-        );
-        let remote_key = PublicKey::from_spki(key)?;
+        ensure!(self.gov.is_trusted(&pin), "Peer authentication failed");
         let peer = peer_id(&pin);
         let me = peer_id(&self.identity.fingerprint());
         let mut reader = WorkspaceStore::open_existing(&self.path)?.known_as(me);
@@ -194,12 +185,6 @@ impl Node {
             } else {
                 connection.accept_bi().await?
             };
-            send.write_all(&self.gov.route_key.public).await?;
-            let mut route_key = [0; 32];
-            recv.read_exact(&mut route_key).await?;
-            if local_pair {
-                self.pair_device(remote_key, route_key)?;
-            }
             ensure!(self.gov.is_trusted(&pin), "Peer authorization changed");
             send.write_all(reader.workspace().0.as_bytes()).await?;
             send.write_all(&reader.cursor(peer)?.to_be_bytes()).await?;
@@ -210,37 +195,28 @@ impl Node {
             reader.bind_workspace(peer, Uuid::from_bytes(remote))?;
             let after = i64::from_be_bytes(cursor);
             ensure!(after >= 0, "Invalid revision");
-            let checkpoint = self.exchange_checkpoints(&mut send, &mut recv, pin).await?;
-            let governance = if let Some(cursor) = checkpoint {
-                let mut output = connection.open_uni().await?;
-                output.write_all(&[0x47]).await?;
-                let mut input = connection.accept_uni().await?;
-                let mut tag = [0; 1];
-                input.read_exact(&mut tag).await?;
-                ensure!(tag == [0x47], "Missing governance stream");
-                let replication = self
-                    .exchange_cursors(&mut reader, &mut send, &mut recv)
-                    .await?;
-                Some((cursor, output, input, replication))
-            } else {
-                None
-            };
-            anyhow::Ok((send, recv, after, governance))
+            let cursor = self.exchange_checkpoints(&mut send, &mut recv, pin).await?;
+            let mut output = connection.open_uni().await?;
+            output.write_all(&[0x47]).await?;
+            let mut input = connection.accept_uni().await?;
+            let mut tag = [0; 1];
+            input.read_exact(&mut tag).await?;
+            ensure!(tag == [0x47], "Missing governance stream");
+            let replication = self
+                .exchange_cursors(&mut reader, &mut send, &mut recv)
+                .await?;
+            anyhow::Ok((send, recv, after, (cursor, output, input, replication)))
         };
-        let (send, recv, after, governance) = future::race(handshake, async {
-            async_io::Timer::after(Duration::from_secs(10)).await;
-            anyhow::bail!("Sync handshake timed out")
-        })
+        let (send, recv, after, governance) = crate::wire::with_timeout(
+            Duration::from_secs(10),
+            "Sync handshake timed out",
+            handshake,
+        )
         .await?;
-        let _online = self.register(peer, connection, governance.is_some())?;
+        let _online = self.register(peer, connection, true)?;
         ensure!(self.gov.is_trusted(&pin), "Revoked before registration");
         self.send_initial_activity(connection).await;
-        let (frontier, governance) = match governance {
-            Some((cursor, output, input, frontier)) => {
-                (Some(frontier), Some((cursor, output, input)))
-            }
-            None => (None, None),
-        };
+        let (cursor, output, input, frontier) = governance;
         let replication =
             self.replicate(&mut writer, &mut reader, send, recv, peer, after, frontier);
         let sync = future::race(
@@ -250,10 +226,6 @@ impl Node {
             ),
             replication,
         );
-        if let Some((cursor, output, input)) = governance {
-            future::race(sync, self.sync_governance(pin, cursor, output, input)).await
-        } else {
-            sync.await
-        }
+        future::race(sync, self.sync_governance(pin, cursor, output, input)).await
     }
 }

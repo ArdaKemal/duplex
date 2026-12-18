@@ -36,6 +36,7 @@ serde_json = "1"
 toml = "0.8"
 
 [dev-dependencies]
+duplex-governance.workspace = true
 duplex-relay.workspace = true
 gpui = { version = "=0.3.0", features = ["test-support"] }
 tempfile = "3"

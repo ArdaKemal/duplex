@@ -21,7 +21,7 @@ Themes are defined in TOML using the same schema for built-in and custom palette
 - **Duplex** ([`duplex.toml`](crates/app/themes/duplex.toml), default): dark obsidian tray with charcoal panels, graphite primary actions, and high-contrast ink.
 - **Zen Inspired** ([`zen-inspired.toml`](crates/app/themes/zen-inspired.toml)): warm oatmeal paper stage (`#E9E4D8`), cream sheets (`#F4EFE4`), and ink-black primary actions (`#2E2E2E`).
 - **Chalk** ([`chalk.toml`](crates/app/themes/chalk.toml)): cool blue-gray paper stage (`#F3F7FC`), bright paper sheets (`#F9FCFF`), and slate primary actions (`#101723`).
-- **Custom themes**: drop `.toml` files into `%LOCALAPPDATA%\Duplex\themes\`. Set `base = "duplex" | "zen-inspired" | "chalk"`, optional `mode = "dark" | "light"`, and override any keys under `[surface]`, `[border]`, `[text]`, `[accent]`, or `[semantic]`.
+- **Custom themes**: drop `.toml` files into the `themes` folder in Duplex's app data directory (`%LOCALAPPDATA%\Duplex` on Windows, `~/Library/Application Support/Duplex` on macOS, `$XDG_DATA_HOME/Duplex` or `~/.local/share/Duplex` on Linux). Set `base = "duplex" | "zen-inspired" | "chalk"`, optional `mode = "dark" | "light"`, and override any keys under `[surface]`, `[border]`, `[text]`, `[accent]`, or `[semantic]`.
 
 All three built-in themes follow the same stepped surface elevation, quiet ink-like primary actions (`accent::action_foreground()` on `accent::action()`), and WCAG AA (>= 4.5:1) / primary action (>= 7:1) contrast guarantees. Light themes soften shadows and darken project/avatar hues so they stay legible on paper surfaces.
 

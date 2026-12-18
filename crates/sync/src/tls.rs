@@ -1,7 +1,6 @@
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use duplex_governance::{PublicKey, Signer};
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
-use rcgen::{KeyPair, PKCS_ED25519, PublicKeyData};
 use rustls::{
     DigitallySignedStruct, DistinguishedName, Error, SignatureScheme,
     client::{
@@ -30,10 +29,10 @@ pub(crate) const PEER_ALPN: &[u8] = b"duplex/peer/1";
 
 impl Identity {
     pub fn load(path: &Path) -> Result<Self> {
-        let der = match fs::read(path) {
-            Ok(bytes) => bytes,
+        let (signer, der) = match fs::read(path) {
+            Ok(bytes) => (Arc::new(Signer::from_pkcs8(&bytes)?), bytes),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let bytes = KeyPair::generate_for(&PKCS_ED25519)?.serialize_der();
+                let (signer, bytes) = Signer::generate()?;
                 let mut options = fs::OpenOptions::new();
                 #[cfg(unix)]
                 {
@@ -43,21 +42,15 @@ impl Identity {
                 let mut file = options.write(true).create_new(true).open(path)?;
                 file.write_all(&bytes)?;
                 file.sync_all()?;
-                bytes
+                (Arc::new(signer), bytes)
             }
             Err(e) => return Err(e.into()),
         };
-        let signer = Arc::new(Signer::from_pkcs8(&der)?);
+        let spki = signer.public_key().spki();
         let der = PrivatePkcs8KeyDer::from(der);
-        let pair = KeyPair::from_pkcs8_der_and_sign_algo(&der, &PKCS_ED25519)?;
-        let spki = pair.subject_public_key_info();
-        ensure!(
-            spki.as_slice() == signer.public_key().spki().as_slice(),
-            "Ed25519 SPKI mismatch"
-        );
         let key = aws_lc_rs::sign::any_supported_type(&der.into())?;
         Ok(Self {
-            cert: Arc::new(CertifiedKey::new(vec![spki.into()], key)),
+            cert: Arc::new(CertifiedKey::new(vec![spki.to_vec().into()], key)),
             signer,
         })
     }
@@ -85,26 +78,6 @@ impl Identity {
                 self.cert.clone(),
             )));
         tls.alpn_protocols = vec![ALPN.to_vec(), PEER_ALPN.to_vec()];
-        tls.send_tls13_tickets = 0;
-        tls.ignore_client_order = true;
-        let mut cfg = quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
-        cfg.transport_config(transport());
-        Ok(cfg)
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn server(&self, pins: Vec<Pin>) -> Result<quinn::ServerConfig> {
-        ensure!(
-            !pins.contains(&self.fingerprint()),
-            "Cannot pair with this device"
-        );
-        let mut tls = rustls::ServerConfig::builder_with_provider(provider())
-            .with_protocol_versions(&[&rustls::version::TLS13])?
-            .with_client_cert_verifier(Arc::new(Trusted(pins)))
-            .with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(
-                self.cert.clone(),
-            )));
-        tls.alpn_protocols = vec![ALPN.to_vec()];
         tls.send_tls13_tickets = 0;
         tls.ignore_client_order = true;
         let mut cfg = quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));

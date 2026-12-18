@@ -9,7 +9,7 @@ use std::{
     path::Path,
     pin::Pin,
     sync::Arc,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 struct GpuiRuntime(BackgroundExecutor, async_channel::Receiver<()>);
@@ -35,7 +35,7 @@ impl Runtime for GpuiRuntime {
         Box::pin(duplex_sync::Timer::at(t))
     }
     fn wrap_udp_socket(&self, socket: UdpSocket) -> io::Result<Arc<dyn AsyncUdpSocket>> {
-        duplex_sync::wrap_socket(socket)
+        duplex_sync::SmolRuntime.wrap_udp_socket(socket)
     }
 }
 
@@ -61,8 +61,6 @@ pub fn start(
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e.into()),
     };
-    let mut trusted = std::collections::HashSet::new();
-    let mut targets = Vec::new();
     let mut bind = SocketAddr::from(([0, 0, 0, 0], if primary { 47838 } else { 0 }));
     let mut explicit_bind = false;
     let mut relay: Option<String> = None;
@@ -79,23 +77,16 @@ pub fn start(
         } else if first == "relay" {
             relay = Some(fields.next().context("Missing relay address")?.to_owned());
         } else {
-            let pin = duplex_sync::Pin::from_hex(first)?;
-            ensure!(trusted.insert(pin), "Duplicate peer");
-
-            if let Some(addr) = fields.next() {
-                targets.push((addr.parse()?, pin));
-            }
+            ensure!(false, "Unknown directive in peers.txt: {first}");
         }
         ensure!(fields.next().is_none(), "Unexpected field in peers.txt");
     }
-    let trusted_vec: Vec<_> = trusted.into_iter().collect();
     let (lifetime, stop) = async_channel::bounded(1);
     let runtime = Arc::new(GpuiRuntime(executor.clone(), stop));
     let db_path = dir.join(super::DATABASE);
     let node = match Node::bind_with_options(
         bind,
         identity.clone(),
-        trusted_vec.clone(),
         relay.clone(),
         None,
         db_path.clone(),
@@ -116,7 +107,6 @@ pub fn start(
             Node::bind_with_options(
                 "0.0.0.0:0".parse()?,
                 identity,
-                trusted_vec,
                 relay,
                 None,
                 db_path,
@@ -129,18 +119,6 @@ pub fn start(
         Err(e) => return Err(e),
     };
     runtime.spawn(Box::pin(node.clone().listen()));
-    for (addr, pin) in targets {
-        let node = node.clone();
-        let clock = executor.clone();
-        runtime.spawn(Box::pin(async move {
-            loop {
-                if let Err(e) = node.connect(addr, pin).await {
-                    duplex_core::log_warn!("network", "Peer {addr}: {e:#}");
-                }
-                clock.timer(Duration::from_secs(3)).await;
-            }
-        }));
-    }
     Ok(Connection {
         changes: node.changes(),
         _lifetime: lifetime,

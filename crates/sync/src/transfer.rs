@@ -16,10 +16,11 @@ impl Node {
             let (send, recv) = c.accept_bi().await?;
             let path = self.path.clone();
             self.runtime.spawn(Box::pin(async move {
-                let _ = future::race(upload(path, send, recv), async {
-                    Timer::after(Duration::from_secs(1800)).await;
-                    anyhow::bail!("Upload expired")
-                })
+                let _ = crate::wire::with_timeout(
+                    Duration::from_secs(1800),
+                    "Upload expired",
+                    upload(path, send, recv),
+                )
                 .await;
             }));
         }
@@ -107,10 +108,11 @@ impl Changes {
             let mut available = HashSet::new();
             let mut complete = true;
             for batch in hashes.chunks(PROBE_BATCH) {
-                let reply = future::race(probe(&conn, batch), async {
-                    Timer::after(Duration::from_secs(3)).await;
-                    anyhow::bail!("Availability query timed out")
-                })
+                let reply = crate::wire::with_timeout(
+                    Duration::from_secs(3),
+                    "Availability query timed out",
+                    probe(&conn, batch),
+                )
                 .await;
                 let Ok(reply) = reply else {
                     complete = false;

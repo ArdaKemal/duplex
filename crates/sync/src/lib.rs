@@ -7,10 +7,10 @@ mod relay_socket;
 mod rendezvous;
 mod replication;
 mod session;
-mod socket;
 mod tls;
 mod transfer;
 mod typing;
+mod wire;
 
 pub use async_io::Timer;
 pub use document::{
@@ -23,9 +23,8 @@ pub use duplex_governance::{
 };
 pub use duplex_storage::PendingJoinRequest;
 pub use governance::{JoinStatus, PendingLinkRequest};
-pub use live::{EditPayload, IncomingEdit, LiveEdit, PeerActivity, apply_edit, compute_edit};
-pub use quinn::{AsyncTimer, AsyncUdpSocket, Runtime};
-pub use socket::wrap_socket;
+pub use live::{IncomingEdit, LiveEdit, PeerActivity};
+pub use quinn::{AsyncTimer, AsyncUdpSocket, Runtime, SmolRuntime};
 pub use tls::{Identity, Pin};
 pub use transfer::Progress;
 pub use typing::typing_topic;
@@ -98,29 +97,23 @@ impl Node {
     pub fn bind(
         addr: SocketAddr,
         identity: Identity,
-        trusted: Vec<Pin>,
         path: PathBuf,
         runtime: Arc<dyn Runtime>,
         received: impl Fn(Update) + Send + Sync + 'static,
     ) -> Result<Arc<Self>> {
-        Self::bind_with_options(addr, identity, trusted, None, None, path, runtime, received)
+        Self::bind_with_options(addr, identity, None, None, path, runtime, received)
     }
 
     #[allow(clippy::too_many_arguments)]
     pub fn bind_with_options(
         addr: SocketAddr,
         identity: Identity,
-        trusted: Vec<Pin>,
         relay_override: Option<String>,
         default_owner_name: Option<String>,
         path: PathBuf,
         runtime: Arc<dyn Runtime>,
         received: impl Fn(Update) + Send + Sync + 'static,
     ) -> Result<Arc<Self>> {
-        ensure!(
-            !trusted.contains(&identity.fingerprint()),
-            "Cannot pair with this device"
-        );
         let mut db = WorkspaceStore::open(&path)?;
         let owner_name = default_owner_name
             .filter(|s| !s.trim().is_empty())
@@ -170,7 +163,6 @@ impl Node {
         let received: Arc<dyn Fn(Update) + Send + Sync> = Arc::new(received);
         let gov = governance::GovernanceHub::new(
             ledger,
-            trusted,
             identity.public_key(),
             route_key,
             pending,

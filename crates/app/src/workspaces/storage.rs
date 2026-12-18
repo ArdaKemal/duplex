@@ -74,7 +74,8 @@ pub(super) fn load(
         None if expected.is_none() => None,
         None => return Ok(None),
     };
-    let (tx, updates) = async_channel::bounded(16);
+    // Unbounded: dropping an update can hide a message until the next refresh.
+    let (tx, updates) = async_channel::unbounded();
     let (connection, error) = match network::start(dir, expected.is_none(), executor, tx) {
         Ok(connection) => (Some(connection), None),
         Err(e) => (None, Some(format!("Peer connection failed - {e:#}"))),
@@ -121,11 +122,15 @@ pub(super) fn create(root: &Path, name: &str, owner: &str) -> Result<(PathBuf, U
         let mut db = Chat::open(staging.join(DATABASE))?;
         db.set_workspace_name(name)?;
         let identity = Identity::load(&staging.join("identity.pk8"))?;
-        db.ensure_governance(
-            identity.signer(),
-            owner,
-            &std::env::var("COMPUTERNAME").unwrap_or_default(),
-        )?;
+        let device_name = ["COMPUTERNAME", "HOSTNAME"]
+            .iter()
+            .find_map(|var| {
+                std::env::var(var)
+                    .ok()
+                    .filter(|value| !value.trim().is_empty())
+            })
+            .unwrap_or_else(|| "Primary device".to_owned());
+        db.ensure_governance(identity.signer(), owner, &device_name)?;
         db.workspace().0
     };
     let dir = folder.join(id.to_string());

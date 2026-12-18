@@ -157,7 +157,11 @@ fn font_options(default_name: Option<SharedString>, installed: &[String]) -> Vec
         .filter(|n| !n.starts_with('.'))
         .cloned()
         .collect();
-    names.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
+    names.sort_by(|a, b| {
+        a.to_lowercase()
+            .cmp(&b.to_lowercase())
+            .then_with(|| a.cmp(b))
+    });
     names.dedup();
 
     let mut items = Vec::with_capacity(names.len() + 1);
@@ -176,7 +180,11 @@ fn font_options(default_name: Option<SharedString>, installed: &[String]) -> Vec
 
 fn selected_font_index(items: &[FontOption], current: Option<&str>) -> IndexPath {
     let row = current
-        .and_then(|target| items.iter().position(|item| item.value.as_deref() == Some(target)))
+        .and_then(|target| {
+            items
+                .iter()
+                .position(|item| item.value.as_deref() == Some(target))
+        })
         .unwrap_or(0);
     IndexPath::default().row(row)
 }
@@ -192,14 +200,16 @@ impl View {
             ui.themes = available_themes(&self.data_dir);
             let current = self.changes.relay_url();
             if ui.relay.read(cx).value() != current {
-                ui.relay.update(cx, |s, cx| s.set_value(current, window, cx));
+                ui.relay
+                    .update(cx, |s, cx| s.set_value(current, window, cx));
             }
         } else {
             let installed = cx.text_system().all_font_names();
             let ui_items = font_options(default_ui_font(&installed), &installed);
             let ui_index = selected_font_index(&ui_items, self.app_settings.ui_font.as_deref());
             let mono_items = font_options(default_mono_font(&installed), &installed);
-            let mono_index = selected_font_index(&mono_items, self.app_settings.mono_font.as_deref());
+            let mono_index =
+                selected_font_index(&mono_items, self.app_settings.mono_font.as_deref());
 
             let ui_select = cx.new(|cx| {
                 SelectState::new(SearchableVec::new(ui_items), Some(ui_index), window, cx)
@@ -279,7 +289,14 @@ impl View {
                 agent_model,
                 agent_api_key: agent_key,
                 error: None,
-                _subs: vec![s_ui, s_mono, s_relay, s_agent_url, s_agent_model, s_agent_key],
+                _subs: vec![
+                    s_ui,
+                    s_mono,
+                    s_relay,
+                    s_agent_url,
+                    s_agent_model,
+                    s_agent_key,
+                ],
             });
         }
 
@@ -298,7 +315,8 @@ impl View {
             return div();
         };
 
-        let (relay_url, relay_connected) = (self.changes.relay_url(), self.changes.relay_connected());
+        let (relay_url, relay_connected) =
+            (self.changes.relay_url(), self.changes.relay_connected());
         let (dot_color, status_text, status_color) = if relay_url.is_empty() {
             (text::disabled(), "Not set", text::muted())
         } else if relay_connected {
@@ -346,10 +364,11 @@ impl View {
             )
             .child(div().flex_1())
             .child(
-                icon_button_small("close-settings", ICON_CLOSE, "Close", Paint::quiet())
-                    .on_click(cx.listener(|v, _, w, cx| {
+                icon_button_small("close-settings", ICON_CLOSE, "Close", Paint::quiet()).on_click(
+                    cx.listener(|v, _, w, cx| {
                         v.run(Command::ShowBoard, w, cx);
-                    })),
+                    }),
+                ),
             );
 
         let rail = div()
@@ -375,9 +394,11 @@ impl View {
                         }
                         cx.notify();
                     }))
-                    .child(
-                        icon(cat.icon()).color(if active { accent::base() } else { text::muted() }),
-                    )
+                    .child(icon(cat.icon()).color(if active {
+                        accent::base()
+                    } else {
+                        text::muted()
+                    }))
                     .child(cat.label())
             }));
 
@@ -393,128 +414,137 @@ impl View {
             })
             .unwrap_or(BuiltInTheme::Duplex.id());
 
-        let theme_cards = div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .children(ui.themes.iter().enumerate().map(|(ix, theme)| {
-                let selected = theme.id == active_theme_id;
-                let id = theme.id.clone();
-                let p = theme.palette;
-                let preview = div()
-                    .w_full()
-                    .h(px(46.))
-                    .rounded(radius::CONTROL)
-                    .overflow_hidden()
-                    .border_1()
-                    .border_color(p.border_default)
-                    .bg(p.canvas)
-                    .flex()
-                    .child(
-                        div()
-                            .w(px(30.))
-                            .h_full()
-                            .bg(p.sidebar)
-                            .border_r_1()
-                            .border_color(p.border_subtle)
-                            .p(px(5.))
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .child(div().h(px(4.)).w(px(16.)).rounded(px(2.)).bg(p.text_muted))
-                            .child(div().h(px(4.)).w(px(12.)).rounded(px(2.)).bg(p.border_strong)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .h_full()
-                            .p(px(6.))
-                            .flex()
-                            .items_center()
-                            .child(
-                                div()
-                                    .w_full()
-                                    .h_full()
-                                    .rounded(px(4.))
-                                    .bg(p.node)
-                                    .border_1()
-                                    .border_color(p.border_pane_active)
-                                    .px(px(6.))
-                                    .py(px(5.))
-                                    .flex()
-                                    .flex_col()
-                                    .justify_between()
-                                    .child(
-                                        div()
-                                            .h(px(4.))
-                                            .w(px(42.))
-                                            .rounded(px(2.))
-                                            .bg(p.text_primary),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .child(
-                                                div()
-                                                    .h(px(3.))
-                                                    .w(px(28.))
-                                                    .rounded(px(2.))
-                                                    .bg(p.text_muted),
-                                            )
-                                            .child(
-                                                div()
-                                                    .h(px(7.))
-                                                    .w(px(16.))
-                                                    .rounded(px(2.))
-                                                    .bg(p.accent_action),
-                                            ),
-                                    ),
-                            ),
-                    );
-
-                let paint = if selected {
-                    Paint::current_workspace()
-                } else {
-                    Paint::workspace_card()
-                };
-                control(("theme-option", ix), paint)
-                    .w(px(156.))
-                    .p_2()
-                    .rounded(radius::POPOVER)
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        v.set_theme(id.clone(), cx);
-                    }))
-                    .child(preview)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .type_style(Type::Nav)
-                                    .text_color(text::primary())
-                                    .child(theme.name.clone()),
-                            )
-                            .when(selected, |d| d.child(icon(ICON_CHECK).sized(13.).color(accent::base())))
-                            .when(!selected && theme.is_custom, |d| {
-                                d.child(
+        let theme_cards =
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .children(ui.themes.iter().enumerate().map(|(ix, theme)| {
+                    let selected = theme.id == active_theme_id;
+                    let id = theme.id.clone();
+                    let p = theme.palette;
+                    let preview = div()
+                        .w_full()
+                        .h(px(46.))
+                        .rounded(radius::CONTROL)
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(p.border_default)
+                        .bg(p.canvas)
+                        .flex()
+                        .child(
+                            div()
+                                .w(px(30.))
+                                .h_full()
+                                .bg(p.sidebar)
+                                .border_r_1()
+                                .border_color(p.border_subtle)
+                                .p(px(5.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.))
+                                .child(div().h(px(4.)).w(px(16.)).rounded(px(2.)).bg(p.text_muted))
+                                .child(
                                     div()
-                                        .type_style(Type::Status)
-                                        .text_color(text::muted())
-                                        .child("Custom"),
+                                        .h(px(4.))
+                                        .w(px(12.))
+                                        .rounded(px(2.))
+                                        .bg(p.border_strong),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .h_full()
+                                .p(px(6.))
+                                .flex()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .h_full()
+                                        .rounded(px(4.))
+                                        .bg(p.node)
+                                        .border_1()
+                                        .border_color(p.border_pane_active)
+                                        .px(px(6.))
+                                        .py(px(5.))
+                                        .flex()
+                                        .flex_col()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .h(px(4.))
+                                                .w(px(42.))
+                                                .rounded(px(2.))
+                                                .bg(p.text_primary),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .child(
+                                                    div()
+                                                        .h(px(3.))
+                                                        .w(px(28.))
+                                                        .rounded(px(2.))
+                                                        .bg(p.text_muted),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .h(px(7.))
+                                                        .w(px(16.))
+                                                        .rounded(px(2.))
+                                                        .bg(p.accent_action),
+                                                ),
+                                        ),
+                                ),
+                        );
+
+                    let paint = if selected {
+                        Paint::current_workspace()
+                    } else {
+                        Paint::workspace_card()
+                    };
+                    control(("theme-option", ix), paint)
+                        .w(px(156.))
+                        .p_2()
+                        .rounded(radius::POPOVER)
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            v.set_theme(id.clone(), cx);
+                        }))
+                        .child(preview)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .type_style(Type::Nav)
+                                        .text_color(text::primary())
+                                        .child(theme.name.clone()),
                                 )
-                            }),
-                    )
-            }));
+                                .when(selected, |d| {
+                                    d.child(icon(ICON_CHECK).sized(13.).color(accent::base()))
+                                })
+                                .when(!selected && theme.is_custom, |d| {
+                                    d.child(
+                                        div()
+                                            .type_style(Type::Status)
+                                            .text_color(text::muted())
+                                            .child("Custom"),
+                                    )
+                                }),
+                        )
+                }));
 
         let font_sample = |sample: &'static str| {
             div()
@@ -524,76 +554,73 @@ impl View {
                 .text_color(text::secondary())
                 .child(sample)
         };
-        let content = match ui.category {
-            SettingsCategory::Appearance => div()
-                .flex()
-                .flex_col()
-                .gap_4()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(field_label("Theme"))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .child(
-                                            icon_button_small(
-                                                "open-themes-dir",
-                                                ICON_FOLDER,
-                                                "Open themes folder",
-                                                Paint::quiet(),
+        let content =
+            match ui.category {
+                SettingsCategory::Appearance => div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(field_label("Theme"))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(
+                                                icon_button_small(
+                                                    "open-themes-dir",
+                                                    ICON_FOLDER,
+                                                    "Open themes folder",
+                                                    Paint::quiet(),
+                                                )
+                                                .on_click(cx.listener(|v, _, _, cx| {
+                                                    v.open_themes_dir(cx);
+                                                })),
                                             )
-                                            .on_click(cx.listener(|v, _, _, cx| {
-                                                v.open_themes_dir(cx);
-                                            })),
-                                        )
-                                        .child(
-                                            icon_button_small(
-                                                "reload-themes",
-                                                ICON_REFRESH,
-                                                "Reload themes",
-                                                Paint::quiet(),
-                                            )
-                                            .on_click(cx.listener(|v, _, _, cx| {
-                                                v.reload_themes(cx);
-                                            })),
-                                        ),
-                                ),
-                        )
-                        .child(theme_cards),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(field_label("UI font"))
-                        .child(font_field(&ui.ui_font))
-                        .child(font_sample("The quick brown fox jumps over the lazy dog.")),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(field_label("Monospace font"))
-                        .child(font_field(&ui.mono_font))
-                        .child(font_sample("let scale = 1.0 / 256.0;").mono(cx)),
-                ),
-            SettingsCategory::Network => div()
-                .flex()
-                .flex_col()
-                .gap_4()
-                .child(
+                                            .child(
+                                                icon_button_small(
+                                                    "reload-themes",
+                                                    ICON_REFRESH,
+                                                    "Reload themes",
+                                                    Paint::quiet(),
+                                                )
+                                                .on_click(cx.listener(|v, _, _, cx| {
+                                                    v.reload_themes(cx);
+                                                })),
+                                            ),
+                                    ),
+                            )
+                            .child(theme_cards),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(field_label("UI font"))
+                            .child(font_field(&ui.ui_font))
+                            .child(font_sample("The quick brown fox jumps over the lazy dog.")),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(field_label("Monospace font"))
+                            .child(font_field(&ui.mono_font))
+                            .child(font_sample("let scale = 1.0 / 256.0;").mono(cx)),
+                    ),
+                SettingsCategory::Network => div().flex().flex_col().gap_4().child(
                     div()
                         .flex()
                         .flex_col()
@@ -617,35 +644,35 @@ impl View {
                         )
                         .child(Input::new(&ui.relay).rounded(radius::BUTTON)),
                 ),
-            SettingsCategory::Agent => div()
-                .flex()
-                .flex_col()
-                .gap_4()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(field_label("Agent endpoint"))
-                        .child(Input::new(&ui.agent_base_url).rounded(radius::BUTTON)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(field_label("Agent model"))
-                        .child(Input::new(&ui.agent_model).rounded(radius::BUTTON)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(field_label("Agent API key"))
-                        .child(Input::new(&ui.agent_api_key).rounded(radius::BUTTON)),
-                ),
-        };
+                SettingsCategory::Agent => div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(field_label("Agent endpoint"))
+                            .child(Input::new(&ui.agent_base_url).rounded(radius::BUTTON)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(field_label("Agent model"))
+                            .child(Input::new(&ui.agent_model).rounded(radius::BUTTON)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(field_label("Agent API key"))
+                            .child(Input::new(&ui.agent_api_key).rounded(radius::BUTTON)),
+                    ),
+            };
 
         div()
             .flex()
@@ -816,8 +843,45 @@ impl View {
     }
 }
 
+/// The user's home directory (`USERPROFILE` on Windows, `HOME` elsewhere).
+pub(crate) fn home_dir() -> PathBuf {
+    #[cfg(windows)]
+    let home = std::env::var_os("USERPROFILE");
+    #[cfg(not(windows))]
+    let home = std::env::var_os("HOME");
+    home.filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Duplex's per-user data directory: `%LOCALAPPDATA%\Duplex` on Windows,
+/// `~/Library/Application Support/Duplex` on macOS, and
+/// `$XDG_DATA_HOME/Duplex` (default `~/.local/share/Duplex`) elsewhere.
 pub fn data_dir() -> PathBuf {
-    PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA")).join("Duplex")
+    #[cfg(windows)]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            return PathBuf::from(local).join("Duplex");
+        }
+        home_dir().join("AppData").join("Local").join("Duplex")
+    }
+    #[cfg(target_os = "macos")]
+    {
+        home_dir()
+            .join("Library")
+            .join("Application Support")
+            .join("Duplex")
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+            let path = PathBuf::from(xdg);
+            if path.is_absolute() {
+                return path.join("Duplex");
+            }
+        }
+        home_dir().join(".local").join("share").join("Duplex")
+    }
 }
 
 #[cfg(test)]
@@ -827,10 +891,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn settings_round_trip_and_handle_missing_or_empty_values() {
-        let dir = std::env::temp_dir().join(format!(
-            "duplex-settings-test-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("duplex-settings-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
 
         assert_eq!(AppSettings::load(&dir), AppSettings::default());

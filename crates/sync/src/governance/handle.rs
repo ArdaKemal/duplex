@@ -126,14 +126,4 @@ impl Changes {
     pub fn request_device_link(&self, link: LinkCode, device_name: String) -> Result<()> {
         self.gov_node()?.request_device_link(link, device_name)
     }
-
-    pub fn cancel_join(&self) {
-        if let Some(node) = self.governance.node() {
-            node.cancel_join();
-        }
-    }
-
-    pub fn router(&self) -> Option<Arc<RelayRouter>> {
-        Some(self.governance.node()?.router.clone())
-    }
 }

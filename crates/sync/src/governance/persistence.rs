@@ -1,27 +1,6 @@
 use super::*;
 
 impl Node {
-    pub(crate) fn pair_device(&self, device: PublicKey, key: [u8; 32]) -> Result<()> {
-        ensure!(
-            self.gov.can_bootstrap(&device.pin()),
-            "Manual pairing unavailable"
-        );
-        self.gov.route_key.validate(key)?;
-        if self
-            .gov
-            .ledger
-            .read()
-            .unwrap()
-            .state()
-            .paired_key(self.gov.local, &device.pin())
-            != Some(key)
-        {
-            self.commit_actions([Action::PairDevice { device, key }])?;
-            self.broadcast_governance();
-        }
-        Ok(())
-    }
-
     pub(super) fn commit_actions(&self, actions: impl IntoIterator<Item = Action>) -> Result<()> {
         let _commit = self.gov.commit_lock.lock().unwrap();
         let mut db = WorkspaceStore::open_existing(&self.path)?;
@@ -114,13 +93,6 @@ impl Node {
             let ledger = self.gov.ledger.read().unwrap();
             let state = ledger.state();
             let mut active: HashSet<_> = state.active_device_pins().iter().map(peer_id).collect();
-            active.extend(
-                self.gov
-                    .configured
-                    .iter()
-                    .filter(|pin| self.gov.authorized(state, pin))
-                    .map(peer_id),
-            );
             if !state.is_active_pin(&self.identity.fingerprint()) {
                 active.clear();
             }

@@ -124,6 +124,7 @@ impl View {
                     }
                     duplex_sync::Update::Presence => {
                         view.check_attachment_sources(cx);
+                        view.check_project_sources(cx);
                         view.schedule_typing_tick(cx);
                         view.sync_new_editor_peers(cx);
                         cx.notify();

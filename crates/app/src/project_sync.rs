@@ -74,6 +74,10 @@ pub struct ProjectSync {
     last_transfer: u64,
     /// Conflicts that someone has decided on, until that is done.
     pub settling: HashSet<(ProjectId, String)>,
+    /// Peer set and file hashes covered by the last source probe.
+    source_peers: HashSet<PeerId>,
+    sourced_hashes: HashSet<Hash>,
+    probe_task: Option<Task<()>>,
     watchers: HashMap<ProjectId, Watched>,
     watch_tx: async_channel::Sender<(ProjectId, WatchEvent)>,
     scan_tx: async_channel::Sender<ScanRequest>,
@@ -97,6 +101,9 @@ impl ProjectSync {
             transfers: HashMap::new(),
             last_transfer: 0,
             settling: HashSet::new(),
+            source_peers: HashSet::new(),
+            sourced_hashes: HashSet::new(),
+            probe_task: None,
             watchers: HashMap::new(),
             watch_tx,
             scan_tx,
@@ -303,7 +310,8 @@ impl View {
         let rel = match duplex_files::normalize_rel_path(Path::new(raw_name.trim())) {
             Ok(p) => p,
             Err(_) => {
-                self.error = Some("Enter a valid relative filename (e.g. notes.md or src/app.rs)".into());
+                self.error =
+                    Some("Enter a valid relative filename (e.g. notes.md or src/app.rs)".into());
                 cx.notify();
                 return;
             }
@@ -682,7 +690,38 @@ impl View {
 
     /// Whether the content can be had right now.
     pub fn is_available(&self, file: &ProjectFile) -> bool {
-        file.stored || self.changes.online(file.author)
+        file.stored || self.changes.available(file.author, file.hash)
+    }
+
+    /// Asks online peers who has the not-yet-stored project files, so a file
+    /// whose last author is offline can still be fetched from a teammate.
+    pub fn check_project_sources(&mut self, cx: &mut Context<Self>) {
+        let peers: HashSet<PeerId> = self.changes.online_peers().into_iter().collect();
+        let wanted: HashSet<Hash> = self
+            .sync
+            .files
+            .values()
+            .flatten()
+            .filter(|f| !f.stored && !f.deleted)
+            .map(|f| f.hash)
+            .collect();
+        if peers.is_empty()
+            || wanted.is_empty()
+            || (peers == self.sync.source_peers && wanted.is_subset(&self.sync.sourced_hashes))
+        {
+            return;
+        }
+        self.sync.source_peers = peers;
+        self.sync.sourced_hashes = wanted.clone();
+        let hashes: Vec<_> = wanted.into_iter().collect();
+        let changes = self.changes.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { changes.probe_sources(&hashes).await });
+        self.sync.probe_task = Some(cx.spawn(async move |weak, cx| {
+            task.await;
+            weak.update(cx, |_, cx| cx.notify()).ok();
+        }));
     }
 
     /// Puts a file into the project folder, or stops doing so.
@@ -702,11 +741,7 @@ impl View {
         let store = self.files.store.clone();
         let changes = self.changes.clone();
         let (hash, size, author) = (file.hash, file.size, file.author);
-        let label = if file.stored {
-            "Applying…"
-        } else {
-            "0%"
-        };
+        let label = if file.stored { "Applying…" } else { "0%" };
         self.sync.last_transfer += 1;
         let id = self.sync.last_transfer;
 
@@ -765,7 +800,11 @@ impl View {
         let Some((project, path)) = self.sync.transfer_target(id) else {
             return;
         };
-        let file = self.sync.file(project, &path).filter(|f| !f.deleted).cloned();
+        let file = self
+            .sync
+            .file(project, &path)
+            .filter(|f| !f.deleted)
+            .cloned();
         let (file, hash) = match (file, downloaded) {
             (Some(file), Ok(hash)) => (file, hash),
             (file, downloaded) => {
@@ -845,8 +884,12 @@ impl View {
                             this.error = Some(e.to_string());
                         }
                         this.run(Command::Refresh, window, cx);
-                        if open_after && this.opening_file.as_ref().is_some_and(|(id, path)|
-                            *id == project && *path == file.path) {
+                        if open_after
+                            && this
+                                .opening_file
+                                .as_ref()
+                                .is_some_and(|(id, path)| *id == project && *path == file.path)
+                        {
                             this.open_file_in_editor(project, file.path, window, cx);
                         }
                     },

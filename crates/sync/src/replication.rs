@@ -1,33 +1,18 @@
 //! Managed workspaces replicate signed metadata over a sparse peer graph.
-//! Standalone pairs have separate roots and only exchange their own changes.
 use super::*;
 use duplex_storage::replication::SignedChange;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub(super) struct Frontier {
     root: [u8; 32],
     received: HashMap<PeerId, i64>,
+    /// Peers the remote device was directly connected to at exchange time.
+    /// Its authors' changes arrive from them directly, so forwarding them
+    /// again from here would only duplicate traffic.
+    peers: HashSet<PeerId>,
 }
 
-async fn write_frame(send: &mut SendStream, data: &[u8]) -> Result<()> {
-    ensure!(
-        !data.is_empty() && data.len() <= MAX_FRAME,
-        "Metadata frame too large"
-    );
-    send.write_all(&(data.len() as u32).to_be_bytes()).await?;
-    send.write_all(data).await?;
-    Ok(())
-}
-
-async fn read_frame(recv: &mut RecvStream, buf: &mut Vec<u8>) -> Result<()> {
-    let mut len = [0; 4];
-    recv.read_exact(&mut len).await?;
-    let n = u32::from_be_bytes(len) as usize;
-    ensure!((1..=MAX_FRAME).contains(&n), "Invalid metadata size");
-    buf.resize(n, 0);
-    recv.read_exact(buf).await?;
-    Ok(())
-}
+use crate::wire::{read_frame_into, write_frame};
 
 impl Node {
     pub(super) async fn exchange_cursors(
@@ -36,21 +21,46 @@ impl Node {
         send: &mut SendStream,
         recv: &mut RecvStream,
     ) -> Result<Frontier> {
-        let mut cursors = Vec::new();
-        for (id, revision) in db.cursors()? {
-            cursors.extend_from_slice(id.0.as_bytes());
-            cursors.extend_from_slice(&revision.to_be_bytes());
+        // Version 2: author cursors, then the sender's directly connected
+        // peers so the receiver can avoid re-forwarding changes the authors
+        // will deliver themselves.
+        let cursors = db.cursors()?;
+        let mut payload = vec![2u8];
+        payload.extend_from_slice(&(cursors.len() as u32).to_be_bytes());
+        for (id, revision) in cursors {
+            payload.extend_from_slice(id.0.as_bytes());
+            payload.extend_from_slice(&revision.to_be_bytes());
         }
-        // Version byte keeps an empty frontier a valid frame.
-        cursors.push(1);
-        write_frame(send, &cursors).await?;
-        read_frame(recv, &mut cursors).await?;
+        let peers: Vec<PeerId> = self
+            .changes
+            .peers
+            .connections
+            .read()
+            .unwrap()
+            .keys()
+            .copied()
+            .collect();
+        payload.extend_from_slice(&(peers.len() as u32).to_be_bytes());
+        for id in peers {
+            payload.extend_from_slice(id.0.as_bytes());
+        }
+        write_frame(send, &payload, MAX_FRAME).await?;
+        read_frame_into(recv, &mut payload, MAX_FRAME).await?;
         ensure!(
-            cursors.pop() == Some(1) && cursors.len() % 24 == 0,
+            payload.len() >= 9 && payload[0] == 2,
+            "Invalid author frontier"
+        );
+        let author_count = u32::from_be_bytes(payload[1..5].try_into()?) as usize;
+        let authors_end = 5 + author_count * 24;
+        ensure!(payload.len() >= authors_end + 4, "Invalid author frontier");
+        let peer_count =
+            u32::from_be_bytes(payload[authors_end..authors_end + 4].try_into()?) as usize;
+        ensure!(
+            payload.len() == authors_end + 4 + peer_count * 16,
             "Invalid author frontier"
         );
         let mut received = HashMap::new();
-        for entry in cursors.chunks_exact(24) {
+        for entry in payload[5..authors_end].chunks(24) {
             let id = PeerId(Uuid::from_bytes(entry[..16].try_into()?));
             let rev = i64::from_be_bytes(entry[16..].try_into()?);
             ensure!(
@@ -58,8 +68,17 @@ impl Node {
                 "Invalid author cursor"
             );
         }
+        let mut peers = HashSet::new();
+        for entry in payload[authors_end + 4..].chunks(16) {
+            let id = PeerId(Uuid::from_bytes(entry.try_into()?));
+            ensure!(peers.insert(id), "Invalid author frontier");
+        }
         let root = self.gov.ledger.read().unwrap().events()[0].hash;
-        Ok(Frontier { root, received })
+        Ok(Frontier {
+            root,
+            received,
+            peers,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -71,9 +90,9 @@ impl Node {
         mut recv: RecvStream,
         peer: PeerId,
         mut after: i64,
-        mut frontier: Option<Frontier>,
+        mut frontier: Frontier,
     ) -> Result<()> {
-        let root = frontier.as_ref().map(|v| v.root);
+        let root = frontier.root;
         let outgoing = async move {
             loop {
                 let wake = self.changes.revisions.listen();
@@ -84,28 +103,28 @@ impl Node {
                         break;
                     };
                     after = change.revision;
-                    let data = if let Some(root) = root {
-                        postcard::to_allocvec(&SignedChange::sign(
-                            change,
-                            &root,
-                            self.identity.signer(),
-                        )?)?
-                    } else {
-                        serde_json::to_vec(&change)?
-                    };
-                    write_frame(&mut send, &data).await?;
+                    let data = postcard::to_allocvec(&SignedChange::sign(
+                        change,
+                        &root,
+                        self.identity.signer(),
+                    )?)?;
+                    write_frame(&mut send, &data, MAX_FRAME).await?;
                     work = true;
                 }
-                if let Some(state) = &mut frontier {
+                {
+                    let state = &mut frontier;
                     for (id, head) in writer.cursors()? {
-                        if id == peer {
+                        if id == peer || state.peers.contains(&id) {
                             continue;
                         }
                         let cursor = state.received.entry(id).or_default();
                         if *cursor >= head {
                             continue;
                         }
-                        let Some(author) = self.active_author(id) else {
+                        // Forward historical changes of known devices too, not
+                        // only currently active ones, so late joiners still
+                        // receive messages posted before a revocation.
+                        let Some(author) = self.known_author(id) else {
                             continue;
                         };
                         for _ in 0..32 {
@@ -115,7 +134,8 @@ impl Node {
                             let Some(packet) = writer.forwarded(author, *cursor + 1)? else {
                                 break;
                             };
-                            write_frame(&mut send, &postcard::to_allocvec(&packet)?).await?;
+                            write_frame(&mut send, &postcard::to_allocvec(&packet)?, MAX_FRAME)
+                                .await?;
                             *cursor += 1;
                             work = true;
                         }
@@ -129,9 +149,18 @@ impl Node {
         let incoming = async move {
             let mut frame = Vec::new();
             loop {
-                read_frame(&mut recv, &mut frame).await?;
-                let changed = if let Some(root) = root {
-                    let packet: SignedChange = postcard::from_bytes(&frame)?;
+                read_frame_into(&mut recv, &mut frame, MAX_FRAME).await?;
+                let changed = {
+                    let packet: SignedChange = match postcard::from_bytes(&frame) {
+                        Ok(packet) => packet,
+                        Err(e) => {
+                            duplex_core::log_warn!(
+                                "replication",
+                                "Skipping undecodable change: {e:#}"
+                            );
+                            continue;
+                        }
+                    };
                     let author = packet.author;
                     if author == self.identity.public_key() {
                         continue;
@@ -157,25 +186,35 @@ impl Node {
                         )
                         .await;
                     }
-                    if self.active_author(author.peer_id()) != Some(author) {
-                        ensure!(
-                            self.gov
-                                .ledger
-                                .read()
-                                .unwrap()
-                                .state()
-                                .device_for_peer(author.peer_id())
-                                .is_some(),
-                            "Unknown metadata origin"
+                    // Known devices include revoked ones: their signed history
+                    // stays valid, and late joiners still need it. Unknown
+                    // origins are skipped (the cursor does not advance, so a
+                    // reconnect resends once governance catches up).
+                    if self.known_author(author.peer_id()) != Some(author) {
+                        duplex_core::log_warn!(
+                            "replication",
+                            "Skipping change from unknown author"
                         );
                         continue;
                     }
-                    let Some(changed) = reader.apply_signed(&root, &packet)? else {
-                        continue;
-                    };
-                    changed
-                } else {
-                    reader.apply(peer, serde_json::from_slice(&frame)?)?
+                    match reader.apply_signed(&root, &packet) {
+                        Ok(Some(changed)) => changed,
+                        Ok(None) => continue,
+                        Err(e) => {
+                            duplex_core::log_warn!(
+                                "replication",
+                                "Skipping unapplyable change: {e:#}"
+                            );
+                            // Advance past a permanently invalid change so
+                            // later revisions from this author can apply and
+                            // the session survives; transient errors retry
+                            // on reconnect.
+                            if matches!(e, duplex_storage::Error::Invalid) {
+                                let _ = reader.skip_signed(&packet);
+                            }
+                            continue;
+                        }
+                    }
                 };
                 if changed {
                     (self.received)(Update::Chat);
@@ -186,10 +225,8 @@ impl Node {
         future::race(outgoing, incoming).await
     }
 
-    pub(super) fn active_author(&self, id: PeerId) -> Option<PublicKey> {
-        let ledger = self.gov.ledger.read().unwrap();
-        let state = ledger.state();
-        let key = state.device_for_peer(id)?;
-        state.user_for_device(&key).map(|_| key)
+    /// Any device present in the governance history, active or revoked.
+    pub(super) fn known_author(&self, id: PeerId) -> Option<PublicKey> {
+        self.gov.ledger.read().unwrap().state().device_for_peer(id)
     }
 }

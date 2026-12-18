@@ -76,8 +76,6 @@ pub enum Action {
     RevokeDevice { user: UserId, device: PublicKey },
     /// Authenticated X25519 public key for pairwise rendezvous only.
     BindRoute { device: PublicKey, key: [u8; 32] },
-    /// Local owner grants a configured standalone pairing after pinned QUIC.
-    PairDevice { device: PublicKey, key: [u8; 32] },
 }
 
 /// One signed, hash-chained governance event (node in the workspace Merkle DAG).
@@ -254,12 +252,8 @@ fn hash_action(h: &mut blake3::Hasher, action: &Action) {
             h.update(&device.0);
             hash_str(h, device_name);
         }
-        Action::BindRoute { device, key } | Action::PairDevice { device, key } => {
-            h.update(&[if matches!(action, Action::BindRoute { .. }) {
-                9
-            } else {
-                10
-            }]);
+        Action::BindRoute { device, key } => {
+            h.update(&[9]);
             h.update(&device.0);
             h.update(key);
         }
@@ -355,7 +349,6 @@ pub struct WorkspaceState {
     pub members: BTreeMap<UserId, MemberInfo>,
     pub invites: BTreeMap<[u8; 16], InviteRecord>,
     routes: HashMap<blake3::Hash, [u8; 32]>,
-    paired: HashMap<blake3::Hash, [u8; 32]>,
     admissions: HashMap<blake3::Hash, [u8; 32]>,
     membership_revision: [u8; 32],
     by_device: HashMap<PublicKey, UserId>,
@@ -430,20 +423,6 @@ impl WorkspaceState {
             .get(pin)
             .copied()
             .filter(|_| self.is_active_pin(pin))
-    }
-
-    pub fn can_pair(&self, local: PublicKey, pin: &blake3::Hash) -> bool {
-        self.owner.0 == local
-            && self.is_owner_device(&local)
-            && self.by_device.len() == 1
-            && !self.by_pin.contains_key(pin)
-    }
-
-    pub fn paired_key(&self, local: PublicKey, pin: &blake3::Hash) -> Option<[u8; 32]> {
-        self.paired
-            .get(pin)
-            .copied()
-            .filter(|_| self.can_pair(local, pin))
     }
 
     pub fn is_active_pin(&self, pin: &blake3::Hash) -> bool {
@@ -799,7 +778,6 @@ fn genesis(first: &Event) -> Result<WorkspaceState> {
         members: BTreeMap::new(),
         invites: BTreeMap::new(),
         routes: HashMap::new(),
-        paired: HashMap::new(),
         admissions: HashMap::new(),
         membership_revision: first.hash,
         by_device: HashMap::new(),
@@ -850,12 +828,6 @@ fn apply_action(state: &mut WorkspaceState, ev: &Event) -> Result<()> {
                 return Err(Error::Unauthorized);
             }
             state.routes.insert(device.pin(), *key);
-        }
-        Action::PairDevice { device, key } => {
-            if actor_uid != state.owner || state.by_device.contains_key(device) {
-                return Err(Error::Unauthorized);
-            }
-            state.paired.insert(device.pin(), *key);
         }
         Action::AcceptMember {
             member,

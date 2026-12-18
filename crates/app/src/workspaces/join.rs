@@ -25,7 +25,7 @@ impl Invitation {
         let id = self.id();
 
         let dir = storage::prepare_join(&root, id)?;
-        let (tx, rx) = async_channel::bounded(16);
+        let (tx, rx) = async_channel::unbounded();
         let connection = network::start(&dir, false, executor, tx)?;
         match self {
             Invitation::Join(code, name) => connection.changes.request_join(code, name)?,

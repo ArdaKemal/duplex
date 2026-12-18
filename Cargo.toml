@@ -14,3 +14,9 @@ duplex-chat = { path = "crates/chat" }
 duplex-files = { path = "crates/files" }
 duplex-governance = { path = "crates/governance" }
 duplex-relay = { path = "crates/relay" }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0

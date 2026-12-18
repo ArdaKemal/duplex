@@ -26,25 +26,83 @@ pub(super) enum JoinWireReply {
     Rejected(String),
 }
 
+/// An outbound request to join a workspace or link a device to an existing account.
+/// Both flows differ only in credentials, targets and the wire request sent.
+enum JoinAttempt {
+    Join {
+        invite: InviteCode,
+        display_name: String,
+    },
+    Link {
+        link: LinkCode,
+        device_name: String,
+    },
+}
+
+impl JoinAttempt {
+    fn workspace_id(&self) -> Uuid {
+        match self {
+            Self::Join { invite, .. } => invite.workspace_id,
+            Self::Link { link, .. } => link.workspace_id,
+        }
+    }
+
+    fn relay(&self) -> &str {
+        match self {
+            Self::Join { invite, .. } => &invite.relay,
+            Self::Link { link, .. } => &link.relay,
+        }
+    }
+
+    fn targets(&self, me: Pin) -> Vec<Pin> {
+        match self {
+            Self::Join { invite, .. } => {
+                let mut targets = vec![invite.inviter_pin];
+                if !targets.contains(&invite.owner_pin) {
+                    targets.push(invite.owner_pin);
+                }
+                for &p in &invite.fallbacks {
+                    if p != me && !targets.contains(&p) {
+                        targets.push(p);
+                    }
+                }
+                targets
+            }
+            Self::Link { link, .. } => vec![link.host_device_pin],
+        }
+    }
+}
+
+/// Outcome of validating an inbound join/link request against the ledger.
+#[derive(Clone, Copy)]
+enum PendingAdmission {
+    Already,
+    Reject(&'static str, bool),
+    Join { invite_id: [u8; 16] },
+    Link,
+}
+
 impl Node {
     /// Initiates an automatic workspace join request using an `InviteCode`.
-    pub fn request_join(self: &Arc<Self>, invite: InviteCode, display_name: String) -> Result<()> {
+    pub(crate) fn request_join(
+        self: &Arc<Self>,
+        invite: InviteCode,
+        display_name: String,
+    ) -> Result<()> {
         let name = display_name.trim().to_owned();
         ensure!(!name.is_empty(), "Display name is required");
         ensure!(
             invite.owner_pin != self.identity.fingerprint(),
             "You already own this workspace"
         );
-        let epoch = self.begin_join_attempt(invite.relay.clone(), invite.workspace_id)?;
-        let node = self.clone();
-        self.runtime.spawn(Box::pin(async move {
-            node.run_join_loop(epoch, invite, name).await;
-        }));
-        Ok(())
+        self.spawn_attempt(JoinAttempt::Join {
+            invite,
+            display_name: name,
+        })
     }
 
     /// Initiates a device-linking request to an existing device of the same account.
-    pub fn request_device_link(
+    pub(crate) fn request_device_link(
         self: &Arc<Self>,
         link: LinkCode,
         device_name: String,
@@ -59,63 +117,45 @@ impl Node {
             link.host_device_pin != self.identity.fingerprint(),
             "Cannot link a device to itself"
         );
-        let epoch = self.begin_join_attempt(link.relay.clone(), link.workspace_id)?;
+        self.spawn_attempt(JoinAttempt::Link {
+            link,
+            device_name: name,
+        })
+    }
+
+    fn spawn_attempt(self: &Arc<Self>, attempt: JoinAttempt) -> Result<()> {
+        self.begin_join_attempt(attempt.relay().to_owned(), attempt.workspace_id())?;
         let node = self.clone();
         self.runtime.spawn(Box::pin(async move {
-            node.run_link_loop(epoch, link, name).await;
+            node.run_join_loop(attempt).await;
         }));
         Ok(())
     }
 
-    pub fn cancel_join(&self) {
-        let mut g = self.gov.join_generation.lock().unwrap();
-        *g += 1;
-        *self.gov.join_status.write().unwrap() = JoinStatus::Idle;
-        (self.received)(Update::Governance);
-    }
-
-    fn begin_join_attempt(self: &Arc<Self>, relay: String, workspace_id: Uuid) -> Result<u64> {
+    fn begin_join_attempt(self: &Arc<Self>, relay: String, workspace_id: Uuid) -> Result<()> {
         self.set_relay_url(relay.clone())?;
-        let epoch = {
-            let mut g = self.gov.join_generation.lock().unwrap();
-            *g += 1;
-            *g
-        };
         *self.gov.join_status.write().unwrap() = JoinStatus::Requesting {
             relay,
             workspace_id,
         };
         (self.received)(Update::Governance);
-        Ok(epoch)
+        Ok(())
     }
 
-    fn is_join_current(&self, epoch: u64) -> bool {
-        *self.gov.join_generation.lock().unwrap() == epoch
-    }
-
-    fn fail_unreachable(&self, epoch: u64) {
-        let generation = self.gov.join_generation.lock().unwrap();
-        if *generation != epoch {
-            return;
-        }
+    fn fail_unreachable(&self) {
         *self.gov.join_status.write().unwrap() = JoinStatus::Failed(
             "No peer responded. Check the code and make sure an approver is online.".into(),
         );
-        drop(generation);
         (self.received)(Update::Governance);
     }
 
-    async fn wait_for_relay(&self, epoch: u64) -> bool {
-        while self.is_join_current(epoch) {
+    async fn await_relay_connected(&self) {
+        loop {
             if self.router.wait_connected(Duration::from_secs(6)).await {
-                return true;
-            }
-            if !self.is_join_current(epoch) {
-                return false;
+                return;
             }
             Timer::after(Duration::from_secs(2)).await;
         }
-        false
     }
 
     async fn dial_bootstrap(
@@ -129,38 +169,19 @@ impl Node {
             addr,
             "duplex.local",
         )?;
-        future::race(
-            async { Ok::<Connection, anyhow::Error>(connecting.await?) },
-            async {
-                Timer::after(Duration::from_secs(6)).await;
-                anyhow::bail!("{timeout_msg}")
-            },
-        )
+        crate::wire::with_timeout(Duration::from_secs(6), timeout_msg, async {
+            Ok::<Connection, anyhow::Error>(connecting.await?)
+        })
         .await
     }
 
-    async fn run_join_loop(self: Arc<Self>, epoch: u64, invite: InviteCode, display_name: String) {
+    async fn run_join_loop(self: Arc<Self>, attempt: JoinAttempt) {
         let mut consecutive_failures = 0u32;
-        while self.wait_for_relay(epoch).await {
-            let mut targets: Vec<Pin> = vec![invite.inviter_pin];
-            if !targets.contains(&invite.owner_pin) {
-                targets.push(invite.owner_pin);
-            }
-            for &p in &invite.fallbacks {
-                if p != self.identity.fingerprint() && !targets.contains(&p) {
-                    targets.push(p);
-                }
-            }
-
+        loop {
+            self.await_relay_connected().await;
             let mut reached_peer = false;
-            for target_pin in targets {
-                if !self.is_join_current(epoch) {
-                    return;
-                }
-                match self
-                    .try_join_peer(epoch, target_pin, &invite, &display_name)
-                    .await
-                {
+            for target_pin in attempt.targets(self.identity.fingerprint()) {
+                match self.try_peer(target_pin, &attempt).await {
                     Ok(true) => return,
                     Ok(false) => reached_peer = true,
                     Err(e) => {
@@ -181,7 +202,7 @@ impl Node {
                 );
                 let max_attempts = if was_pending { 5 } else { 1 };
                 if consecutive_failures >= max_attempts {
-                    self.fail_unreachable(epoch);
+                    self.fail_unreachable();
                     return;
                 }
             }
@@ -189,106 +210,65 @@ impl Node {
         }
     }
 
-    async fn run_link_loop(self: Arc<Self>, epoch: u64, link: LinkCode, device_name: String) {
-        let mut consecutive_failures = 0u32;
-        while self.wait_for_relay(epoch).await {
-            match self.try_link_peer(epoch, &link, &device_name).await {
-                Ok(true) => return,
-                Ok(false) => consecutive_failures = 0,
-                Err(e) => {
-                    duplex_core::log_warn!(
-                        "join",
-                        "Link attempt to {} failed: {e:#}",
-                        link.host_device_pin
-                    );
-                    consecutive_failures += 1;
-                    let was_pending = matches!(
-                        *self.gov.join_status.read().unwrap(),
-                        JoinStatus::PendingApproval { .. }
-                    );
-                    let max_attempts = if was_pending { 5 } else { 1 };
-                    if consecutive_failures >= max_attempts {
-                        self.fail_unreachable(epoch);
-                        return;
-                    }
+    async fn try_peer(self: &Arc<Self>, target_pin: Pin, attempt: &JoinAttempt) -> Result<bool> {
+        let (hash, admission, timeout_msg, workspace_id, owner_pin, relay, expected_user) =
+            match attempt {
+                JoinAttempt::Join { invite, .. } => (
+                    invite.code_hash(),
+                    Admission::Invite(invite.token),
+                    "Approver unreachable",
+                    invite.workspace_id,
+                    invite.owner_pin,
+                    invite.relay.as_str(),
+                    None,
+                ),
+                JoinAttempt::Link { link, .. } => (
+                    link.token_hash(),
+                    Admission::Link(link.token),
+                    "Host device unreachable",
+                    link.workspace_id,
+                    link.owner_pin,
+                    link.relay.as_str(),
+                    Some(link.user_id),
+                ),
+            };
+        let route = self.router.bootstrap(hash, target_pin)?;
+        let connection = self
+            .dial_bootstrap(route.addr, target_pin, timeout_msg)
+            .await?;
+        self.start_rendezvous(&connection, admission, async {
+            let (mut send, recv) = connection.open_bi().await?;
+            match attempt {
+                JoinAttempt::Join {
+                    invite,
+                    display_name,
+                } => {
+                    let req = JoinWireRequest {
+                        route_key: self.gov.route_key.public,
+                        workspace_id: invite.workspace_id,
+                        display_name: display_name.clone(),
+                        device_name: default_local_device_name(),
+                    };
+                    crate::wire::write_json_frame(&mut send, &req, MAX_JOIN_FRAME).await?;
+                }
+                JoinAttempt::Link { link, device_name } => {
+                    let req = LinkWireRequest {
+                        route_key: self.gov.route_key.public,
+                        workspace_id: link.workspace_id,
+                        user_id: link.user_id,
+                        device_name: device_name.clone(),
+                    };
+                    crate::wire::write_json_frame(&mut send, &req, MAX_JOIN_FRAME).await?;
                 }
             }
-            if !self.is_join_current(epoch) {
-                return;
-            }
-            Timer::after(Duration::from_secs(2)).await;
-        }
-    }
-
-    async fn try_join_peer(
-        self: &Arc<Self>,
-        epoch: u64,
-        target_pin: Pin,
-        invite: &InviteCode,
-        display_name: &str,
-    ) -> Result<bool> {
-        let route = self.router.bootstrap(invite.code_hash(), target_pin)?;
-        let connection = self
-            .dial_bootstrap(route.addr, target_pin, "Approver unreachable")
-            .await?;
-        self.start_rendezvous(&connection, Admission::Invite(invite.token), async {
-            let (mut send, recv) = connection.open_bi().await?;
-            let req = JoinWireRequest {
-                route_key: self.gov.route_key.public,
-                workspace_id: invite.workspace_id,
-                display_name: display_name.to_owned(),
-                device_name: default_local_device_name(),
-            };
-            write_join_frame(&mut send, &req).await?;
             send.finish()?;
             self.await_join_decision(
-                epoch,
                 &connection,
                 recv,
-                invite.workspace_id,
-                invite.owner_pin,
-                &invite.relay,
-                None,
-            )
-            .await
-        })
-        .await
-    }
-
-    async fn try_link_peer(
-        self: &Arc<Self>,
-        epoch: u64,
-        link: &LinkCode,
-        device_name: &str,
-    ) -> Result<bool> {
-        let route = self
-            .router
-            .bootstrap(link.token_hash(), link.host_device_pin)?;
-        let connection = self
-            .dial_bootstrap(
-                route.addr,
-                link.host_device_pin,
-                "Host device unreachable",
-            )
-            .await?;
-        self.start_rendezvous(&connection, Admission::Link(link.token), async {
-            let (mut send, recv) = connection.open_bi().await?;
-            let req = LinkWireRequest {
-                route_key: self.gov.route_key.public,
-                workspace_id: link.workspace_id,
-                user_id: link.user_id,
-                device_name: device_name.to_owned(),
-            };
-            write_join_frame(&mut send, &req).await?;
-            send.finish()?;
-            self.await_join_decision(
-                epoch,
-                &connection,
-                recv,
-                link.workspace_id,
-                link.owner_pin,
-                &link.relay,
-                Some(link.user_id),
+                workspace_id,
+                owner_pin,
+                relay,
+                expected_user,
             )
             .await
         })
@@ -298,7 +278,6 @@ impl Node {
     #[allow(clippy::too_many_arguments)]
     async fn await_join_decision(
         self: &Arc<Self>,
-        epoch: u64,
         connection: &Connection,
         mut recv: RecvStream,
         workspace_id: Uuid,
@@ -307,14 +286,11 @@ impl Node {
         expected_user: Option<UserId>,
     ) -> Result<bool> {
         loop {
-            if !self.is_join_current(epoch) {
-                connection.close(0u8.into(), b"cancelled");
-                return Ok(true);
-            }
-            let reply: JoinWireReply = future::race(read_join_frame(&mut recv), async {
-                Timer::after(Duration::from_secs(300)).await;
-                anyhow::bail!("Waiting for approval timed out")
-            })
+            let reply: JoinWireReply = crate::wire::with_timeout(
+                Duration::from_secs(300),
+                "Waiting for approval timed out",
+                crate::wire::read_json_frame(&mut recv, MAX_JOIN_FRAME),
+            )
             .await?;
 
             match reply {
@@ -326,15 +302,12 @@ impl Node {
                     (self.received)(Update::Governance);
                 }
                 JoinWireReply::Accepted => {
-                    let ledger =
-                        future::race(replication::read_accepted(&mut recv, owner_pin), async {
-                            Timer::after(Duration::from_secs(300)).await;
-                            anyhow::bail!("Governance transfer timed out")
-                        })
-                        .await?;
-                    if !self.is_join_current(epoch) {
-                        return Ok(true);
-                    }
+                    let ledger = crate::wire::with_timeout(
+                        Duration::from_secs(300),
+                        "Governance transfer timed out",
+                        replication::read_accepted(&mut recv, owner_pin),
+                    )
+                    .await?;
                     ensure!(
                         ledger.state().route_key(&self.identity.fingerprint())
                             == Some(self.gov.route_key.public),
@@ -395,67 +368,34 @@ impl Node {
     ) -> Result<()> {
         let pin = pubkey.pin();
         let (mut send, mut recv) = accept_join_stream(connection, "Join stream timeout").await?;
-        let req: JoinWireRequest = read_join_frame(&mut recv).await?;
+        let req: JoinWireRequest = crate::wire::read_json_frame(&mut recv, MAX_JOIN_FRAME).await?;
 
-        enum Check {
-            AlreadyMember,
-            ValidInvite([u8; 16]),
-            Reject(&'static str, bool),
-        }
         let check = {
             let ledger = self.gov.ledger.read().unwrap();
             let state = ledger.state();
             if state.workspace_id != req.workspace_id {
-                Check::Reject("Wrong workspace", true)
+                PendingAdmission::Reject("Wrong workspace", true)
             } else if state.is_active_pin(&pin) {
-                Check::AlreadyMember
+                PendingAdmission::Already
             } else if !state.can_accept_device(&self.identity.public_key()) {
-                Check::Reject("Peer cannot accept users", false)
-            } else if let Some(id) = state.validate_invite_token(&token, unix_now()) {
-                Check::ValidInvite(id)
+                PendingAdmission::Reject("Peer cannot accept users", false)
+            } else if let Some(invite_id) = state.validate_invite_token(&token, unix_now()) {
+                PendingAdmission::Join { invite_id }
             } else {
-                Check::Reject("Invalid or expired invite code", true)
+                PendingAdmission::Reject("Invalid or expired invite code", true)
             }
         };
 
-        let invite_id = match check {
-            Check::Reject(reason, penalize) => {
-                if penalize {
-                    self.gov.record_failed_join(pin);
-                }
-                return reject_join(&mut send, reason).await;
-            }
-            Check::AlreadyMember => {
-                self.send_accepted(&mut send).await?;
-                let _ = send.finish();
-                wait_peer_close(connection).await;
-                return Ok(());
-            }
-            Check::ValidInvite(id) => id,
-        };
-
-        let display_name = req.display_name.trim();
-        let display_name = if display_name.is_empty() {
-            format!("User {}", pubkey.short_id())
-        } else {
-            display_name.chars().take(64).collect()
-        };
-
-        self.gov.route_key.validate(req.route_key)?;
-        let pending = PendingJoinRequest {
-            route_key: req.route_key,
+        self.resolve_pending_admission(
+            &mut send,
+            connection,
             pubkey,
-            display_name,
-            invite_id,
-            requested_at: unix_now(),
-        };
-        WorkspaceStore::open_existing(&self.path)?.upsert_pending_join_request(&pending)?;
-        let (tx, rx) = async_channel::bounded(1);
-        self.gov.waiters.lock().unwrap().insert(pubkey, tx);
-        self.gov.pending.write().unwrap().insert(pubkey, pending);
-        (self.received)(Update::Governance);
-
-        self.deliver_decision(&mut send, connection, rx).await
+            &req.display_name,
+            "User",
+            req.route_key,
+            check,
+        )
+        .await
     }
 
     pub(super) async fn handle_link_connection(
@@ -464,74 +404,110 @@ impl Node {
         device_pk: PublicKey,
         token: [u8; 16],
     ) -> Result<()> {
-        let pin = device_pk.pin();
         let (mut send, mut recv) = accept_join_stream(connection, "Link stream timeout").await?;
-        let req: LinkWireRequest = read_join_frame(&mut recv).await?;
+        let req: LinkWireRequest = crate::wire::read_json_frame(&mut recv, MAX_JOIN_FRAME).await?;
 
-        enum Check {
-            AlreadyLinked,
-            ValidToken,
-            Reject(&'static str, bool),
-        }
         let check = {
             let ledger = self.gov.ledger.read().unwrap();
             let state = ledger.state();
             let my_uid = state.user_for_device(&self.identity.public_key());
             if state.workspace_id != req.workspace_id {
-                Check::Reject("Wrong workspace", true)
+                PendingAdmission::Reject("Wrong workspace", true)
             } else if my_uid != Some(req.user_id) {
-                Check::Reject("Link code belongs to another account", true)
+                PendingAdmission::Reject("Link code belongs to another account", true)
             } else if state.user_for_device(&device_pk) == Some(req.user_id) {
-                Check::AlreadyLinked
+                PendingAdmission::Already
             } else if state.user_for_device(&device_pk).is_some() {
-                Check::Reject("Device already linked to another member", false)
+                PendingAdmission::Reject("Device already linked to another member", false)
             } else if self.gov.validate_link_token(&token, unix_now()) {
-                Check::ValidToken
+                PendingAdmission::Link
             } else {
-                Check::Reject("Invalid or expired device link code", true)
+                PendingAdmission::Reject("Invalid or expired device link code", true)
             }
         };
 
-        match check {
-            Check::Reject(reason, penalize) => {
+        self.resolve_pending_admission(
+            &mut send,
+            connection,
+            device_pk,
+            &req.device_name,
+            "Device",
+            req.route_key,
+            check,
+        )
+        .await
+    }
+
+    /// Shared tail of join/link admission: reject or resend acceptance for
+    /// non-pending outcomes, otherwise register the pending request (persisted
+    /// for joins, in-memory for links) and wait for the approver's decision.
+    #[allow(clippy::too_many_arguments)]
+    async fn resolve_pending_admission(
+        self: &Arc<Self>,
+        send: &mut SendStream,
+        connection: &Connection,
+        pubkey: PublicKey,
+        raw_name: &str,
+        name_kind: &str,
+        route_key: [u8; 32],
+        admission: PendingAdmission,
+    ) -> Result<()> {
+        match admission {
+            PendingAdmission::Reject(reason, penalize) => {
                 if penalize {
-                    self.gov.record_failed_join(pin);
+                    self.gov.record_failed_join(pubkey.pin());
                 }
-                return reject_join(&mut send, reason).await;
+                return reject_join(send, reason).await;
             }
-            Check::AlreadyLinked => {
-                self.send_accepted(&mut send).await?;
+            PendingAdmission::Already => {
+                self.send_accepted(send).await?;
                 let _ = send.finish();
                 wait_peer_close(connection).await;
                 return Ok(());
             }
-            Check::ValidToken => {}
+            PendingAdmission::Join { .. } | PendingAdmission::Link => {}
         }
 
-        let device_name = req.device_name.trim();
-        let device_name = if device_name.is_empty() {
-            format!("Device {}", device_pk.short_id())
+        let trimmed = raw_name.trim();
+        let name = if trimmed.is_empty() {
+            format!("{name_kind} {}", pubkey.short_id())
         } else {
-            device_name.chars().take(64).collect()
+            trimmed.chars().take(64).collect()
         };
-
-        self.gov.route_key.validate(req.route_key)?;
-        let pending = PendingLinkRequest {
-            route_key: req.route_key,
-            device: device_pk,
-            device_name,
-            requested_at: unix_now(),
-        };
-        self.gov
-            .pending_links
-            .write()
-            .unwrap()
-            .insert(device_pk, pending);
+        self.gov.route_key.validate(route_key)?;
         let (tx, rx) = async_channel::bounded(1);
-        self.gov.link_waiters.lock().unwrap().insert(device_pk, tx);
+        match admission {
+            PendingAdmission::Join { invite_id } => {
+                let pending = PendingJoinRequest {
+                    route_key,
+                    pubkey,
+                    display_name: name,
+                    invite_id,
+                    requested_at: unix_now(),
+                };
+                WorkspaceStore::open_existing(&self.path)?.upsert_pending_join_request(&pending)?;
+                self.gov.waiters.lock().unwrap().insert(pubkey, tx);
+                self.gov.pending.write().unwrap().insert(pubkey, pending);
+            }
+            PendingAdmission::Link => {
+                let pending = PendingLinkRequest {
+                    route_key,
+                    device: pubkey,
+                    device_name: name,
+                    requested_at: unix_now(),
+                };
+                self.gov
+                    .pending_links
+                    .write()
+                    .unwrap()
+                    .insert(pubkey, pending);
+                self.gov.link_waiters.lock().unwrap().insert(pubkey, tx);
+            }
+            PendingAdmission::Already | PendingAdmission::Reject(..) => unreachable!(),
+        }
         (self.received)(Update::Governance);
 
-        self.deliver_decision(&mut send, connection, rx).await
+        self.deliver_decision(send, connection, rx).await
     }
 
     async fn deliver_decision(
@@ -540,7 +516,7 @@ impl Node {
         connection: &Connection,
         rx: Receiver<JoinDecision>,
     ) -> Result<()> {
-        write_join_frame(send, &JoinWireReply::Pending).await?;
+        crate::wire::write_json_frame(send, &JoinWireReply::Pending, MAX_JOIN_FRAME).await?;
         let decision = future::race(async { rx.recv().await.ok() }, async {
             connection.closed().await;
             None
@@ -549,7 +525,10 @@ impl Node {
         if let Some(decision) = decision {
             match decision {
                 JoinDecision::Accepted => self.send_accepted(send).await?,
-                JoinDecision::Declined => write_join_frame(send, &JoinWireReply::Declined).await?,
+                JoinDecision::Declined => {
+                    crate::wire::write_json_frame(send, &JoinWireReply::Declined, MAX_JOIN_FRAME)
+                        .await?
+                }
             }
             let _ = send.finish();
             wait_peer_close(connection).await;
@@ -574,36 +553,19 @@ async fn accept_join_stream(
     connection: &Connection,
     timeout_msg: &'static str,
 ) -> Result<(SendStream, RecvStream)> {
-    future::race(
-        async { Ok::<_, anyhow::Error>(connection.accept_bi().await?) },
-        async {
-            Timer::after(Duration::from_secs(8)).await;
-            anyhow::bail!("{timeout_msg}")
-        },
-    )
+    crate::wire::with_timeout(Duration::from_secs(8), timeout_msg, async {
+        Ok::<_, anyhow::Error>(connection.accept_bi().await?)
+    })
     .await
 }
 
 async fn reject_join(send: &mut SendStream, reason: &str) -> Result<()> {
-    write_join_frame(send, &JoinWireReply::Rejected(reason.into())).await?;
+    crate::wire::write_json_frame(
+        send,
+        &JoinWireReply::Rejected(reason.into()),
+        MAX_JOIN_FRAME,
+    )
+    .await?;
     let _ = send.finish();
     Ok(())
-}
-
-pub(super) async fn write_join_frame<T: Serialize>(send: &mut SendStream, val: &T) -> Result<()> {
-    let data = serde_json::to_vec(val)?;
-    ensure!(data.len() <= MAX_JOIN_FRAME, "Join frame too large");
-    send.write_all(&(data.len() as u32).to_be_bytes()).await?;
-    send.write_all(&data).await?;
-    Ok(())
-}
-
-pub(super) async fn read_join_frame<T: for<'de> Deserialize<'de>>(recv: &mut RecvStream) -> Result<T> {
-    let mut len_buf = [0u8; 4];
-    recv.read_exact(&mut len_buf).await?;
-    let n = u32::from_be_bytes(len_buf) as usize;
-    ensure!((1..=MAX_JOIN_FRAME).contains(&n), "Invalid join frame size");
-    let mut buf = vec![0u8; n];
-    recv.read_exact(&mut buf).await?;
-    Ok(serde_json::from_slice(&buf)?)
 }

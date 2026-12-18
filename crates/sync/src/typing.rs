@@ -48,12 +48,19 @@ impl Changes {
         frame[0] = live::TAG_TYPING;
         frame[1..17].copy_from_slice(channel.0.as_bytes());
         frame[17] = u8::from(active);
-        for connection in peers {
-            if let Ok(mut send) = connection.open_uni().await {
-                let _ = send.write_all(&frame).await;
-                let _ = send.finish();
-            }
-        }
+        // Send concurrently so one stalled peer cannot delay the rest.
+        let _ = crate::wire::join_all(
+            peers
+                .iter()
+                .map(|connection| async move {
+                    if let Ok(mut send) = connection.open_uni().await {
+                        let _ = send.write_all(&frame).await;
+                        let _ = send.finish();
+                    }
+                })
+                .collect(),
+        )
+        .await;
     }
 
     pub(super) fn clear_typing(&self, peer: PeerId) {

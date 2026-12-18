@@ -7,7 +7,6 @@ use std::{
 
 pub(super) const TAG_TYPING: u8 = 1;
 pub(super) const TAG_ACTIVITY: u8 = 2;
-pub(super) const TAG_LIVE_EDIT: u8 = 3;
 const TAG_SHARED: u8 = 5;
 const MAX_LIVE_FRAME: usize = MAX_DOCUMENT_BYTES * 2;
 const MAX_INBOX: usize = 256;
@@ -19,91 +18,18 @@ pub struct PeerActivity {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub enum EditPayload {
-    Delta {
-        start: usize,
-        end: usize,
-        insert: String,
-    },
-    Snapshot(String),
-    Shared(SessionMessage),
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LiveEdit {
     pub project: String,
     pub path: String,
     pub revision: u64,
     pub base_hash: [u8; 32],
-    pub payload: EditPayload,
+    pub message: SessionMessage,
 }
 
 #[derive(Debug, Clone)]
 pub struct IncomingEdit {
     pub peer: PeerId,
     pub edit: LiveEdit,
-}
-
-/// Computes a minimal UTF-8 char-boundary delta between `old` and `new` in O(n) time.
-pub fn compute_edit(old: &str, new: &str) -> EditPayload {
-    let old_bytes = old.as_bytes();
-    let new_bytes = new.as_bytes();
-    let min_len = old_bytes.len().min(new_bytes.len());
-    let mut prefix = 0;
-    while prefix < min_len && old_bytes[prefix] == new_bytes[prefix] {
-        prefix += 1;
-    }
-    while prefix > 0 && (!old.is_char_boundary(prefix) || !new.is_char_boundary(prefix)) {
-        prefix -= 1;
-    }
-    let mut old_end = old_bytes.len();
-    let mut new_end = new_bytes.len();
-    while old_end > prefix && new_end > prefix && old_bytes[old_end - 1] == new_bytes[new_end - 1] {
-        old_end -= 1;
-        new_end -= 1;
-    }
-    while old_end < old.len() && !old.is_char_boundary(old_end) {
-        old_end += 1;
-    }
-    while new_end < new.len() && !new.is_char_boundary(new_end) {
-        new_end += 1;
-    }
-    if new_end < prefix {
-        return EditPayload::Snapshot(new.to_owned());
-    }
-    EditPayload::Delta {
-        start: prefix,
-        end: old_end.max(prefix),
-        insert: new[prefix..new_end].to_owned(),
-    }
-}
-
-/// Applies a received `LiveEdit` safely to `current`. Returns `None` if a delta's
-/// `base_hash` does not match `current` (e.g., missed packet or divergence).
-pub fn apply_edit(current: &str, edit: &LiveEdit) -> Option<String> {
-    match &edit.payload {
-        EditPayload::Shared(_) => None,
-        EditPayload::Snapshot(full) => {
-            (*blake3::hash(current.as_bytes()).as_bytes() == edit.base_hash).then(|| full.clone())
-        }
-        EditPayload::Delta { start, end, insert } => {
-            if *blake3::hash(current.as_bytes()).as_bytes() != edit.base_hash {
-                return None;
-            }
-            if *start > *end
-                || *end > current.len()
-                || !current.is_char_boundary(*start)
-                || !current.is_char_boundary(*end)
-            {
-                return None;
-            }
-            let mut out = String::with_capacity(current.len() - (*end - *start) + insert.len());
-            out.push_str(&current[..*start]);
-            out.push_str(insert);
-            out.push_str(&current[*end..]);
-            Some(out)
-        }
-    }
 }
 
 #[derive(Default)]
@@ -118,24 +44,19 @@ pub(super) type SharedLive = Arc<LiveState>;
 async fn send_tagged_json<T: Serialize>(conn: &Connection, tag: u8, value: &T) -> Result<()> {
     let body = serde_json::to_vec(value)?;
     ensure!(body.len() <= MAX_FRAME, "Live frame exceeds 4 MiB");
-    send_frame(conn, tag, &body).await
+    send_frame(conn, tag, &body, MAX_FRAME).await
 }
 
 async fn send_edit(conn: &Connection, edit: &LiveEdit) -> Result<()> {
-    if matches!(edit.payload, EditPayload::Shared(_)) {
-        let body = postcard::to_allocvec(edit)?;
-        ensure!(body.len() <= MAX_LIVE_FRAME, "Live operation too large");
-        send_frame(conn, TAG_SHARED, &body).await
-    } else {
-        send_tagged_json(conn, TAG_LIVE_EDIT, edit).await
-    }
+    let body = postcard::to_allocvec(edit)?;
+    ensure!(body.len() <= MAX_LIVE_FRAME, "Live operation too large");
+    send_frame(conn, TAG_SHARED, &body, MAX_LIVE_FRAME).await
 }
 
-async fn send_frame(conn: &Connection, tag: u8, body: &[u8]) -> Result<()> {
+async fn send_frame(conn: &Connection, tag: u8, body: &[u8], max: usize) -> Result<()> {
     let mut send = conn.open_uni().await?;
     send.write_all(&[tag]).await?;
-    send.write_all(&(body.len() as u32).to_be_bytes()).await?;
-    send.write_all(body).await?;
+    crate::wire::write_frame(&mut send, body, max).await?;
     send.finish()?;
     Ok(())
 }
@@ -205,13 +126,10 @@ impl Changes {
                 .filter_map(|peer| map.get(peer)?.last().cloned())
                 .collect()
         };
-        let mut sent = 0;
-        for conn in conns {
-            if send_edit(&conn, edit).await.is_ok() {
-                sent += 1;
-            }
-        }
-        sent
+        // Send concurrently so one stalled peer cannot delay the rest.
+        let results =
+            crate::wire::join_all(conns.iter().map(|conn| send_edit(conn, edit)).collect()).await;
+        results.iter().filter(|r| r.is_ok()).count()
     }
 
     pub async fn send_live_edit_to(&self, peer: PeerId, edit: &LiveEdit) -> bool {
@@ -258,7 +176,7 @@ impl Node {
                     self.handle_typing_stream(&mut recv, peer).await;
                 }
                 TAG_ACTIVITY => {
-                    let Some(buf) = read_framed(&mut recv, 64 * 1024).await else {
+                    let Some(buf) = crate::wire::read_frame(&mut recv, 64 * 1024).await.ok() else {
                         continue;
                     };
                     if let Ok(activity) = serde_json::from_slice::<PeerActivity>(&buf) {
@@ -271,17 +189,14 @@ impl Node {
                         (self.received)(Update::Presence);
                     }
                 }
-                TAG_LIVE_EDIT | TAG_SHARED => {
-                    let shared = tag[0] == TAG_SHARED;
-                    let limit = if shared { MAX_LIVE_FRAME } else { MAX_FRAME };
-                    let Some(buf) = read_framed(&mut recv, limit).await else {
+                TAG_SHARED => {
+                    let Some(buf) = crate::wire::read_frame(&mut recv, MAX_LIVE_FRAME)
+                        .await
+                        .ok()
+                    else {
                         continue;
                     };
-                    let edit: Option<LiveEdit> = if shared {
-                        postcard::from_bytes(&buf).ok()
-                    } else {
-                        serde_json::from_slice(&buf).ok()
-                    };
+                    let edit: Option<LiveEdit> = postcard::from_bytes(&buf).ok();
                     if let Some(edit) = edit
                         && self
                             .changes
@@ -303,39 +218,5 @@ impl Node {
                 _ => {}
             }
         }
-    }
-}
-
-async fn read_framed(recv: &mut RecvStream, limit: usize) -> Option<Vec<u8>> {
-    let mut len_buf = [0u8; 4];
-    recv.read_exact(&mut len_buf).await.ok()?;
-    let n = u32::from_be_bytes(len_buf) as usize;
-    if n == 0 || n > limit {
-        return None;
-    }
-    let mut buf = vec![0u8; n];
-    recv.read_exact(&mut buf).await.ok()?;
-    Some(buf)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn compute_and_apply_utf8_deltas() {
-        let old = "fn main() {\n    println!(\"hello 🌍\");\n}\n";
-        let new = "fn main() {\n    println!(\"hello Duplex 🚀\");\n}\n";
-        let payload = compute_edit(old, new);
-        let edit = LiveEdit {
-            project: "Core".into(),
-            path: "src/main.rs".into(),
-            revision: 1,
-            base_hash: *blake3::hash(old.as_bytes()).as_bytes(),
-            payload,
-        };
-        assert_eq!(apply_edit(old, &edit).as_deref(), Some(new));
-        // Wrong base hash returns None instead of corrupting buffer
-        assert_eq!(apply_edit("diverged", &edit), None);
     }
 }

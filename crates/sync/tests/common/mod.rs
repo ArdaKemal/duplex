@@ -1,4 +1,3 @@
-use super::wrap_socket;
 use anyhow::Result;
 use duplex_relay::RelayServer;
 use quinn::{AsyncTimer, AsyncUdpSocket, Runtime};
@@ -24,7 +23,7 @@ impl Runtime for ThreadRuntime {
     }
 
     fn wrap_udp_socket(&self, socket: UdpSocket) -> io::Result<Arc<dyn AsyncUdpSocket>> {
-        wrap_socket(socket)
+        quinn::SmolRuntime.wrap_udp_socket(socket)
     }
 }
 

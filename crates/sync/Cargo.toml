@@ -9,9 +9,8 @@ duplex-storage.workspace = true
 duplex-files.workspace = true
 duplex-governance.workspace = true
 duplex-relay.workspace = true
-quinn = { version = "0.11", default-features = false, features = ["rustls-aws-lc-rs", "async-io"] }
+quinn = { version = "0.11", default-features = false, features = ["rustls-aws-lc-rs", "async-io", "runtime-smol"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs"] }
-rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 aws-lc-rs = "1"
 anyhow = "1"
 async-channel = "2"

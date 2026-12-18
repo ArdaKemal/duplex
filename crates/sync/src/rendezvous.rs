@@ -232,11 +232,6 @@ impl Routes {
                         peers.push((peer, key, Some([ours, theirs])));
                     }
                 }
-                for &peer in &gov.configured {
-                    if let Some(key) = state.paired_key(me, &peer) {
-                        peers.push((peer, key, None));
-                    }
-                }
             }
             (
                 peers,
@@ -355,8 +350,8 @@ mod tests {
                 key: kb.public,
             },
         )?;
-        let other = GovernanceHub::new(ledger.clone(), vec![], bob.public_key(), kb, vec![]);
-        let gov = GovernanceHub::new(ledger, vec![bob.pin()], alice.public_key(), ka, vec![]);
+        let other = GovernanceHub::new(ledger.clone(), bob.public_key(), kb, vec![]);
+        let gov = GovernanceHub::new(ledger, alice.public_key(), ka, vec![]);
         let mut a = Routes::default();
         let mut b = Routes::default();
         let mut previous = HashSet::new();
@@ -436,7 +431,7 @@ mod tests {
             },
         )?;
         a.refresh(&gov, alice.public_key(), None, &[1; 32], &[2; 32], now)?;
-        assert!(!gov.is_trusted(&bob.pin()) && !gov.can_bootstrap(&bob.pin()));
+        assert!(!gov.is_trusted(&bob.pin()));
         assert!(a.incoming(recovery.0, recovery.1).is_none());
         assert!(a.outgoing(bob.pin()).is_none());
         Ok(())

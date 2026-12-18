@@ -286,13 +286,9 @@ impl RelayRouter {
         me: PublicKey,
         on_status: &Arc<dyn Fn() + Send + Sync>,
     ) -> Result<()> {
-        let stream = future::race(
-            async { Ok::<TcpStream, anyhow::Error>(TcpStream::connect(addr).await?) },
-            async {
-                Timer::after(CONNECT_TIMEOUT).await;
-                bail!("Relay connect timed out")
-            },
-        )
+        let stream = crate::wire::with_timeout(CONNECT_TIMEOUT, "Relay connect timed out", async {
+            Ok::<TcpStream, anyhow::Error>(TcpStream::connect(addr).await?)
+        })
         .await?;
         let _ = stream.set_nodelay(true);
         let interface = stream.local_addr()?.ip();
@@ -313,8 +309,8 @@ impl RelayRouter {
                 .unwrap()
                 .refresh(gov, me, attempt, challenge, &session, time)
         };
-        let challenge = future::race(
-            async {
+        let challenge =
+            crate::wire::with_timeout(CONNECT_TIMEOUT, "Relay registration timed out", async {
                 let Frame::Challenge(challenge) = read_frame(&mut reader, &mut rbuf).await? else {
                     bail!("Expected relay v2 challenge");
                 };
@@ -323,13 +319,8 @@ impl RelayRouter {
                     bail!("Relay rejected registration");
                 }
                 Ok(challenge)
-            },
-            async {
-                Timer::after(CONNECT_TIMEOUT).await;
-                bail!("Relay registration timed out")
-            },
-        )
-        .await?;
+            })
+            .await?;
 
         self.connected.store(true, Ordering::Relaxed);
         self.connected_event.notify(usize::MAX);

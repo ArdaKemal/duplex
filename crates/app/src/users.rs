@@ -40,6 +40,26 @@ impl View {
         peer_name(peer, self.peer)
     }
 
+    /// Runs a governance action (which writes to SQLite) with the other
+    /// database jobs in the background instead of in the click handler.
+    fn run_governance<F>(&mut self, window: &mut Window, cx: &mut Context<Self>, work: F)
+    where
+        F: FnOnce(duplex_sync::Changes) -> anyhow::Result<()> + Send + 'static,
+    {
+        let changes = self.changes.clone();
+        self.with_db(
+            window,
+            cx,
+            move |_| work(changes),
+            |this, result, _, cx| {
+                if let Err(e) = result {
+                    this.error = Some(e.to_string());
+                }
+                cx.notify();
+            },
+        );
+    }
+
     pub(super) fn users_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let state = self.changes.workspace_state();
         let local_pk = self.changes.local_public_key();
@@ -266,11 +286,10 @@ impl View {
                             )
                             .child(
                                 small_button(("approve-link", key), Paint::tonal())
-                                    .on_click(cx.listener(move |v, _, _, cx| {
-                                        if let Err(e) = v.changes.approve_device_link(dev) {
-                                            v.error = Some(e.to_string());
-                                        }
-                                        cx.notify();
+                                    .on_click(cx.listener(move |v, _, window, cx| {
+                                        v.run_governance(window, cx, move |changes| {
+                                            changes.approve_device_link(dev)
+                                        });
                                     }))
                                     .child(icon(ICON_CHECK).small())
                                     .child("Approve"),
@@ -356,22 +375,20 @@ impl View {
                             )
                             .child(
                                 small_button(("accept-req", key), Paint::tonal())
-                                    .on_click(cx.listener(move |v, _, _, cx| {
-                                        if let Err(e) = v.changes.accept_join_request(pk) {
-                                            v.error = Some(e.to_string());
-                                        }
-                                        cx.notify();
+                                    .on_click(cx.listener(move |v, _, window, cx| {
+                                        v.run_governance(window, cx, move |changes| {
+                                            changes.accept_join_request(pk)
+                                        });
                                     }))
                                     .child(icon(ICON_CHECK).small())
                                     .child("Accept"),
                             )
                             .child(
                                 small_button(("decline-req", key), Paint::danger())
-                                    .on_click(cx.listener(move |v, _, _, cx| {
-                                        if let Err(e) = v.changes.decline_join_request(pk) {
-                                            v.error = Some(e.to_string());
-                                        }
-                                        cx.notify();
+                                    .on_click(cx.listener(move |v, _, window, cx| {
+                                        v.run_governance(window, cx, move |changes| {
+                                            changes.decline_join_request(pk)
+                                        });
                                     }))
                                     .child(icon(ICON_CLOSE).small())
                                     .child("Decline"),
@@ -439,9 +456,11 @@ impl View {
                 .into_any_element()
         } else {
             let route = if online && !is_self {
-                route_label(devices.clone().filter_map(|device| {
-                    self.changes.peer_route(device.public_key.peer_id())
-                }))
+                route_label(
+                    devices
+                        .clone()
+                        .filter_map(|device| self.changes.peer_route(device.public_key.peer_id())),
+                )
             } else {
                 None
             };

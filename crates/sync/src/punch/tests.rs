@@ -1,7 +1,9 @@
 use super::{discovery::Candidates, *};
-use crate::{Identity, Node, PeerRoute, Runtime, wrap_socket};
+use crate::{Identity, Node, PeerRoute, Runtime};
 use anyhow::Result;
 use duplex_chat::Chat;
+use duplex_governance::{Action, Ledger};
+use duplex_storage::WorkspaceStore;
 use std::{
     fs,
     sync::atomic::{AtomicBool, Ordering},
@@ -122,13 +124,52 @@ fn exercise_routes(start_blocked: bool) -> Result<()> {
     let relay = start_relay(rt.clone())?;
     let alice = Identity::load(&root.join("alice.pk8"))?;
     let bob = Identity::load(&root.join("bob.pk8"))?;
-    let (a_pin, b_pin) = (alice.fingerprint(), bob.fingerprint());
+    let b_pin = bob.fingerprint();
     let (a_peer, b_peer) = (alice.public_key().peer_id(), bob.public_key().peer_id());
-    let bind = |name, id, trusted| {
+    // Shared ledger with both route keys bound before adoption, so relay
+    // routes exist before the first connection.
+    for (name, byte) in [("alice.db", 1u8), ("bob.db", 2u8)] {
+        let path = root.join(name);
+        Chat::open(&path)?;
+        WorkspaceStore::open_existing(&path)?.rendezvous_seed([byte; 32])?;
+    }
+    let mut ledger = Ledger::create_genesis(
+        alice.signer(),
+        duplex_core::Uuid::new_v4(),
+        "Team",
+        "Alice",
+        "Desktop",
+    )?;
+    ledger.append(
+        alice.signer(),
+        Action::AcceptMember {
+            member: bob.public_key(),
+            display_name: "Bob".into(),
+            device_name: "Desktop".into(),
+            invite_id: [0; 16],
+        },
+    )?;
+    ledger.append(
+        bob.signer(),
+        Action::BindRoute {
+            device: bob.public_key(),
+            key: crate::rendezvous::RouteKey::new([2; 32])?.public,
+        },
+    )?;
+    ledger.append(
+        alice.signer(),
+        Action::BindRoute {
+            device: alice.public_key(),
+            key: crate::rendezvous::RouteKey::new([1; 32])?.public,
+        },
+    )?;
+    for name in ["alice.db", "bob.db"] {
+        Chat::open(root.join(name))?.adopt_workspace(&ledger, "")?;
+    }
+    let bind = |name, id| {
         Node::bind_with_options(
             "127.0.0.1:0".parse()?,
             id,
-            vec![trusted],
             Some(relay.clone()),
             None,
             root.join(name),
@@ -136,12 +177,9 @@ fn exercise_routes(start_blocked: bool) -> Result<()> {
             |_| {},
         )
     };
-    let a = bind("alice.db", alice, b_pin)?;
-    let b = bind("bob.db", bob, a_pin)?;
+    let a = bind("alice.db", alice)?;
+    let b = bind("bob.db", bob)?;
     assert!(wait_until(WAIT, || a.relay_connected() && b.relay_connected()));
-    // A standalone relay pairing requires a prior pinned key exchange.
-    a.pair_device(b.local_public_key(), b.gov.route_key.public)?;
-    b.pair_device(a.local_public_key(), a.gov.route_key.public)?;
     let blocked = gateways([&a, &b], rt.as_ref())?;
     blocked.store(true, Ordering::SeqCst);
     rt.spawn(Box::pin(b.clone().listen()));

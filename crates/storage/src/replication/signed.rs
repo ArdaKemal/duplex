@@ -128,6 +128,43 @@ impl WorkspaceStore {
         let change = envelope.verify(genesis)?;
         self.apply_inner(envelope.author.peer_id(), change, Some(envelope))
     }
+
+    /// Advances past one change that could not be applied, keeping its raw
+    /// envelope forwardable so later revisions from the same author still
+    /// apply in order. Only the next expected revision can be skipped.
+    pub fn skip_signed(&mut self, envelope: &SignedChange) -> Result<bool> {
+        let peer = envelope.author.peer_id();
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let last: i64 = tx
+            .query_row(
+                "SELECT revision FROM received WHERE peer=?",
+                [peer.0],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        if envelope.revision != last + 1 {
+            return Ok(false);
+        }
+        tx.execute(
+            "INSERT INTO forwarded(peer,revision,slot_signature,payload,signature) VALUES(?,?,?,?,?)",
+            params![
+                peer.0,
+                envelope.revision,
+                envelope.slot_signature,
+                envelope.payload,
+                envelope.signature
+            ],
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO received VALUES(?,?)",
+            params![peer.0, envelope.revision],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
 }
 
 #[cfg(test)]

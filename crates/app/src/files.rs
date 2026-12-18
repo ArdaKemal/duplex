@@ -212,14 +212,13 @@ impl View {
                 )
                 .child(div().min_w_0().truncate().child(label))
                 .child(
-                    icon_button_small(("remove", i), ICON_CLOSE, "Remove", Paint::quiet()).on_click(
-                        cx.listener(move |view, _, _, cx| {
+                    icon_button_small(("remove", i), ICON_CLOSE, "Remove", Paint::quiet())
+                        .on_click(cx.listener(move |view, _, _, cx| {
                             if i < view.files.pending.len() {
                                 view.files.pending.remove(i);
                                 cx.notify();
                             }
-                        }),
-                    ),
+                        })),
                 )
         });
         div()
@@ -339,9 +338,7 @@ impl View {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let home = std::env::var_os("USERPROFILE")
-            .map(PathBuf::from)
-            .unwrap_or_default();
+        let home = crate::settings::home_dir();
         let safe = if filename.is_empty()
             || filename.contains(['/', '\\', ':'])
             || matches!(filename, "." | "..")

@@ -35,16 +35,10 @@ impl Node {
         key: PublicKey,
     ) -> Result<()> {
         let mut bytes = [0; 17];
-        future::race(
-            async {
-                conn.accept_uni().await?.read_exact(&mut bytes).await?;
-                anyhow::Ok(())
-            },
-            async {
-                Timer::after(Duration::from_secs(8)).await;
-                anyhow::bail!("Rendezvous timeout")
-            },
-        )
+        crate::wire::with_timeout(Duration::from_secs(8), "Rendezvous timeout", async {
+            conn.accept_uni().await?.read_exact(&mut bytes).await?;
+            anyhow::Ok(())
+        })
         .await?;
         let pin = key.pin();
         let token = bytes[1..].try_into()?;

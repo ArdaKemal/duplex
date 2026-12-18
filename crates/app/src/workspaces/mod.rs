@@ -74,8 +74,12 @@ fn initial_window_bounds(cx: &App) -> Option<Bounds<Pixels>> {
     let visible = display.visible_bounds();
     let available_w = f32::from(visible.size.width);
     let available_h = f32::from(visible.size.height);
-    let width = PREFERRED_WINDOW.0.min((available_w - WINDOW_MARGIN).max(MIN_WINDOW.0));
-    let height = PREFERRED_WINDOW.1.min((available_h - WINDOW_MARGIN).max(MIN_WINDOW.1));
+    let width = PREFERRED_WINDOW
+        .0
+        .min((available_w - WINDOW_MARGIN).max(MIN_WINDOW.0));
+    let height = PREFERRED_WINDOW
+        .1
+        .min((available_h - WINDOW_MARGIN).max(MIN_WINDOW.1));
     let origin = point(
         px(f32::from(visible.origin.x) + (available_w - width) / 2.),
         px(f32::from(visible.origin.y) + (available_h - height) / 2.),
@@ -323,7 +327,12 @@ impl Workspaces {
             .current()
             .and_then(|s| s.member(cx))
             .map(|m| m.display_name)
-            .unwrap_or_else(|| std::env::var("USERNAME").unwrap_or_default());
+            .unwrap_or_else(|| {
+                ["USERNAME", "USER", "LOGNAME"]
+                    .iter()
+                    .find_map(|var| std::env::var(var).ok())
+                    .unwrap_or_default()
+            });
         let dir = self.root.clone();
         let executor = cx.background_executor().clone();
         self.saving = true;

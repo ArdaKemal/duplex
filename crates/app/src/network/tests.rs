@@ -1,6 +1,7 @@
 use super::*;
 use duplex_chat::Chat;
 use duplex_core::Uuid;
+use std::time::Duration;
 
 #[test]
 fn authenticated_loopback() -> Result<()> {
@@ -22,6 +23,24 @@ fn authenticated_loopback() -> Result<()> {
     let (bt, br) = async_channel::unbounded();
     let mut left = Chat::open(dir.join("a.db"))?;
     let mut right = Chat::open(dir.join("b.db"))?;
+    let mut ledger = duplex_governance::Ledger::create_genesis(
+        a.signer(),
+        Uuid::new_v4(),
+        "Team",
+        "Alice",
+        "Desktop",
+    )?;
+    ledger.append(
+        a.signer(),
+        duplex_governance::Action::AcceptMember {
+            member: b.public_key(),
+            display_name: "Bob".into(),
+            device_name: "Desktop".into(),
+            invite_id: [0; 16],
+        },
+    )?;
+    left.adopt_workspace(&ledger, "")?;
+    right.adopt_workspace(&ledger, "")?;
     let ca = left.channels()?[0].id;
     let cb = right.channels()?[0].id;
     let data: Vec<u8> = (0..4_000_000).map(|i| (i % 251) as u8).collect();
@@ -39,14 +58,14 @@ fn authenticated_loopback() -> Result<()> {
             hash,
         }],
     )?;
-    let server = Node::bind(local, b, vec![pa], dir.join("b.db"), rt.clone(), move |u| {
+    let server = Node::bind(local, b, dir.join("b.db"), rt.clone(), move |u| {
         if u == duplex_sync::Update::Chat {
             bt.try_send(()).unwrap()
         }
     })?;
     let addr = server.address()?;
     let listen = executor.spawn(server.clone().listen());
-    let client = Node::bind(local, a, vec![pb], dir.join("a.db"), rt.clone(), move |u| {
+    let client = Node::bind(local, a, dir.join("a.db"), rt.clone(), move |u| {
         if u == duplex_sync::Update::Chat {
             at.try_send(()).unwrap()
         }
@@ -105,7 +124,6 @@ fn authenticated_loopback() -> Result<()> {
     let client = Node::bind(
         local,
         Identity::load(&dir.join("a.key"))?,
-        vec![pb],
         dir.join("a.db"),
         rt.clone(),
         move |u| {
@@ -275,13 +293,17 @@ fn authenticated_loopback() -> Result<()> {
     // Live editor sync check:
     // 1. Right does NOT have main.rs open -> live edit is NOT sent to right (stays lazy)
     let edited_src = "fn hello() {\n    println!(\"live v2\");\n}\n";
-    let live_edit = duplex_sync::LiveEdit {
-        project: "Renderer".into(),
-        path: "main.rs".into(),
-        revision: 1,
-        base_hash: *duplex_files::hash_bytes(initial_src.as_bytes()).as_bytes(),
-        payload: duplex_sync::compute_edit(initial_src, edited_src),
-    };
+    let mut live_doc = duplex_sync::LiveDocument::new(initial_src)?;
+    let change = live_doc.edit(&[duplex_sync::Replacement {
+        range: 0..initial_src.len(),
+        insert: edited_src.to_owned(),
+    }])?;
+    let live_edit = live_doc.frame(
+        "Renderer",
+        "main.rs",
+        change,
+        duplex_sync::Selection { anchor: 0, head: 0 },
+    );
     assert_eq!(
         app.foreground_executor()
             .block_on(client.changes().send_live_edit(&live_edit)),
@@ -321,10 +343,7 @@ fn authenticated_loopback() -> Result<()> {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(received_live.len(), 1);
-    assert_eq!(
-        duplex_sync::apply_edit(initial_src, &received_live[0].edit).as_deref(),
-        Some(edited_src)
-    );
+    assert_eq!(received_live[0].edit, live_edit);
 
     let mut live_a = duplex_sync::LiveDocument::new(initial_src)?;
     let mut live_b = duplex_sync::LiveDocument::new(initial_src)?;
@@ -369,7 +388,7 @@ fn authenticated_loopback() -> Result<()> {
         .block_on(duplex_sync::Changes::default().fetch(&right.files, remote.author, hash, size))?;
     left.delete(first)?;
     let a = Identity::load(&dir.join("a.key"))?;
-    let client = Node::bind(local, a, vec![pb], dir.join("a.db"), rt.clone(), |_| {})?;
+    let client = Node::bind(local, a, dir.join("a.db"), rt.clone(), |_| {})?;
     let reconnect = connect(client.clone());
     wait(&br);
     let rows = right.history(cb, None, 10)?;
@@ -386,7 +405,7 @@ fn authenticated_loopback() -> Result<()> {
             .is_some_and(|r| r.is_err())
     );
     let outsider = Identity::load(&dir.join("c.key"))?;
-    let bad = Node::bind(local, outsider, vec![pb], dir.join("c.db"), rt, |_| {})?;
+    let bad = Node::bind(local, outsider, dir.join("c.db"), rt, |_| {})?;
     assert!(
         app.foreground_executor()
             .block_with_timeout(Duration::from_secs(5), bad.connect(addr, pb))

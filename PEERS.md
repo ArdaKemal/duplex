@@ -2,9 +2,9 @@
 
 Select your profile at the bottom of the sidebar to switch, create or join a workspace. The gallery lists memberships available on this device. Each workspace stays connected while you switch. Duplex reopens the last selection on startup.
 
-The original workspace stays in `%LOCALAPPDATA%\Duplex`. Additional workspaces keep their own database, device key, peer configuration and files under `%LOCALAPPDATA%\Duplex\workspaces\<workspace-id>`. For manual pairing, use the fingerprint and `peers.txt` in the corresponding directory. Additional workspaces use an automatically assigned UDP port unless you set a distinct `listen` address.
+The original workspace stays in Duplex's app data directory (`%LOCALAPPDATA%\Duplex` on Windows, `~/Library/Application Support/Duplex` on macOS, `$XDG_DATA_HOME/Duplex` or `~/.local/share/Duplex` on Linux). Additional workspaces keep their own database, device key, peer configuration and files under `workspaces/<workspace-id>` in that directory. A workspace directory may contain a `peers.txt` with optional `listen` and `relay` lines; devices join workspaces by invite or device link. Additional workspaces use an automatically assigned UDP port unless you set a distinct `listen` address.
 
-Every authenticated connection starts two-way synchronization automatically. Pair only devices that belong to the same team workspace. A paired device receives existing and future local messages across all channels, including project channels. Equal project and channel names within the same scope merge.
+Every authenticated connection starts two-way synchronization automatically. Devices belong to a workspace through invite or device-link approval and share one governance history. Equal project and channel names within the same scope merge.
 
 ## Connect through a workspace invite
 
@@ -41,35 +41,6 @@ Every device replays the history in the same order, so the same events produce t
 Each device connects directly to active workspace peers (using fingerprint order so only one side dials each pair), up to a limit of 64 simultaneous managed sessions per device.
 
 Workspace devices exchange per-author revision numbers and pass along signed metadata from other active devices, including when the original author goes offline. Receivers verify the original Ed25519 signature against the workspace and current membership. Peers retain the latest signed message snapshot and signed revision references. A deletion replaces the snapshot with a deletion marker. The relay has no workspace history or offline queue. File contents transfer on demand over a session with a source, and editor operations go directly to connected collaborators.
-
-## Pair two installations manually
-
-Use manual pairing only between standalone, single-device workspaces. The first connection must be direct. Each owner signs a pairing grant after checking the configured fingerprint and exchanging rendezvous public keys over authenticated QUIC. Paired workspaces keep separate governance histories. Once a workspace admits a member or links a device, use workspace invites and links for access. A manual pin cannot restore a revoked membership.
-
-1. Run Duplex on both machines. Each creates a private Ed25519 key in `%LOCALAPPDATA%\Duplex\identity.pk8` and a public fingerprint in `fingerprint.txt` alongside it. Keep the private key on that machine. Exchange and verify the public fingerprints through a trusted channel.
-2. Create `peers.txt` beside each fingerprint. Use one line per peer. On A, put B's 64-character fingerprint followed by B's reachable IP and UDP port. On B, put A's fingerprint alone. Replace the placeholders below.
-
-On A
-
-```text
-<B-fingerprint> 192.168.1.42:47838
-```
-
-On B
-
-```text
-<A-fingerprint>
-```
-
-3. Restart both installations. A dials B and retries after a disconnect. Both transfer changes immediately. Only one side needs a dial address. The default listener uses UDP port 47838 on all IPv4 interfaces. To change it, add a line such as `listen 192.168.1.42:47838`.
-4. For additional devices, pair each author directly with each recipient. Remove the relevant fingerprint and restart to revoke future access.
-
-## Scope
-
-- Each side checks the other device's Ed25519 public key against its configured BLAKE3 fingerprint. A remote workspace change under the same key stops synchronization.
-- A single bidirectional QUIC stream carries ordered chat metadata. A SQLite transaction commits the inbound revision with the message. Reconnection resumes from that revision.
-- Each device publishes its own authored history. This includes replies, edits, deletion markers, and attachment names, sizes and hashes. File bytes transfer only on request.
-- Manually configured addresses use direct QUIC. Diagnostics go to stderr. Start with `cargo run -p duplex-app` to see them.
 
 ## Sharing files
 

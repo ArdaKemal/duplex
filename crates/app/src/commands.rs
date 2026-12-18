@@ -202,6 +202,7 @@ impl View {
                         this.scroll.scroll_to_bottom();
                     }
                     this.load_images(cx);
+                    this.check_project_sources(cx);
                 }
                 Err(e) => this.error = Some(e.to_string()),
             },

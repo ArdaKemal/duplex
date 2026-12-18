@@ -39,15 +39,14 @@ async fn send_batch(send: &mut SendStream, events: &[Event]) -> Result<()> {
             pending.push(right);
             pending.push(left);
         } else {
-            send.write_all(&(data.len() as u32).to_be_bytes()).await?;
-            send.write_all(&data).await?;
+            crate::wire::write_frame(send, &data, MAX_JOIN_FRAME).await?;
         }
     }
     Ok(())
 }
 
 async fn read_batch(recv: &mut RecvStream) -> Result<Vec<Event>> {
-    let events: Vec<Event> = read_join_frame(recv).await?;
+    let events: Vec<Event> = crate::wire::read_json_frame(recv, MAX_JOIN_FRAME).await?;
     ensure!(events.len() <= BATCH, "Governance batch too large");
     Ok(events)
 }
@@ -68,7 +67,7 @@ pub(super) async fn read_accepted(recv: &mut RecvStream, owner: Pin) -> Result<L
 
 impl Node {
     pub(super) async fn send_accepted(&self, send: &mut SendStream) -> Result<()> {
-        write_join_frame(send, &JoinWireReply::Accepted).await?;
+        crate::wire::write_json_frame(send, &JoinWireReply::Accepted, MAX_JOIN_FRAME).await?;
         let (count, root) = {
             let ledger = self.gov.ledger.read().unwrap();
             let n = ledger.events().len();
@@ -93,20 +92,20 @@ impl Node {
         send: &mut SendStream,
         recv: &mut RecvStream,
         pin: Pin,
-    ) -> Result<Option<Vec<Checkpoint>>> {
+    ) -> Result<Vec<Checkpoint>> {
         let ours = {
             let ledger = self.gov.ledger.read().unwrap();
             checkpoints(&ledger, ledger.events().len())
         };
-        write_join_frame(send, &ours).await?;
-        let theirs: Vec<Checkpoint> = read_join_frame(recv).await?;
+        crate::wire::write_json_frame(send, &ours, MAX_JOIN_FRAME).await?;
+        let theirs: Vec<Checkpoint> = crate::wire::read_json_frame(recv, MAX_JOIN_FRAME).await?;
         ensure!(theirs.len() <= 66, "Invalid checkpoint list");
         let matched = {
             let ledger = self.gov.ledger.read().unwrap();
-            if !ledger.state().is_active_pin(&pin) {
-                ensure!(self.gov.authorized(ledger.state(), &pin), "Unpaired device");
-                return Ok(None);
-            }
+            ensure!(
+                ledger.state().is_active_pin(&pin),
+                "Peer is not an active member"
+            );
             common(&ledger, &theirs)
         };
         ensure!(matched > 0, "No common governance genesis");
@@ -124,7 +123,7 @@ impl Node {
         let ledger = self.gov.ledger.read().unwrap();
         let cursor = common(&ledger, &theirs).max(common(&ledger, std::slice::from_ref(confirmed)));
         ensure!(cursor > 0, "Governance genesis changed");
-        Ok(Some(checkpoints(&ledger, cursor)))
+        Ok(checkpoints(&ledger, cursor))
     }
 
     pub(crate) async fn sync_governance(
