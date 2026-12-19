@@ -1,6 +1,8 @@
 use super::{discovery::Candidates, *};
 use crate::{Node, Update};
+use async_channel::Receiver;
 use async_io::Timer;
+use bytes::Bytes;
 use futures_lite::future;
 use ice::{
     Candidate, IceAgent, IceAgentEvent, IceCreds, Protocol,
@@ -186,8 +188,8 @@ enum Input {
 }
 
 async fn next_input(
-    conn: &Connection,
     checks: &async_channel::Receiver<Check>,
+    offers: &Receiver<Bytes>,
     wake: Instant,
 ) -> Input {
     future::race(
@@ -204,12 +206,11 @@ async fn next_input(
                     .unwrap_or(Input::Closed)
             },
             async {
-                let Ok(bytes) = conn.read_datagram().await else {
+                let Ok(bytes) = offers.recv().await else {
                     return Input::Closed;
                 };
-                if bytes.len() <= 96
-                    && let Ok(((OFFER, n, offer), [])) =
-                        postcard::take_from_bytes::<([u8; 4], u64, Candidates)>(&bytes)
+                if let Ok(((OFFER, n, offer), [])) =
+                    postcard::take_from_bytes::<([u8; 4], u64, Candidates)>(&bytes)
                 {
                     return Input::Offer(n, offer);
                 }
@@ -233,6 +234,9 @@ impl Node {
             .router
             .pin_for(conn.remote_address())
             .ok_or_else(|| anyhow::anyhow!("Missing rendezvous route"))?;
+        // One datagram reader per connection, shared with the voice channel.
+        let (offers_tx, offers) = async_channel::bounded::<Bytes>(32);
+        self.spawn_datagram_demux(conn, Some(offers_tx));
         let (tx, rx) = async_channel::bounded(1);
         let session = async {
             future::race(
@@ -247,13 +251,20 @@ impl Node {
             work.await
         };
         future::race(session, async {
-            self.punch(conn, pin, initiator, tx).await;
+            self.punch(conn, pin, initiator, tx, offers).await;
             std::future::pending().await
         })
         .await
     }
 
-    async fn punch(&self, conn: &Connection, pin: Pin, initiator: bool, ready: Sender<()>) {
+    async fn punch(
+        &self,
+        conn: &Connection,
+        pin: Pin,
+        initiator: bool,
+        ready: Sender<()>,
+        offers: Receiver<Bytes>,
+    ) {
         let virtual_addr = conn.remote_address();
         if conn.max_datagram_size().is_none() {
             return;
@@ -346,7 +357,7 @@ impl Node {
                 Some(p) => next_offer.min(p.next_tick),
                 None => next_offer,
             };
-            match next_input(conn, &incoming, wake).await {
+            match next_input(&incoming, &offers, wake).await {
                 Input::Offer(n, offer) if n > peer_seq => {
                     peer_seq = n;
                     let now = Instant::now();

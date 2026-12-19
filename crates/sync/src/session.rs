@@ -167,6 +167,11 @@ impl Node {
         connection: &Connection,
         initiator: bool,
     ) -> Result<()> {
+        // Relay-routed connections get their datagram reader from
+        // `prefer_direct`, where the punch task consumes the offers.
+        if !relay_socket::is_virtual_addr(connection.remote_address()) {
+            self.spawn_datagram_demux(connection, None);
+        }
         let identity = connection
             .peer_identity()
             .and_then(|x| x.downcast::<Vec<CertificateDer<'static>>>().ok())
@@ -197,11 +202,11 @@ impl Node {
             ensure!(after >= 0, "Invalid revision");
             let cursor = self.exchange_checkpoints(&mut send, &mut recv, pin).await?;
             let mut output = connection.open_uni().await?;
-            output.write_all(&[0x47]).await?;
+            output.write_all(&[channel::GOVERNANCE]).await?;
             let mut input = connection.accept_uni().await?;
             let mut tag = [0; 1];
             input.read_exact(&mut tag).await?;
-            ensure!(tag == [0x47], "Missing governance stream");
+            ensure!(tag == [channel::GOVERNANCE], "Missing governance stream");
             let replication = self
                 .exchange_cursors(&mut reader, &mut send, &mut recv)
                 .await?;

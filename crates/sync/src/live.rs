@@ -5,9 +5,6 @@ use std::{
     sync::{Mutex, RwLock},
 };
 
-pub(super) const TAG_TYPING: u8 = 1;
-pub(super) const TAG_ACTIVITY: u8 = 2;
-const TAG_SHARED: u8 = 5;
 const MAX_LIVE_FRAME: usize = MAX_DOCUMENT_BYTES * 2;
 const MAX_INBOX: usize = 256;
 
@@ -44,21 +41,13 @@ pub(super) type SharedLive = Arc<LiveState>;
 async fn send_tagged_json<T: Serialize>(conn: &Connection, tag: u8, value: &T) -> Result<()> {
     let body = serde_json::to_vec(value)?;
     ensure!(body.len() <= MAX_FRAME, "Live frame exceeds 4 MiB");
-    send_frame(conn, tag, &body, MAX_FRAME).await
+    channel::open_tagged(conn, tag, &body, MAX_FRAME).await
 }
 
 async fn send_edit(conn: &Connection, edit: &LiveEdit) -> Result<()> {
     let body = postcard::to_allocvec(edit)?;
     ensure!(body.len() <= MAX_LIVE_FRAME, "Live operation too large");
-    send_frame(conn, TAG_SHARED, &body, MAX_LIVE_FRAME).await
-}
-
-async fn send_frame(conn: &Connection, tag: u8, body: &[u8], max: usize) -> Result<()> {
-    let mut send = conn.open_uni().await?;
-    send.write_all(&[tag]).await?;
-    crate::wire::write_frame(&mut send, body, max).await?;
-    send.finish()?;
-    Ok(())
+    channel::open_tagged(conn, channel::LIVE_EDIT, &body, MAX_LIVE_FRAME).await
 }
 
 impl Changes {
@@ -77,7 +66,7 @@ impl Changes {
             .filter_map(|list| list.last().cloned())
             .collect();
         for conn in peers {
-            let _ = send_tagged_json(&conn, TAG_ACTIVITY, &activity).await;
+            let _ = send_tagged_json(&conn, channel::ACTIVITY, &activity).await;
         }
     }
 
@@ -160,7 +149,7 @@ impl Node {
     pub(super) async fn send_initial_activity(&self, c: &Connection) {
         let activity = self.changes.local_activity();
         if activity.project.is_some() || activity.open_file.is_some() {
-            let _ = send_tagged_json(c, TAG_ACTIVITY, &activity).await;
+            let _ = send_tagged_json(c, channel::ACTIVITY, &activity).await;
         }
     }
 
@@ -172,10 +161,10 @@ impl Node {
                 continue;
             }
             match tag[0] {
-                TAG_TYPING => {
+                channel::TYPING => {
                     self.handle_typing_stream(&mut recv, peer).await;
                 }
-                TAG_ACTIVITY => {
+                channel::ACTIVITY => {
                     let Some(buf) = crate::wire::read_frame(&mut recv, 64 * 1024).await.ok() else {
                         continue;
                     };
@@ -189,7 +178,7 @@ impl Node {
                         (self.received)(Update::Presence);
                     }
                 }
-                TAG_SHARED => {
+                channel::LIVE_EDIT => {
                     let Some(buf) = crate::wire::read_frame(&mut recv, MAX_LIVE_FRAME)
                         .await
                         .ok()
@@ -213,6 +202,16 @@ impl Node {
                         inbox.push_back(IncomingEdit { peer, edit });
                         drop(inbox);
                         (self.received)(Update::LiveEdit);
+                    }
+                }
+                channel::VOICE => {
+                    let Some(buf) = crate::wire::read_frame(&mut recv, 64 * 1024).await.ok()
+                    else {
+                        continue;
+                    };
+                    if let Ok(control) = postcard::from_bytes::<VoiceControl>(&buf) {
+                        self.changes.push_voice_control(peer, control);
+                        (self.received)(Update::Voice);
                     }
                 }
                 _ => {}

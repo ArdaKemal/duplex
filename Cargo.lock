@@ -1659,6 +1659,7 @@ dependencies = [
  "async-net",
  "aws-lc-rs",
  "blake3",
+ "bytes",
  "duplex-chat",
  "duplex-core",
  "duplex-files",

@@ -45,7 +45,7 @@ impl Changes {
             .filter_map(|list| list.last().cloned())
             .collect();
         let mut frame = [0u8; 18];
-        frame[0] = live::TAG_TYPING;
+        frame[0] = channel::TYPING;
         frame[1..17].copy_from_slice(channel.0.as_bytes());
         frame[17] = u8::from(active);
         // Send concurrently so one stalled peer cannot delay the rest.

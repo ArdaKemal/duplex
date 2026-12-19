@@ -122,6 +122,10 @@ impl View {
                     duplex_sync::Update::LiveEdit => {
                         view.drain_live_edits(window, cx);
                     }
+                    duplex_sync::Update::Voice => {
+                        // Voice frames and control events queue in
+                        // `Changes::take_voice`; the call UI arrives later.
+                    }
                     duplex_sync::Update::Presence => {
                         view.check_attachment_sources(cx);
                         view.check_project_sources(cx);

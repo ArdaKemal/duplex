@@ -1,3 +1,4 @@
+mod channel;
 mod document;
 mod governance;
 mod live;
@@ -10,6 +11,7 @@ mod session;
 mod tls;
 mod transfer;
 mod typing;
+mod voice;
 mod wire;
 
 pub use async_io::Timer;
@@ -28,6 +30,7 @@ pub use quinn::{AsyncTimer, AsyncUdpSocket, Runtime, SmolRuntime};
 pub use tls::{Identity, Pin};
 pub use transfer::Progress;
 pub use typing::typing_topic;
+pub use voice::{IncomingVoice, VoiceControl, VoiceMessage};
 
 use anyhow::{Context, Result, ensure};
 use duplex_core::{PeerId, Uuid};
@@ -58,6 +61,7 @@ pub struct Changes {
     peers: Arc<session::Peers>,
     typing: typing::TypingMap,
     live: live::SharedLive,
+    voice: voice::SharedVoice,
     governance: governance::GovHandle,
 }
 
@@ -66,6 +70,7 @@ pub enum Update {
     Presence,
     Chat,
     LiveEdit,
+    Voice,
     Governance,
     Relay,
 }

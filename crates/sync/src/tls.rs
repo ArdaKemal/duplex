@@ -110,6 +110,10 @@ impl Identity {
 
 fn transport() -> Arc<quinn::TransportConfig> {
     let mut cfg = quinn::TransportConfig::default();
+    // Datagram frames carry punch offers and voice payloads. The size peers
+    // may send is min(this buffer, u16::MAX); set explicitly so the voice
+    // channel cannot silently lose datagram support.
+    cfg.datagram_receive_buffer_size(Some(64 * 1024));
     cfg.max_concurrent_uni_streams(32u8.into())
         .max_concurrent_bidi_streams(16u8.into())
         .keep_alive_interval(Some(std::time::Duration::from_secs(5)));

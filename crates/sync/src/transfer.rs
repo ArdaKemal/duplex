@@ -28,6 +28,9 @@ impl Node {
 }
 
 async fn upload(path: PathBuf, mut send: SendStream, mut recv: RecvStream) -> Result<()> {
+    let mut tag = [0; 1];
+    recv.read_exact(&mut tag).await?;
+    ensure!(tag[0] == crate::channel::FILE, "Expected file channel");
     let mut id = [0; 32];
     let mut position = [0; 8];
     recv.read_exact(&mut id).await?;
@@ -212,9 +215,10 @@ impl Changes {
 
 async fn probe(conn: &Connection, hashes: &[Hash]) -> Result<Vec<u8>> {
     let (mut send, mut recv) = conn.open_bi().await?;
-    let mut body = vec![0; 40];
-    body[..2].copy_from_slice(&(hashes.len() as u16).to_be_bytes());
-    body[32..].copy_from_slice(&PROBE.to_be_bytes());
+    let mut body = vec![0; 41];
+    body[0] = crate::channel::FILE;
+    body[1..3].copy_from_slice(&(hashes.len() as u16).to_be_bytes());
+    body[33..].copy_from_slice(&PROBE.to_be_bytes());
     for hash in hashes {
         body.extend_from_slice(hash.as_bytes());
     }
@@ -232,6 +236,7 @@ async fn receive(
     progress: &mut impl FnMut(Progress),
 ) -> Result<()> {
     let (mut send, mut recv) = conn.open_bi().await?;
+    send.write_all(&[crate::channel::FILE]).await?;
     send.write_all(hash.as_bytes()).await?;
     send.write_all(&file.offset().to_be_bytes()).await?;
     send.finish()?;
