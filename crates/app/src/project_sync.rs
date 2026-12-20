@@ -78,6 +78,9 @@ pub struct ProjectSync {
     source_peers: HashSet<PeerId>,
     sourced_hashes: HashSet<Hash>,
     probe_task: Option<Task<()>>,
+    /// Projects whose folder cannot be found on disk right now. Their files
+    /// stay listed from the database; only the local copies are gone.
+    missing_folders: HashSet<ProjectId>,
     watchers: HashMap<ProjectId, Watched>,
     watch_tx: async_channel::Sender<(ProjectId, WatchEvent)>,
     scan_tx: async_channel::Sender<ScanRequest>,
@@ -104,6 +107,7 @@ impl ProjectSync {
             source_peers: HashSet::new(),
             sourced_hashes: HashSet::new(),
             probe_task: None,
+            missing_folders: HashSet::new(),
             watchers: HashMap::new(),
             watch_tx,
             scan_tx,
@@ -204,21 +208,41 @@ impl ProjectSync {
         self.watchers.get(&project).map(|w| w.watcher.suppressed())
     }
 
+    /// Whether the project's folder is currently missing from disk.
+    pub fn folder_missing(&self, project: ProjectId) -> bool {
+        self.missing_folders.contains(&project)
+    }
+
+    /// Records the folder being gone or back; true when that is a change.
+    pub fn set_folder_missing(&mut self, project: ProjectId, missing: bool) -> bool {
+        if missing {
+            self.missing_folders.insert(project)
+        } else {
+            self.missing_folders.remove(&project)
+        }
+    }
+
     pub fn sync_watchers(&mut self) -> Option<String> {
         let active_ids: HashSet<ProjectId> = self.projects.iter().map(|p| p.id).collect();
         self.watchers.retain(|id, _| active_ids.contains(id));
+        self.missing_folders.retain(|id| active_ids.contains(id));
 
         let mut error = None;
         for proj in &self.projects {
             let Some(root_str) = proj.root_dir.as_deref() else {
                 self.watchers.remove(&proj.id);
+                self.missing_folders.remove(&proj.id);
                 continue;
             };
             let root = PathBuf::from(root_str);
             if !root.is_dir() {
                 self.watchers.remove(&proj.id);
+                if self.missing_folders.insert(proj.id) && error.is_none() {
+                    error = Some(format!("Project folder missing: {}", proj.name));
+                }
                 continue;
             }
+            self.missing_folders.remove(&proj.id);
             let rules = match IgnoreRules::new(&proj.exclusions) {
                 Ok(r) => r,
                 Err(e) => {
@@ -521,6 +545,14 @@ impl View {
         }
         if self
             .board_ui
+            .editing_project
+            .as_ref()
+            .is_some_and(|(id, _, _)| *id == project)
+        {
+            self.board_ui.editing_project = None;
+        }
+        if self
+            .board_ui
             .editing_exclusions
             .as_ref()
             .is_some_and(|(id, _, _)| *id == project)
@@ -572,10 +604,16 @@ impl View {
                 if let Err(e) = deleted {
                     this.error = Some(format!("Could not delete project: {e}"));
                 }
-                match fallback {
-                    Some(channel) => this.run(Command::Select(channel), window, cx),
-                    None => this.run(Command::Refresh, window, cx),
+                // Back to the board, whatever was open for the deleted project.
+                if let Some(channel) = fallback {
+                    this.active = channel;
+                    this.inspector = None;
                 }
+                this.screen = Screen::Board;
+                this.panes.detail = None;
+                this.panes.active = panes::Pane::L0;
+                this.broadcast_activity(cx);
+                this.run(Command::Refresh, window, cx);
             },
         );
     }

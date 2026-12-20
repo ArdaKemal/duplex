@@ -3,10 +3,71 @@
 use super::*;
 use crate::design::*;
 use chrono::{DateTime, Local};
+use gpui_component::scroll::{Scrollbar, ScrollbarAxis};
 use std::collections::HashMap;
 
 /// Room kept on the right of a message for its actions, so revealing them moves nothing.
-const ACTIONS_WIDTH: f32 = 124.;
+/// Covers three 30 px buttons with gaps, the hover timestamp and the pill padding.
+const ACTIONS_WIDTH: f32 = 152.;
+
+/// Same-author messages further apart than this start a new group with a fresh
+/// author line, instead of reading as one continuous burst.
+const GROUP_GAP_SECONDS: i64 = 5 * 60;
+
+/// Whether `author` at `created` begins a new group after the newer message
+/// `previous` (both timestamps are epoch seconds).
+fn starts_group(previous: Option<(PeerId, i64)>, author: PeerId, created: i64) -> bool {
+    match previous {
+        None => true,
+        Some((prev_author, prev_created)) => {
+            prev_author != author || prev_created - created > GROUP_GAP_SECONDS
+        }
+    }
+}
+
+/// Frames a tracked scroll area in a relative box and overlays its scrollbar.
+///
+/// The overlay is absolutely positioned (`inset_0`), so the frame must be the
+/// nearest `relative` ancestor: without it the overlay anchors to a wider
+/// ancestor and the track spans the whole pane instead of the scroll area.
+pub(super) fn scroll_frame(area: Stateful<Div>, scrollbar: Entity<ScrollbarView>) -> Div {
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .child(area)
+        .child(scrollbar)
+}
+
+/// A chat scrollbar as its own entity.
+///
+/// gpui-base's `Scrollbar` notifies `window.current_view()` on every scroll
+/// event whose offset changed. Rendered by the root view, that rebuilds the
+/// whole history on each wheel tick; as a separate entity the notification
+/// (and the thumb's idle timers) only re-render this overlay.
+pub(super) struct ScrollbarView {
+    scroll: ScrollHandle,
+    id: &'static str,
+}
+
+impl ScrollbarView {
+    pub(super) fn new(scroll: ScrollHandle, id: &'static str) -> Self {
+        Self { scroll, id }
+    }
+}
+
+impl Render for ScrollbarView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div().absolute().inset_0().child(
+            Scrollbar::new(&self.scroll)
+                .id(self.id)
+                .axis(ScrollbarAxis::Vertical)
+                .viewport_from_layout(),
+        )
+    }
+}
 
 impl View {
     pub(super) fn chat_view(
@@ -41,9 +102,6 @@ impl View {
         let channel = self.current();
         let project = channel.project.and_then(|id| self.sync.project(id));
         let (parent, glyph) = match project {
-            Some(project) if !channel.is_default => {
-                (project.name.clone(), icon(ICON_HASH).color(accent::base()))
-            }
             Some(project) => {
                 let identity = project_identity(&project.name);
                 (
@@ -93,8 +151,15 @@ impl View {
             })
     }
 
-    fn history(&self, cx: &Context<Self>) -> Stateful<Div> {
-        let mut history = div()
+    fn history(&self, cx: &Context<Self>) -> Div {
+        // `scroll_to_bottom` is consumed by the next layout, so content that
+        // grows afterwards (async images, a shrinking composer) would leave
+        // the last message below the fold. Re-assert it every frame while
+        // the view sits at the bottom; scrolling up clears the condition.
+        if self.scroll.max_offset().y + self.scroll.offset().y <= px(1.) {
+            self.scroll.scroll_to_bottom();
+        }
+        let mut area = div()
             .id("history")
             .track_scroll(&self.scroll)
             .flex_1()
@@ -103,7 +168,7 @@ impl View {
             .px_5()
             .py_3();
         if self.more {
-            history = history.child(
+            area = area.child(
                 div().flex().justify_center().child(
                     button("older", Paint::ghost())
                         .on_click(cx.listener(|v, _, w, cx| v.run(Command::Older, w, cx)))
@@ -111,29 +176,32 @@ impl View {
                 ),
             );
         } else if self.messages.iter().all(|m| m.deleted.is_some()) {
-            return history.flex().items_center().justify_center().child(
-                div()
-                    .max_w_full()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap_1()
-                    .child(symbol_tile(ICON_CHAT, semantic::info(), 60.))
-                    .child(
-                        div()
-                            .mt_2()
-                            .max_w_full()
-                            .truncate()
-                            .type_style(Type::Workspace)
-                            .text_color(text::primary())
-                            .child(self.current().name.clone()),
-                    )
-                    .child(
-                        div()
-                            .type_style(Type::Body)
-                            .text_color(text::muted())
-                            .child("No messages yet"),
-                    ),
+            return scroll_frame(
+                area.flex().items_center().justify_center().child(
+                    div()
+                        .max_w_full()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap_1()
+                        .child(symbol_tile(ICON_CHAT, semantic::info(), 60.))
+                        .child(
+                            div()
+                                .mt_2()
+                                .max_w_full()
+                                .truncate()
+                                .type_style(Type::Workspace)
+                                .text_color(text::primary())
+                                .child(self.current().name.clone()),
+                        )
+                        .child(
+                            div()
+                                .type_style(Type::Body)
+                                .text_color(text::muted())
+                                .child("No messages yet"),
+                        ),
+                ),
+                self.scrollbar.clone(),
             );
         }
         let bodies: HashMap<_, _> = self
@@ -143,7 +211,8 @@ impl View {
             .collect();
         let mut previous = None;
         for m in self.messages.iter().rev() {
-            let first = previous.replace(m.author) != Some(m.author);
+            let first = starts_group(previous, m.author, m.created);
+            previous = Some((m.author, m.created));
             let time = DateTime::from_timestamp(m.created, 0)
                 .map(|t| {
                     t.with_timezone(&Local)
@@ -152,10 +221,10 @@ impl View {
                 })
                 .unwrap_or_default();
             if first {
-                history = history.child(self.author_line(m.author, time.clone()));
+                area = area.child(self.author_line(m.author, time.clone()));
             }
             if m.deleted.is_some() {
-                history = history.child(
+                area = area.child(
                     div()
                         .ml(px(metric::MESSAGE_INDENT))
                         .py_1()
@@ -170,9 +239,9 @@ impl View {
                 Some(body) => body,
                 None => "Earlier message",
             });
-            history = history.child(self.message_row(m, quote, (!first).then_some(time), cx));
+            area = area.child(self.message_row(m, quote, (!first).then_some(time), cx));
         }
-        history
+        scroll_frame(area, self.scrollbar.clone())
     }
 
     fn author_line(&self, author: PeerId, time: String) -> Div {
@@ -210,7 +279,7 @@ impl View {
     ) -> Stateful<Div> {
         let key = m.seq as usize;
         let action = |id: &'static str, glyph, label, paint, command: Command| {
-            icon_button_small((id, key), glyph, label, paint)
+            icon_button_with((id, key), glyph, label, paint)
                 .revealed_by("message")
                 .on_click(cx.listener(move |v, _, w, cx| v.run(command, w, cx)))
         };
@@ -220,6 +289,13 @@ impl View {
             .right_0()
             .flex()
             .items_center()
+            .gap(px(4.))
+            .px(px(4.))
+            .py(px(3.))
+            .rounded(radius::CONTROL)
+            .border_1()
+            .border_color(wash::none())
+            .group_hover("message", |s| s.bg(surface::elevated()).border_color(border::default()))
             .children(time.map(|time| {
                 div()
                     .mr_2()
@@ -259,7 +335,10 @@ impl View {
             .id(("message", key))
             .group("message")
             .relative()
-            .ml(px(metric::MESSAGE_INDENT))
+            .hover(|s| s.bg(wash::hover()))
+            .rounded(radius::NAV)
+            .ml(px(metric::MESSAGE_INDENT - 8.))
+            .pl(px(8.))
             .pr(px(ACTIONS_WIDTH))
             .py(px(2.))
             .children(quote.map(|quote| {
@@ -368,5 +447,23 @@ impl View {
             .type_style(Type::Status)
             .text_color(text::muted())
             .children(label)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{GROUP_GAP_SECONDS, starts_group};
+    use duplex_core::PeerId;
+
+    #[::core::prelude::v1::test]
+    fn grouping_breaks_on_author_change_and_long_gap() {
+        let alice = PeerId::generate();
+        let bob = PeerId::generate();
+        assert!(starts_group(None, alice, 100));
+        assert!(!starts_group(Some((alice, 200)), alice, 100));
+        // Exactly at the gap still reads as one burst; past it does not.
+        assert!(!starts_group(Some((alice, 100 + GROUP_GAP_SECONDS)), alice, 100));
+        assert!(starts_group(Some((alice, 101 + GROUP_GAP_SECONDS)), alice, 100));
+        assert!(starts_group(Some((bob, 200)), alice, 100));
     }
 }

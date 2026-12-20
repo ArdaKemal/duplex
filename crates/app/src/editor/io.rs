@@ -93,6 +93,9 @@ impl View {
 
     fn install_editor(&mut self, project_id: ProjectId, project_name: String, path: String,
                       loaded: Loaded, window: &mut Window, cx: &mut Context<Self>) {
+        // Structured files open as their table/tree; code view is one toggle away.
+        let preview = crate::inspector::is_structured(&path)
+            .then(|| structured_state(&path, &loaded.text));
         let language = language_for_path(&path);
         let state = cx.new(|cx| {
             let mut state = EditorState::new(window, cx);
@@ -115,7 +118,7 @@ impl View {
         });
         let (outgoing, writer) = Self::live_writer(self.changes.clone(), cx);
         self.editor = Some(OpenEditor {
-            project_id, project_name, path, state, decorations, outgoing,
+            project_id, project_name, path, state, preview, decorations, outgoing,
             saved_hash: loaded.hash, dirty: false, saving: false, revision: 0,
             document: loaded.document, peers: HashSet::new(), cursors: HashMap::new(),
             echoes: VecDeque::new(), cursor_tick: None, sent_selection: None,

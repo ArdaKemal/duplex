@@ -396,6 +396,58 @@ impl WorkspaceStore {
         Ok(())
     }
 
+    /// Renames the project and its default channel together under a fresh
+    /// stamp. Peers identify projects by name, so the change carries the old
+    /// name for them to find the row to rename; later changes arrive under
+    /// the new name and resolve to it.
+    pub fn rename_project(&mut self, project: ProjectId, name: &str) -> Result<()> {
+        let name = required(name.trim())?.to_owned();
+        let tx = self.db.transaction_with_behavior(Immediate)?;
+        let current: Option<(String, i64)> = tx
+            .query_row(
+                "SELECT p.name, IFNULL(m.name_stamp, 0) FROM projects p
+                 LEFT JOIN project_meta m ON m.project = p.id WHERE p.id=?",
+                [project.0],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((old, stamp)) = current else {
+            return Err(Error::Invalid);
+        };
+        if old == name {
+            return Ok(());
+        }
+        let stamp = next_stamp(stamp);
+        tx.execute(
+            "UPDATE projects SET name=? WHERE id=?",
+            params![&name, project.0],
+        )?;
+        tx.execute(
+            "UPDATE channels SET name=? WHERE project=? AND is_default=1",
+            params![&name, project.0],
+        )?;
+        tx.execute(
+            "INSERT INTO project_meta(project,badge,stamp,name_stamp) VALUES(?, '', 0, ?)
+             ON CONFLICT(project) DO UPDATE SET name_stamp=excluded.name_stamp",
+            params![project.0, stamp],
+        )?;
+        let default_channel: Uuid = tx.query_row(
+            "SELECT id FROM channels WHERE project=? AND is_default=1",
+            [project.0],
+            |r| r.get(0),
+        )?;
+        tx.execute("INSERT INTO changes(channel) VALUES(?)", [default_channel])?;
+        let rev = tx.last_insert_rowid();
+        // The payload is the old name verbatim: `next_change` reads it back
+        // in SQL to emit historical changes under the name they had then.
+        tx.execute(
+            "INSERT INTO meta_changes(revision,kind,payload,stamp) VALUES(?,'project_name',?,?)",
+            params![rev, old, stamp],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Records the project as deleted (or revived) under a fresh stamp and
     /// announces it on the project's default channel, like a badge change.
     /// Rows are kept: the journal is sequential, so history cannot be purged

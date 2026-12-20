@@ -138,6 +138,51 @@ fn display_path(store: &Store, image: &ChatImage) -> anyhow::Result<PathBuf> {
     Ok(store.path(hash))
 }
 
+/// The format guessed from an image's own bytes, with the extension to save
+/// it under. Cached images live under their hash with no extension (and
+/// tga/avif are the PNG conversions `display_path` made), so the bytes are
+/// the only place the format still is. SVG has no raster magic to guess.
+fn sniff_format(bytes: &[u8]) -> Option<(ImageFormat, &'static str)> {
+    if let Ok(reader) = raster::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()
+        && let Some(format) = reader.format()
+    {
+        let extension = format.extensions_str().first()?;
+        let format = match format {
+            raster::ImageFormat::Png => ImageFormat::Png,
+            raster::ImageFormat::Jpeg => ImageFormat::Jpeg,
+            raster::ImageFormat::WebP => ImageFormat::Webp,
+            raster::ImageFormat::Gif => ImageFormat::Gif,
+            raster::ImageFormat::Bmp => ImageFormat::Bmp,
+            raster::ImageFormat::Tiff => ImageFormat::Tiff,
+            raster::ImageFormat::Ico => ImageFormat::Ico,
+            raster::ImageFormat::Pnm => ImageFormat::Pnm,
+            _ => return None,
+        };
+        return Some((format, extension));
+    }
+    let head = &bytes[..bytes.len().min(1024)];
+    if head.windows(4).any(|w| w.eq_ignore_ascii_case(b"<svg")) {
+        return Some((ImageFormat::Svg, "svg"));
+    }
+    None
+}
+
+/// Suggested save name for a maximized image: its content hash shortened to
+/// the 8 hex digits the file list shows, plus the sniffed extension.
+fn lightbox_filename(path: &Path) -> String {
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("image");
+    let short = stem.get(..8).unwrap_or(stem);
+    let extension = (|| -> Option<&'static str> {
+        use std::io::Read as _;
+        let mut file = std::fs::File::open(path).ok()?;
+        let mut head = [0u8; 1024];
+        let n = file.read(&mut head).ok()?;
+        sniff_format(&head[..n]).map(|(_, ext)| ext)
+    })()
+    .unwrap_or("png");
+    format!("image-{short}.{extension}")
+}
+
 impl View {
     pub fn check_attachment_sources(&mut self, cx: &mut Context<Self>) {
         let peers = self.changes.online_peers().into_iter().collect();
@@ -343,6 +388,68 @@ impl View {
         }
     }
 
+    /// Saves the maximized image, starting the dialog in ~/Downloads and
+    /// refusing to overwrite whatever name is picked there.
+    fn download_lightbox_image(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let downloads = crate::settings::downloads_dir();
+        let filename = lightbox_filename(&path);
+        let picker = cx.prompt_for_new_path(&downloads, Some(filename.as_str()));
+        let executor = cx.background_executor().clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let result = match picker.await {
+                Ok(Ok(Some(dest))) => {
+                    let job = executor.spawn(async move {
+                        let mut source = std::fs::File::open(&path)?;
+                        let mut saved = std::fs::OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(&dest)?;
+                        std::io::copy(&mut source, &mut saved)?;
+                        anyhow::Ok(())
+                    });
+                    job.await
+                }
+                Ok(Err(e)) => Err(e),
+                _ => Ok(()),
+            };
+            weak.update_in(cx, |v, _, cx| {
+                if let Err(e) = result {
+                    v.error = Some(e.to_string());
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Copies the maximized image to the clipboard.
+    fn copy_lightbox_image(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let job = cx.background_executor().spawn(async move {
+            let bytes = std::fs::read(&path)?;
+            let (format, _) =
+                sniff_format(&bytes).ok_or_else(|| anyhow::anyhow!("Unsupported image format"))?;
+            anyhow::Ok(Image::from_bytes(format, bytes))
+        });
+        cx.spawn_in(window, async move |weak, cx| {
+            let result = job.await;
+            weak.update_in(cx, |v, _, cx| match result {
+                Ok(image) => cx.write_to_clipboard(ClipboardItem::new_image(&image)),
+                Err(e) => {
+                    v.error = Some(e.to_string());
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     pub fn image_lightbox(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let path = self.images.lightbox.clone()?;
         let close = |v: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
@@ -382,11 +489,49 @@ impl View {
                         ),
                 )
                 .child(
-                    icon_button_with("lightbox-close", ICON_CLOSE, "Close", Paint::secondary())
+                    div()
                         .absolute()
                         .top_4()
                         .right_4()
-                        .on_click(cx.listener(close)),
+                        .flex()
+                        .gap_2()
+                        .child(
+                            icon_button_with(
+                                "lightbox-copy",
+                                ICON_COPY,
+                                "Copy image",
+                                Paint::secondary(),
+                            )
+                            .on_click(cx.listener(|v, _, w, cx| {
+                                cx.stop_propagation();
+                                if let Some(path) = v.images.lightbox.clone() {
+                                    v.copy_lightbox_image(path, w, cx);
+                                }
+                            })),
+                        )
+                        .child(
+                            icon_button_with(
+                                "lightbox-download",
+                                ICON_DOWNLOAD,
+                                "Download image",
+                                Paint::secondary(),
+                            )
+                            .on_click(cx.listener(|v, _, w, cx| {
+                                cx.stop_propagation();
+                                if let Some(path) = v.images.lightbox.clone() {
+                                    v.download_lightbox_image(path, w, cx);
+                                }
+                            })),
+                        )
+                        .child(
+                            icon_button_with(
+                                "lightbox-close",
+                                ICON_CLOSE,
+                                "Close",
+                                Paint::secondary(),
+                            )
+                            .on_click(cx.listener(close)),
+                        ),
                 )
                 .into_any_element(),
         )
@@ -396,6 +541,35 @@ impl View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn saved_names_carry_the_real_extension() -> anyhow::Result<()> {
+        let dir = std::env::temp_dir().join(format!("duplex-lightbox-{}", Uuid::new_v4()));
+        let store = Store::new(dir.clone());
+        let mut png = std::io::Cursor::new(Vec::new());
+        raster::DynamicImage::ImageRgb8(raster::RgbImage::new(2, 2))
+            .write_to(&mut png, raster::ImageFormat::Png)?;
+        let (hash, _) = store.import_reader(png.into_inner().as_slice())?;
+        let path = store.path(hash);
+        assert_eq!(
+            lightbox_filename(&path),
+            format!("image-{}.png", &hash.to_hex()[..8])
+        );
+        assert_eq!(
+            sniff_format(&std::fs::read(&path)?),
+            Some((ImageFormat::Png, "png"))
+        );
+        assert_eq!(
+            sniff_format(b"<svg xmlns='x'/>").map(|(_, ext)| ext),
+            Some("svg")
+        );
+        assert_eq!(
+            crate::settings::downloads_dir(),
+            crate::settings::home_dir().join("Downloads")
+        );
+        let _ = std::fs::remove_dir_all(dir);
+        Ok(())
+    }
 
     #[::core::prelude::v1::test]
     fn inline_pictures_keep_their_shape_and_are_never_enlarged() {

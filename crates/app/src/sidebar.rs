@@ -1,4 +1,4 @@
-//! Workspace navigation: the board, channels by project, and who is online.
+//! Workspace navigation: the board, workspace channels and projects, and who is online.
 
 use super::*;
 use crate::board::project_menu;
@@ -120,7 +120,7 @@ impl View {
                     .pb_3()
                     .child(section_label(
                         "Workspace",
-                        add("add-channel", "New channel", Kind::Channel(None)),
+                        add("add-channel", "New channel", Kind::Channel),
                     ))
                     .child({
                         let active = active_item == SidebarActive::Board;
@@ -150,20 +150,17 @@ impl View {
                     .children(
                         workspace
                             .iter()
-                            .map(|(_, c)| self.channel_row(c, false, active_item, cx)),
+                            .map(|(_, c)| self.channel_row(c, active_item, cx)),
                     )
                     .child(
                         section_label("Projects", add("add-project", "New project", Kind::Project))
                             .mt_5(),
                     )
-                    .children(projects.iter().map(|(place, c)| {
-                        let project = place.and_then(|i| self.sync.projects.get(i));
-                        match project.filter(|_| c.is_default) {
-                            Some(project) => self.project_row(project, c, active_item, cx),
-                            None => self
-                                .channel_row(c, true, active_item, cx)
-                                .into_any_element(),
-                        }
+                    // Projects have only their default channel; any other
+                    // project channel in storage is not listed.
+                    .children(projects.iter().filter_map(|(place, c)| {
+                        let project = place.and_then(|i| self.sync.projects.get(i))?;
+                        Some(self.project_row(project, c, active_item, cx))
                     })),
             )
             .child(self.presence_footer(cx))
@@ -172,14 +169,12 @@ impl View {
     fn channel_row(
         &self,
         channel: &Channel,
-        nested: bool,
         active_item: SidebarActive,
         cx: &Context<Self>,
     ) -> Control {
         let id = channel.id;
         let active = active_item == SidebarActive::Channel(id);
         nav_item(("channel", id.0.as_u128() as u64), active)
-            .when(nested, |row| row.ml_4())
             .on_click(cx.listener(move |v, _, w, cx| v.run(Command::Select(id), w, cx)))
             .child(nav_icon(ICON_HASH, active))
             .child(
@@ -203,15 +198,12 @@ impl View {
         let key = project_id.0.as_u128() as u64;
         let active = active_item == SidebarActive::Project(project_id);
         let identity = project_identity(&project.name);
-        let group = SharedString::from(format!("project-row-{key}"));
         let others: Vec<Member> = self
             .project_members(project)
             .into_iter()
             .filter(|m| m.active && m.peer != self.peer)
             .collect();
         nav_item(("project", key), active)
-            .group(group.clone())
-            .relative()
             .on_click(cx.listener(move |v, _, _, cx| v.select_board_project(project_id, cx)))
             .child(icon(identity.icon).color(mix(identity.color, text::muted(), 0.4)))
             .child(
@@ -222,33 +214,15 @@ impl View {
                     .child(channel.name.clone()),
             )
             .when(!others.is_empty(), |row| {
-                row.child(
-                    avatar_stack(
-                        ("project-peers", key),
-                        others,
-                        self.peer,
-                        2,
-                        metric::AVATAR_SMALL,
-                        surface::sidebar(),
-                    )
-                    .group_hover(group.clone(), |s| s.invisible()),
-                )
+                row.child(avatar_stack(
+                    ("project-peers", key),
+                    others,
+                    self.peer,
+                    2,
+                    metric::AVATAR_SMALL,
+                    surface::sidebar(),
+                ))
             })
-            .child(
-                icon_button_small(
-                    ("add-project-channel", key),
-                    ICON_PLUS,
-                    "New channel",
-                    Paint::quiet(),
-                )
-                .absolute()
-                .right(px(3.))
-                .revealed_by(group)
-                .on_click(cx.listener(move |v, _, w, cx| {
-                    cx.stop_propagation();
-                    v.run(Command::Open(Kind::Channel(Some(project_id))), w, cx);
-                })),
-            )
             .context_menu(move |menu, _, _| project_menu(menu, project_id, &view))
             .into_any_element()
     }

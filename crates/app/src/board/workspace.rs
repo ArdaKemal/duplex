@@ -142,6 +142,39 @@ impl View {
         let show_back = self.panes.layout.l0.is_none();
         let wide = width >= 480.;
         let stacked = width < if show_back { 420. } else { 390. };
+        let editing = match &self.board_ui.editing_project {
+            Some((pid, input, _)) if *pid == id => Some(input.clone()),
+            _ => None,
+        };
+        let name_field = match editing {
+            Some(input) => div()
+                .flex_1()
+                .min_w_0()
+                .h(px(28.))
+                .flex()
+                .items_center()
+                .mx(px(-5.))
+                .rounded(radius::CONTROL)
+                .bg(surface::canvas())
+                .child(
+                    Input::new(&input)
+                        .appearance(false)
+                        .type_style(Type::Nav),
+                )
+                .into_any_element(),
+            None => div()
+                .id("edit-project-name")
+                .min_w_0()
+                .truncate()
+                .cursor_pointer()
+                .tip("Rename project")
+                .on_click(cx.listener(move |v, _, w, cx| v.begin_edit_project(id, w, cx)))
+                .type_style(Type::Nav)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(if active { text::primary() } else { text::secondary() })
+                .child(project.name.clone())
+                .into_any_element(),
+        };
         let title = toolbar(bg)
             .rounded_tl(radius::PANE_INNER)
             .rounded_tr(radius::PANE_INNER)
@@ -157,20 +190,21 @@ impl View {
                 )
             })
             .child(project_badge(project_identity(&project.name), 28.))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .type_style(Type::Nav)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(if active { text::primary() } else { text::secondary() })
-                    .child(project.name.clone()),
-            )
+            .child(name_field)
+            .when(self.sync.folder_missing(id), |bar| {
+                bar.child(status(Status::Pending, "Folder missing", 1.))
+            })
             .when(width >= 560., |bar| {
+                // Only people currently inside the project, as on the cards.
+                let members: Vec<Member> = self
+                    .project_members(project)
+                    .into_iter()
+                    .filter(|m| m.active)
+                    .collect();
                 bar.child(
                     avatar_stack(
                         "project-members",
-                        self.project_members(project),
+                        members,
                         self.peer,
                         4,
                         metric::AVATAR,
@@ -777,7 +811,14 @@ fn file_menu(
     );
     let path = file.path.clone();
     menu.separator()
-        .item(menu_item(ICON_COPY, "Copy path", view, move |_, _, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
+        .item(menu_item(ICON_COPY, "Copy path", view, move |v, _, cx| {
+            let absolute = v
+                .sync
+                .project(project)
+                .and_then(|p| p.root_dir.clone())
+                .map(|root| Path::new(&root).join(&path).to_string_lossy().into_owned());
+            cx.write_to_clipboard(ClipboardItem::new_string(
+                absolute.unwrap_or_else(|| path.clone()),
+            ));
         }))
 }

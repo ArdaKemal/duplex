@@ -857,6 +857,12 @@ pub(crate) fn home_dir() -> PathBuf {
     std::env::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// The user's Downloads folder (`~/Downloads` on Windows, macOS and Linux
+/// alike), where save dialogs start.
+pub(crate) fn downloads_dir() -> PathBuf {
+    home_dir().join("Downloads")
+}
+
 /// Duplex's per-user data directory: `%LOCALAPPDATA%\Duplex` on Windows,
 /// `~/Library/Application Support/Duplex` on macOS, and
 /// `$XDG_DATA_HOME/Duplex` (default `~/.local/share/Duplex`) elsewhere.

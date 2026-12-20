@@ -5,8 +5,8 @@ use gpui_component::{WindowExt, dialog::DialogId};
 #[derive(Clone, Copy)]
 pub enum Kind {
     Project,
-    /// In a project, or in the workspace itself.
-    Channel(Option<ProjectId>),
+    /// A channel in the workspace itself. Projects have only their default channel.
+    Channel,
 }
 
 pub struct Creation {
@@ -25,13 +25,7 @@ impl View {
         }
         let (title, placeholder) = match kind {
             Kind::Project => (SharedString::from("New project"), "Project name"),
-            Kind::Channel(project) => {
-                let title = match project.and_then(|id| self.sync.project(id)) {
-                    Some(project) => format!("New channel in {}", project.name).into(),
-                    None => "New channel".into(),
-                };
-                (title, "Channel name")
-            }
+            Kind::Channel => (SharedString::from("New channel"), "Channel name"),
         };
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let enter = cx.subscribe_in(&input, window, |this, _, event, w, cx| {
@@ -61,7 +55,7 @@ impl View {
                         .child(symbol_tile(
                             match kind {
                                 Kind::Project => ICON_FOLDER,
-                                Kind::Channel(_) => ICON_HASH,
+                                Kind::Channel => ICON_HASH,
                             },
                             accent::base(),
                             32.,

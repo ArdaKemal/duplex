@@ -83,6 +83,12 @@ struct View {
     sending: std::collections::VecDeque<std::time::Instant>,
 
     scroll: ScrollHandle,
+    /// The chat history scrollbar, kept separate so its scroll notifications
+    /// do not re-render the whole view (see `chat::ScrollbarView`).
+    scrollbar: Entity<chat::ScrollbarView>,
+    /// Last seen sendability of the composer, so typing only re-renders the
+    /// root view when the submit button actually flips between states.
+    composer_empty: bool,
     more: bool,
     typing_sent: Option<(ChannelId, std::time::Instant)>,
     typing_stop: Option<Task<()>>,
@@ -104,6 +110,7 @@ impl View {
     ) -> Self {
         let scroll = ScrollHandle::new();
         scroll.scroll_to_bottom();
+        let scrollbar = cx.new(|_| chat::ScrollbarView::new(scroll.clone(), "chat-scrollbar"));
         let input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(format!("Message #{}", channels[0].name))
         });
@@ -111,7 +118,15 @@ impl View {
             InputEvent::PressEnter { .. } => this.run(Command::Submit, window, cx),
             InputEvent::Change => {
                 this.on_input_changed(cx);
-                cx.notify();
+                // The input re-renders itself; the root view only cares when
+                // the submit button flips between enabled and disabled.
+                // Notifying per keystroke would rebuild the whole history.
+                let empty =
+                    this.input.read(cx).value().trim().is_empty() && this.files.pending.is_empty();
+                if this.composer_empty != empty {
+                    this.composer_empty = empty;
+                    cx.notify();
+                }
             }
             _ => {}
         })
@@ -165,6 +180,8 @@ impl View {
             changes,
             sending: Default::default(),
             scroll,
+            scrollbar,
+            composer_empty: true,
             creation: None,
             files: files::Files::new(db.files.clone()),
             sync,

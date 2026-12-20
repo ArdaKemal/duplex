@@ -76,7 +76,7 @@ impl Chat {
     }
 
     pub fn channels(&self) -> Result<Vec<Channel>> {
-        let mut stmt = self.connection().prepare("SELECT c.id,c.name,c.project,c.is_default FROM channels c LEFT JOIN project_meta m ON m.project=c.project WHERE c.project IS NULL OR IFNULL(m.deleted,0)=0 ORDER BY c.project IS NOT NULL,c.project,c.is_default DESC,c.name")?;
+        let mut stmt = self.connection().prepare("SELECT c.id,c.name,c.project,c.is_default FROM channels c LEFT JOIN project_meta m ON m.project=c.project WHERE (c.project IS NULL OR c.is_default=1) AND (c.project IS NULL OR IFNULL(m.deleted,0)=0) ORDER BY c.project IS NOT NULL,c.project,c.is_default DESC,c.name")?;
         Ok(stmt
             .query_map([], |r| {
                 Ok(Channel {
@@ -89,11 +89,13 @@ impl Chat {
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn create_channel(&self, project: Option<ProjectId>, name: &str) -> Result<ChannelId> {
+    /// Additional channels live in the workspace itself; projects have only
+    /// their default channel.
+    pub fn create_channel(&self, name: &str) -> Result<ChannelId> {
         let id = ChannelId::generate();
         self.connection().execute(
-            "INSERT INTO channels VALUES(?,?,?,0)",
-            params![id.0, required(name.trim())?, project.map(|p| p.0)],
+            "INSERT INTO channels VALUES(?,?,NULL,0)",
+            params![id.0, required(name.trim())?],
         )?;
         Ok(id)
     }

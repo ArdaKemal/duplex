@@ -21,6 +21,8 @@ pub struct Change {
     #[serde(default)]
     project_badge: Option<String>,
     #[serde(default)]
+    project_rename_from: Option<String>,
+    #[serde(default)]
     project_deleted: Option<bool>,
     #[serde(default)]
     file: Option<ProjectFileRecord>,
@@ -79,14 +81,30 @@ impl WorkspaceStore {
     }
 
     pub fn next_change(&self, after: i64) -> Result<Option<Change>> {
-        let mut stmt = self.db.prepare_cached(
-            "SELECT x.revision,p.name,c.name,c.is_default,m.id,mc.kind,mc.payload,mc.stamp,
+        // Historical changes carry the project (and default channel) name
+        // they had at their revision: the nearest later rename's old name,
+        // or the current name when there is none. Without this a rename
+        // would make earlier changes arrive under the new name before the
+        // rename itself, splitting the project in two on the receiver.
+        let channel_then = "CASE WHEN c.is_default=1 AND c.project IS NOT NULL THEN COALESCE((SELECT mc2.payload FROM meta_changes mc2
+            JOIN changes cx2 ON cx2.revision=mc2.revision
+            JOIN channels cc2 ON cc2.id=cx2.channel
+            WHERE cc2.project=p.id AND mc2.kind='project_name' AND mc2.revision>x.revision
+            ORDER BY mc2.revision ASC LIMIT 1), c.name) ELSE c.name END";
+        let mut stmt = self.db.prepare_cached(&format!(
+            "SELECT x.revision,
+        COALESCE((SELECT mc2.payload FROM meta_changes mc2
+            JOIN changes cx2 ON cx2.revision=mc2.revision
+            JOIN channels cc2 ON cc2.id=cx2.channel
+            WHERE cc2.project=p.id AND mc2.kind='project_name' AND mc2.revision>x.revision
+            ORDER BY mc2.revision ASC LIMIT 1), p.name),
+        {channel_then},c.is_default,m.id,mc.kind,mc.payload,mc.stamp,
         (SELECT max(revision) FROM changes WHERE message=m.id)
         FROM changes x JOIN channels c ON x.channel=c.id LEFT JOIN projects p ON p.id=c.project
         LEFT JOIN messages m ON m.id=x.message
         LEFT JOIN meta_changes mc ON mc.revision=x.revision
-        WHERE x.revision>? ORDER BY x.revision LIMIT 1",
-        )?;
+        WHERE x.revision>? ORDER BY x.revision LIMIT 1"
+        ))?;
         Ok(stmt
             .query_row([after], |r| {
                 let message = match r.get::<_, Option<Uuid>>(4)? {
@@ -97,12 +115,14 @@ impl WorkspaceStore {
                 let payload: Option<String> = r.get(6)?;
                 let mut workspace_name = None;
                 let mut project_badge = None;
+                let mut project_rename_from = None;
                 let mut project_deleted = None;
                 let mut file = None;
                 if let (Some(kind), Some(payload)) = (kind.as_deref(), payload.as_deref()) {
                     match kind {
                         "workspace" => workspace_name = serde_json::from_str(payload).ok(),
                         "badge" => project_badge = serde_json::from_str(payload).ok(),
+                        "project_name" => project_rename_from = Some(payload.to_owned()),
                         "project" => project_deleted = serde_json::from_str(payload).ok(),
                         "file" => {
                             file = serde_json::from_str(payload).ok();
@@ -122,6 +142,7 @@ impl WorkspaceStore {
                     message,
                     workspace_name,
                     project_badge,
+                    project_rename_from,
                     project_deleted,
                     file,
                     stamp: r.get::<_, Option<i64>>(7)?.unwrap_or(0),
@@ -173,6 +194,61 @@ impl WorkspaceStore {
             return Ok(Some(false));
         }
         let name = required(&change.channel)?;
+        // A rename arrives under the new name, which this peer cannot resolve
+        // yet. Find the row by the old name it carries and rename it (and its
+        // default channel) first, so resolution below lands on the same row.
+        let mut renamed = false;
+        if let (Some(old), Some(new)) = (
+            change.project_rename_from.as_deref(),
+            change.project.as_deref(),
+        ) {
+            let found: Option<(Uuid, i64)> = tx
+                .query_row(
+                    "SELECT p.id, IFNULL(m.name_stamp, 0) FROM projects p
+                     LEFT JOIN project_meta m ON m.project = p.id WHERE p.name=?",
+                    [old],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if let Some((pid, stored)) = found {
+                let wins = change.stamp > stored || (change.stamp == stored && new > old);
+                let taken: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM projects WHERE name=? AND id!=?)",
+                    params![new, pid],
+                    |r| r.get(0),
+                )?;
+                if wins && !taken {
+                    tx.execute(
+                        "UPDATE projects SET name=? WHERE id=?",
+                        params![new, pid],
+                    )?;
+                    tx.execute(
+                        "UPDATE channels SET name=? WHERE project=? AND is_default=1",
+                        params![new, pid],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO project_meta(project,badge,stamp,name_stamp) VALUES(?, '', 0, ?)
+                         ON CONFLICT(project) DO UPDATE SET name_stamp=excluded.name_stamp
+                         WHERE excluded.name_stamp >= project_meta.name_stamp",
+                        params![pid, change.stamp],
+                    )?;
+                    // Record the rename in our own history, so changes we
+                    // forward emit the name they had at their revision.
+                    let default_channel: Uuid = tx.query_row(
+                        "SELECT id FROM channels WHERE project=? AND is_default=1",
+                        [pid],
+                        |r| r.get(0),
+                    )?;
+                    tx.execute("INSERT INTO changes(channel) VALUES(?)", [default_channel])?;
+                    let rev = tx.last_insert_rowid();
+                    tx.execute(
+                        "INSERT INTO meta_changes(revision,kind,payload,stamp) VALUES(?,'project_name',?,?)",
+                        params![rev, old, change.stamp],
+                    )?;
+                    renamed = true;
+                }
+            }
+        }
         let project = if let Some(project) = change.project.as_deref() {
             tx.execute(
                 "INSERT INTO projects VALUES(?,?) ON CONFLICT(name) DO NOTHING",
@@ -194,7 +270,7 @@ impl WorkspaceStore {
             params![Uuid::new_v4(), name, project, change.default],
         )?;
         let channel:Uuid=tx.query_row("SELECT id FROM channels WHERE ifnull(project,x'')=ifnull(?,x'') AND name=? AND is_default=?",params![project,name,change.default],|r|r.get(0))?;
-        let mut changed = inserted != 0;
+        let mut changed = inserted != 0 || renamed;
         if let Some(m) = change.message {
             if m.reply == Some(m.id)
                 || (m.deleted.is_some()

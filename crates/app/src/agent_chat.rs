@@ -51,6 +51,10 @@ pub struct AgentChatUi {
     in_flight: Option<InFlightRequest>,
     next_request_id: u64,
     scroll: ScrollHandle,
+    /// Own-entity scrollbar, so scroll notifications stay off the root view.
+    scrollbar: Entity<crate::chat::ScrollbarView>,
+    /// Last seen emptiness of the prompt input, for flip-only notifications.
+    input_empty: bool,
     _sub: Subscription,
 }
 
@@ -60,15 +64,28 @@ impl AgentChatUi {
             cx.new(|cx| InputState::new(window, cx).placeholder("Ask about project files…"));
         let sub = cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
             InputEvent::PressEnter { .. } => this.submit_agent_prompt(window, cx),
-            InputEvent::Change => cx.notify(),
+            InputEvent::Change => {
+                // Only the Ask button's enabled state lives in the root view;
+                // notify on its flips, not per keystroke.
+                let empty = this.agent_chat.input.read(cx).value().trim().is_empty();
+                if this.agent_chat.input_empty != empty {
+                    this.agent_chat.input_empty = empty;
+                    cx.notify();
+                }
+            }
             _ => {}
         });
+        let scroll = ScrollHandle::new();
+        let scrollbar =
+            cx.new(|_| crate::chat::ScrollbarView::new(scroll.clone(), "agent-scrollbar"));
         Self {
             input,
             conversations: HashMap::new(),
             in_flight: None,
             next_request_id: 1,
-            scroll: ScrollHandle::new(),
+            scroll,
+            scrollbar,
+            input_empty: true,
             _sub: sub,
         }
     }
@@ -128,6 +145,8 @@ impl View {
         self.agent_chat.input.update(cx, |s, cx| {
             s.set_value(String::new(), window, cx);
         });
+        // `set_value` emits no Change event, so resync the flip tracker here.
+        self.agent_chat.input_empty = true;
 
         let config = duplex_agent::Config {
             base_url: self.app_settings.agent_base_url.clone().unwrap_or_default(),
@@ -340,6 +359,7 @@ impl View {
         self.agent_chat.input.update(cx, |s, cx| {
             s.set_value(prompt.to_owned(), window, cx);
         });
+        self.agent_chat.input_empty = prompt.trim().is_empty();
         window.focus(&self.agent_chat.input.focus_handle(cx), cx);
         cx.notify();
     }
@@ -530,7 +550,7 @@ impl View {
                     }
                 }
             }
-            list.into_any_element()
+            crate::chat::scroll_frame(list, self.agent_chat.scrollbar.clone()).into_any_element()
         };
 
         let action_btn = if pending {

@@ -49,9 +49,8 @@ fn scopes_and_rollback() -> Result<()> {
     let channels = db.channels()?;
     assert_eq!(channels.len(), 2);
     assert!(channels.iter().all(|c| c.is_default));
-    let extra = db.create_channel(channels[1].project, "Build")?;
-    db.create_channel(None, "Build")?;
-    assert!(db.create_channel(None, " build ").is_err());
+    let extra = db.create_channel("Build")?;
+    assert!(db.create_channel(" build ").is_err());
     let id = db.send(project, "", None, &[file("bench")])?;
     assert!(db.send(extra, "wrong", Some(id), &[]).is_err());
     assert!(
@@ -76,12 +75,12 @@ fn independent_peer_streams_resolve_replies_and_metadata() -> Result<()> {
     let mut b = Chat::open(":memory:")?;
     let mut c = Chat::open(":memory:")?;
     a.create_project("Engine")?;
-    let ch = a.create_channel(a.channels()?[1].project, "Bench")?;
+    let ch = a.create_channel("Bench")?;
     let parent = a.send(ch, "report", None, &[file("results")])?;
     catch_up(&a, &mut b)?;
-    let reply = b.send(b.channels()?[2].id, "received", Some(parent), &[])?;
+    let reply = b.send(b.channels()?[1].id, "received", Some(parent), &[])?;
     catch_up(&b, &mut c)?;
-    let channel = c.channels()?[2].id;
+    let channel = c.channels()?[1].id;
     assert_eq!(c.history(channel, None, 10)?[0].id, reply);
     catch_up(&a, &mut c)?;
     let rows = c.history(channel, None, 10)?;
@@ -232,6 +231,46 @@ fn concurrent_renames_settle_on_one_name() -> anyhow::Result<()> {
     for chat in [&a, &b, &c] {
         assert_eq!(chat.workspace_name()?, "Aa");
     }
+    Ok(())
+}
+
+#[test]
+fn project_rename_replicates_to_peers() -> anyhow::Result<()> {
+    let mut a = Chat::open(":memory:")?;
+    let mut b = Chat::open(":memory:")?;
+    let engine = a.create_project("Engine")?;
+    catch_up(&a, &mut b)?;
+    let on_b = b.project_by_name("Engine")?.unwrap();
+    assert_eq!(
+        b.channels()?.iter().find(|c| c.project == Some(on_b.id)).unwrap().name,
+        "Engine"
+    );
+
+    // Renaming to a taken name, an empty name, or a missing project fails.
+    a.create_project("Tools")?;
+    let motor_id = a.project_by_name("Engine")?.unwrap().id;
+    assert!(a.rename_project(motor_id, "Tools").is_err());
+    assert!(a.rename_project(motor_id, "  ").is_err());
+    assert!(a.rename_project(ProjectId::generate(), "Motor").is_err());
+
+    a.rename_project(motor_id, "Motor")?;
+    catch_up(&a, &mut b)?;
+    assert!(b.project_by_name("Engine")?.is_none());
+    let renamed = b.project_by_name("Motor")?.unwrap();
+    assert_eq!(renamed.id, on_b.id);
+    let default = b.channels()?.into_iter().find(|c| c.project == Some(renamed.id) && c.is_default).unwrap();
+    assert_eq!(default.name, "Motor");
+
+    // Messages sent under the new name land in the renamed project.
+    let sent = a.send(engine, "after rename", None, &[])?;
+    catch_up(&a, &mut b)?;
+    assert_eq!(b.history(default.id, None, 10)?[0].id, sent);
+
+    // A rename that follows an earlier one wins on every peer.
+    b.rename_project(renamed.id, "Turbine")?;
+    catch_up(&b, &mut a)?;
+    assert!(a.project_by_name("Motor")?.is_none());
+    assert!(a.project_by_name("Turbine")?.is_some());
     Ok(())
 }
 

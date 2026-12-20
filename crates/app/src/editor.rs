@@ -21,6 +21,9 @@ pub struct OpenEditor {
     pub project_name: String,
     pub path: String,
     pub state: Entity<EditorState>,
+    /// Structured render instead of code, for JSON/CSV-like files. A snapshot
+    /// taken when preview is entered; editing happens in code view.
+    pub preview: Option<crate::inspector::State>,
     pub dirty: bool,
     saved_hash: Hash,
     saving: bool,
@@ -38,6 +41,18 @@ pub struct OpenEditor {
     sync_tick: Option<Task<()>>,
     _writer: Task<()>,
     _subscriptions: [Subscription; 2],
+}
+
+/// Parses `text` as the structured document its path names, for preview.
+fn structured_state(path: &str, text: &str) -> crate::inspector::State {
+    use crate::inspector::State;
+    if text.len() as u64 > crate::inspector::MAX_PREVIEW_BYTES {
+        return State::Error("File exceeds 4 MiB preview limit".into());
+    }
+    match crate::inspector::parse(path, text.as_bytes()) {
+        Ok((_, data)) => State::Ready(data),
+        Err(e) => State::Error(e.to_string()),
+    }
 }
 
 fn language_for_path(path: &str) -> &'static str {
@@ -164,6 +179,36 @@ impl View {
         };
         let category = categorize_file(&ed.path);
         let name = ed.path.rsplit('/').next().unwrap_or(&ed.path).to_owned();
+        let body: AnyElement = if let Some(state) = &ed.preview {
+            div()
+                .id("editor-structured-preview")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .bg(surface::canvas())
+                .p_4()
+                .child(crate::inspector::render_state(state))
+                .into_any_element()
+        } else {
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .bg(surface::canvas())
+                .p_2()
+                .capture_action(cx.listener(|v, _: &Undo, w, cx| {
+                    cx.stop_propagation();
+                    v.editor_history(false, w, cx);
+                }))
+                .capture_action(cx.listener(|v, _: &Redo, w, cx| {
+                    cx.stop_propagation();
+                    v.editor_history(true, w, cx);
+                }))
+                .child(Editor::new(&ed.state).h(relative(1.)).appearance(false).bordered(false))
+                .child(self.peer_overlay(ed, cx))
+                .into_any_element()
+        };
 
         div()
             .flex_1()
@@ -198,30 +243,36 @@ impl View {
                         .on_click(cx.listener(|v, _, w, cx| v.save_editor(w, cx)))
                         .child("Save"),
                     )
+                    .when(crate::inspector::is_structured(&ed.path), |bar| {
+                        bar.child(
+                            button("toggle-structured-preview", Paint::ghost())
+                                .tip(if ed.preview.is_some() {
+                                    "Show code"
+                                } else {
+                                    "Show structured view"
+                                })
+                                .on_click(cx.listener(|v, _, _, cx| {
+                                    let Some(ed) = v.editor.as_mut() else {
+                                        return;
+                                    };
+                                    if ed.preview.is_some() {
+                                        ed.preview = None;
+                                    } else {
+                                        let text = ed.state.read(cx).text().to_string();
+                                        ed.preview = Some(structured_state(&ed.path, &text));
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(if ed.preview.is_some() { "Code" } else { "Structured" }),
+                        )
+                    })
                     .child(self.l2_mode_switcher(cx))
                     .child(
                         icon_button("close-editor", ICON_CLOSE, "Close file")
                             .on_click(cx.listener(|v, _, w, cx| v.request_close(w, cx))),
                     ),
             )
-            .child(
-                div().relative().flex_1().min_h_0().overflow_hidden().bg(surface::canvas()).p_2()
-                .capture_action(cx.listener(|v, _: &Undo, w, cx| {
-                    cx.stop_propagation();
-                    v.editor_history(false, w, cx);
-                }))
-                .capture_action(cx.listener(|v, _: &Redo, w, cx| {
-                    cx.stop_propagation();
-                    v.editor_history(true, w, cx);
-                }))
-                .child(
-                    Editor::new(&ed.state)
-                        .h(relative(1.))
-                        .appearance(false)
-                        .bordered(false),
-                )
-                .child(self.peer_overlay(ed, cx)),
-            )
+            .child(body)
             .child(
                 line()
                     .flex_none()

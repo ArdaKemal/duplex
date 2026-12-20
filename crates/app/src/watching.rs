@@ -2,7 +2,10 @@
 
 use super::*;
 use duplex_files::{IgnoreRules, Observed, Scan, WatchEvent, observe, scan_directory};
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 /// A burst is over once nothing has happened for this long.
 const QUIET: Duration = Duration::from_millis(150);
@@ -81,6 +84,26 @@ impl View {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A burst that leaves nothing behind because the folder itself is
+        // gone: say so instead of silently keeping the cached listing.
+        let missing = self
+            .sync
+            .project(project)
+            .and_then(|p| p.root_dir.as_deref())
+            .is_some_and(|root| !Path::new(root).is_dir());
+        if missing {
+            if self.sync.set_folder_missing(project, true) {
+                let name = self
+                    .sync
+                    .project(project)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_default();
+                self.error = Some(format!("Project folder missing: {name}"));
+            }
+            cx.notify();
+            return;
+        }
+        self.sync.set_folder_missing(project, false);
         if observed == Observed::default() {
             return;
         }

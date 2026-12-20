@@ -22,6 +22,7 @@ struct ResizeL1;
 #[derive(Default)]
 pub struct BoardUi {
     pub editing_root: Option<(Entity<InputState>, Subscription)>,
+    pub editing_project: Option<(ProjectId, Entity<InputState>, Subscription)>,
     pub editing_exclusions: Option<(ProjectId, Entity<InputState>, Subscription)>,
     pub creating_file: Option<(ProjectId, Entity<InputState>, Subscription)>,
     pub active_category: Option<FileCategory>,
@@ -142,6 +143,74 @@ impl View {
         );
     }
 
+    pub fn begin_edit_project(
+        &mut self,
+        project: ProjectId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(found) = self.sync.project(project) else {
+            return;
+        };
+        let current = found.name.clone();
+        self.select_board_project(project, cx);
+        let input = cx.new(|cx| {
+            let mut s = InputState::new(window, cx).placeholder("Project name");
+            s.set_value(current, window, cx);
+            s
+        });
+        let sub = cx.subscribe_in(&input, window, move |this, _, event, window, cx| match event {
+            InputEvent::PressEnter { .. } => this.commit_edit_project(window, cx),
+            InputEvent::Blur => {
+                if this
+                    .board_ui
+                    .editing_project
+                    .as_ref()
+                    .is_some_and(|(id, _, _)| *id == project)
+                {
+                    this.board_ui.editing_project = None;
+                }
+                cx.notify();
+            }
+            _ => {}
+        });
+        window.focus(&input.focus_handle(cx), cx);
+        self.board_ui.editing_project = Some((project, input, sub));
+        cx.notify();
+    }
+
+    pub fn commit_edit_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((project, input, _)) = self.board_ui.editing_project.take() else {
+            return;
+        };
+        let name = input.read(cx).value().trim().to_owned();
+        if name.is_empty()
+            || self
+                .sync
+                .project(project)
+                .is_some_and(|p| p.name == name)
+        {
+            cx.notify();
+            return;
+        }
+        let changes = self.changes.clone();
+        self.with_db(
+            window,
+            cx,
+            move |db| {
+                db.rename_project(project, &name)?;
+                changes.wake();
+                anyhow::Ok(())
+            },
+            |this, renamed, window, cx| {
+                if let Err(e) = renamed {
+                    this.error = Some(e.to_string());
+                }
+                this.run(Command::Refresh, window, cx);
+            },
+        );
+    }
+
     pub fn toggle_create_file(
         &mut self,
         project: ProjectId,
@@ -213,6 +282,7 @@ impl View {
         if changed {
             self.opening_file = None;
             self.sync.selected = Some(project);
+            self.board_ui.editing_project = None;
             self.board_ui.editing_exclusions = None;
             self.board_ui.creating_file = None;
             self.board_ui.active_category = None;
@@ -232,6 +302,7 @@ impl View {
     pub fn close_project_pane(&mut self, cx: &mut Context<Self>) {
         self.opening_file = None;
         let closing = self.sync.selected.take();
+        self.board_ui.editing_project = None;
         self.board_ui.editing_exclusions = None;
         self.board_ui.creating_file = None;
         self.board_ui.active_category = None;

@@ -3,7 +3,7 @@ use crate::{board::categorize_file, design::*};
 use duplex_files::Hash;
 use std::path::Path;
 
-const MAX_PREVIEW_BYTES: u64 = 4 * 1024 * 1024;
+pub(crate) const MAX_PREVIEW_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_TABLE_ROWS: usize = 500;
 const MAX_JSON_ITEMS: usize = 500;
 
@@ -357,6 +357,92 @@ fn render_json_node(value: &serde_json::Value, depth: usize) -> AnyElement {
     }
 }
 
+/// Renders one parsed structured document (a table or a JSON tree).
+pub(crate) fn render_data(data: &Data) -> AnyElement {
+    match data {
+        Data::Table(t) => {
+            if t.cols == 0 {
+                div()
+                    .type_style(Type::Meta)
+                    .text_color(text::muted())
+                    .child("Empty table")
+                    .into_any_element()
+            } else {
+                let row_count = t.row_count();
+                let mut table = div()
+                    .flex()
+                    .flex_col()
+                    .border_1()
+                    .border_color(border::subtle())
+                    .rounded(radius::NAV)
+                    .overflow_hidden();
+                table = table.child(div().flex().bg(surface::hover()).children((0..t.cols).map(
+                    |col| {
+                        div()
+                            .flex_1()
+                            .min_w(px(88.))
+                            .px_2()
+                            .py_1()
+                            .type_style(Type::Meta)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(text::primary())
+                            .truncate()
+                            .child(t.header(col).to_owned())
+                    },
+                )));
+                for row in 0..row_count.min(MAX_TABLE_ROWS) {
+                    table = table.child(
+                        div()
+                            .flex()
+                            .when(row % 2 == 1, |d| d.bg(wash::rest()))
+                            .border_t_1()
+                            .border_color(border::subtle())
+                            .children((0..t.cols).map(|col| {
+                                div()
+                                    .flex_1()
+                                    .min_w(px(88.))
+                                    .px_2()
+                                    .py_1()
+                                    .type_style(Type::Meta)
+                                    .text_color(text::primary())
+                                    .truncate()
+                                    .child(t.cell(row, col).to_owned())
+                            })),
+                    );
+                }
+                let mut wrapper = div().flex().flex_col().gap_2().child(table);
+                if row_count > MAX_TABLE_ROWS {
+                    wrapper = wrapper.child(
+                        div()
+                            .type_style(Type::Meta)
+                            .text_color(text::muted())
+                            .child(format!("Showing first {MAX_TABLE_ROWS} of {row_count} rows")),
+                    );
+                }
+                wrapper.into_any_element()
+            }
+        }
+        Data::Json(value) => render_json_node(value, 0),
+    }
+}
+
+/// Renders an inspector state: loading, error, or the parsed document.
+pub(crate) fn render_state(state: &State) -> AnyElement {
+    match state {
+        State::Loading { .. } => div()
+            .type_style(Type::Meta)
+            .text_color(text::muted())
+            .child("Loading…")
+            .into_any_element(),
+        State::Error(err) => div()
+            .type_style(Type::Meta)
+            .text_color(semantic::error())
+            .child(err.clone())
+            .into_any_element(),
+        State::Ready(data) => render_data(data),
+    }
+}
+
 impl View {
     pub fn inspect_file(
         &mut self,
@@ -449,81 +535,7 @@ impl View {
                 )),
             );
 
-        let content: AnyElement = match &inspector.state {
-            State::Loading { .. } => div()
-                .type_style(Type::Meta)
-                .text_color(text::muted())
-                .child("Loading…")
-                .into_any_element(),
-            State::Error(err) => div()
-                .type_style(Type::Meta)
-                .text_color(semantic::error())
-                .child(err.clone())
-                .into_any_element(),
-            State::Ready(Data::Table(t)) => {
-                if t.cols == 0 {
-                    div()
-                        .type_style(Type::Meta)
-                        .text_color(text::muted())
-                        .child("Empty table")
-                        .into_any_element()
-                } else {
-                    let row_count = t.row_count();
-                    let mut table = div()
-                        .flex()
-                        .flex_col()
-                        .border_1()
-                        .border_color(border::subtle())
-                        .rounded(radius::NAV)
-                        .overflow_hidden();
-                    table = table.child(div().flex().bg(surface::hover()).children((0..t.cols).map(
-                        |col| {
-                            div()
-                                .flex_1()
-                                .min_w(px(88.))
-                                .px_2()
-                                .py_1()
-                                .type_style(Type::Meta)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(text::primary())
-                                .truncate()
-                                .child(t.header(col).to_owned())
-                        },
-                    )));
-                    for row in 0..row_count.min(MAX_TABLE_ROWS) {
-                        table = table.child(
-                            div()
-                                .flex()
-                                .when(row % 2 == 1, |d| d.bg(wash::rest()))
-                                .border_t_1()
-                                .border_color(border::subtle())
-                                .children((0..t.cols).map(|col| {
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(88.))
-                                        .px_2()
-                                        .py_1()
-                                        .type_style(Type::Meta)
-                                        .text_color(text::primary())
-                                        .truncate()
-                                        .child(t.cell(row, col).to_owned())
-                                })),
-                        );
-                    }
-                    let mut wrapper = div().flex().flex_col().gap_2().child(table);
-                    if row_count > MAX_TABLE_ROWS {
-                        wrapper = wrapper.child(
-                            div()
-                                .type_style(Type::Meta)
-                                .text_color(text::muted())
-                                .child(format!("Showing first {MAX_TABLE_ROWS} of {row_count} rows")),
-                        );
-                    }
-                    wrapper.into_any_element()
-                }
-            }
-            State::Ready(Data::Json(value)) => render_json_node(value, 0),
-        };
+        let content = render_state(&inspector.state);
 
         Some(
             div()

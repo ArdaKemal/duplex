@@ -106,10 +106,16 @@ Build hierarchy with weight and color before size.
 - Actions that belong to a row appear on hover or keyboard focus and never move the layout.
 - Add tooltips with `.tip(…)`. On a control, the tooltip stays closed once it has been pressed, so it never covers the dialog or menu it opened.
 - Status is a colored icon with plain text. Settled states recede, and only states that want attention color their label. No badges behind them.
-- Members are avatars, active people first. People who are away are gray. Overflow folds into `+N`, and the tooltip lists everyone.
+- Members are avatars, active people first. People who are away are gray. Overflow folds into `+N`, and the tooltip lists everyone. Project cards, sidebar project rows and the project pane toolbar show only people currently inside the project.
 - Project identity colors are independent of selection and of semantic colors.
 - Use a short contact shadow under nodes and composers. Reserve wider shadows for floating menus, dialogs and the lightbox. Keep panes and gallery cards flat.
 - Use the shared shade helper for subtle vertical lighting. Avoid glass, glow and large pills.
+
+## Chat
+
+- Chat histories (channel and Agent Chat) show a themed vertical scrollbar that overlays the right edge.
+- Consecutive messages from one person group under a single author line unless more than 5 minutes pass between them; a longer silence starts a new group.
+- The hovered message is highlighted across its row, and its reply/edit/delete actions are full-size (30 px) buttons in a floating pill, so the target row stays identifiable at wide widths.
 
 ## Workspace gallery
 

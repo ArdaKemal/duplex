@@ -98,7 +98,8 @@ CREATE TABLE IF NOT EXISTS project_meta (
     badge TEXT NOT NULL DEFAULT '',
     stamp INTEGER NOT NULL DEFAULT 0,
     deleted INTEGER NOT NULL DEFAULT 0,
-    deleted_stamp INTEGER NOT NULL DEFAULT 0
+    deleted_stamp INTEGER NOT NULL DEFAULT 0,
+    name_stamp INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS project_settings (
     project BLOB PRIMARY KEY NOT NULL REFERENCES projects(id),

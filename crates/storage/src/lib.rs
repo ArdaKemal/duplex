@@ -50,10 +50,10 @@ pub struct WorkspaceStore {
     public: PeerId,
 }
 
-/// Adds the project-deletion columns to databases created before they existed.
+/// Adds the project metadata columns to databases created before they existed.
 /// Runs on both open paths: the sync engine applies changes through
 /// `open_existing`, which otherwise never sees schema updates.
-fn ensure_project_deletion_columns(db: &Connection) -> Result<()> {
+fn ensure_project_meta_columns(db: &Connection) -> Result<()> {
     let columns: Vec<String> = {
         let mut stmt = db.prepare("PRAGMA table_info(project_meta)")?;
         stmt.query_map([], |r| r.get::<_, String>(1))?
@@ -62,6 +62,7 @@ fn ensure_project_deletion_columns(db: &Connection) -> Result<()> {
     for (name, ddl) in [
         ("deleted", "INTEGER NOT NULL DEFAULT 0"),
         ("deleted_stamp", "INTEGER NOT NULL DEFAULT 0"),
+        ("name_stamp", "INTEGER NOT NULL DEFAULT 0"),
     ] {
         if !columns.iter().any(|c| c == name) {
             db.execute(
@@ -96,7 +97,7 @@ impl WorkspaceStore {
         db.busy_timeout(std::time::Duration::from_secs(10))?;
         let _ = db.pragma_update(None, "synchronous", "NORMAL");
         db.pragma_update(None, "foreign_keys", true)?;
-        ensure_project_deletion_columns(&db)?;
+        ensure_project_meta_columns(&db)?;
         let (workspace, peer) = db.query_row("SELECT workspace,peer FROM local", [], |r| {
             Ok((WorkspaceId(r.get(0)?), PeerId(r.get(1)?)))
         })?;
@@ -151,7 +152,7 @@ impl WorkspaceStore {
             tx.commit()?;
             ids
         };
-        ensure_project_deletion_columns(&db)?;
+        ensure_project_meta_columns(&db)?;
         let store = Self {
             db,
             chat_folder,

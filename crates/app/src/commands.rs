@@ -150,10 +150,13 @@ impl View {
                 format!("Message #{}", channel.unwrap_or(self.current()).name)
             }
         };
+        let empty = text.trim().is_empty() && self.files.pending.is_empty();
         self.input.update(cx, |s, cx| {
             s.set_placeholder(placeholder, window, cx);
             s.set_value(text, window, cx);
         });
+        // `set_value` emits no Change event, so resync the flip tracker here.
+        self.composer_empty = empty;
     }
 
     /// Takes over what was loaded, apart from the messages.
@@ -355,7 +358,9 @@ impl View {
                             this.error = Some(e.to_string());
                             this.compose(mode, window, cx);
                             this.files.pending = files;
+                            let empty = text.trim().is_empty();
                             this.input.update(cx, |s, cx| s.set_value(text, window, cx));
+                            this.composer_empty = empty && this.files.pending.is_empty();
                         }
                         // Something else is being written by now. The text is still worth keeping.
                         Err(e) => this.error = Some(format!("{e} - not sent: {text}")),
@@ -388,7 +393,7 @@ impl View {
                 move |db| -> anyhow::Result<_> {
                     let channel = match kind {
                         Kind::Project => db.create_project(&name)?,
-                        Kind::Channel(project) => db.create_channel(project, &name)?,
+                        Kind::Channel => db.create_channel(&name)?,
                     };
                     changes.wake();
                     Ok((channel, load(db, shown, None, limit)?))

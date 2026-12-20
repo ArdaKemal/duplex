@@ -278,9 +278,13 @@ impl View {
         let s = |v: f32| px(v * z);
         let root_w = layout.root_max_width();
         let count = self.sync.projects.len();
+        // The rename field sits beside the icon inside the card's padding, so
+        // cap it at what the card actually has room for, however narrow it is.
+        let edit_width = (root_w - 86.).min(200.).max(40.);
         let name = match &self.board_ui.editing_root {
             Some((input, _)) => div()
-                .w(s(200.))
+                .w(s(edit_width))
+                .max_w_full()
                 .h(s(24.))
                 .flex()
                 .items_center()
@@ -471,9 +475,18 @@ impl View {
             .size_full()
             .rounded(radius::NODE * z)
             .shadow(node_shadow())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            // A press starting here is a new gesture, not the end of a pan.
+            // Clear the flag the canvas handler would have cleared; stopping
+            // propagation would otherwise keep it set forever after one pan.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|v, _, _, cx| {
+                    v.board_ui.graph.panned = false;
+                    cx.stop_propagation();
+                }),
+            )
             .on_click(cx.listener(move |v, _, _, cx| {
-                if !v.board_ui.graph.panned {
+                if !std::mem::take(&mut v.board_ui.graph.panned) {
                     v.select_board_project(pid, cx);
                 }
             }));
@@ -500,12 +513,16 @@ impl View {
                         .child(name),
                 )
                 // Below this zoom, text stops shrinking so that it can still be read.
-                .child(match stats.summary(transferring) {
-                    Some((state, label)) => status(state, label, 11. / 12.),
-                    None => div()
-                        .type_style(Type::Status)
-                        .text_color(meta)
-                        .child("Empty"),
+                .child(if self.sync.folder_missing(pid) {
+                    status(Status::Pending, "Folder missing", 11. / 12.)
+                } else {
+                    match stats.summary(transferring) {
+                        Some((state, label)) => status(state, label, 11. / 12.),
+                        None => div()
+                            .type_style(Type::Status)
+                            .text_color(meta)
+                            .child("Empty"),
+                    }
                 })
         } else {
             let chat = control(("node-chat", key), Paint::quiet())
@@ -520,21 +537,30 @@ impl View {
                 .child(icon(ICON_CHAT).sized(metric::ICON_SMALL * z))
                 .on_click(cx.listener(move |v, _, w, cx| {
                     cx.stop_propagation();
-                    if !v.board_ui.graph.panned {
+                    if !std::mem::take(&mut v.board_ui.graph.panned) {
                         v.jump_project_chat(pid, w, cx);
                     }
                 }));
-            let members = self.project_members(project);
-            let bottom = match stats.summary(transferring) {
-                Some((state, label)) => status(state, label, z),
-                None => div()
-                    .flex()
-                    .items_center()
-                    .gap(s(6.))
-                    .type_scaled(Type::Meta, z)
-                    .text_color(meta)
-                    .child(icon(ICON_FOLDER).sized(14. * z))
-                    .child("No files"),
+            // Only people currently inside the project, as in the sidebar.
+            let members: Vec<Member> = self
+                .project_members(project)
+                .into_iter()
+                .filter(|m| m.active)
+                .collect();
+            let bottom = if self.sync.folder_missing(pid) {
+                status(Status::Pending, "Folder missing", z)
+            } else {
+                match stats.summary(transferring) {
+                    Some((state, label)) => status(state, label, z),
+                    None => div()
+                        .flex()
+                        .items_center()
+                        .gap(s(6.))
+                        .type_scaled(Type::Meta, z)
+                        .text_color(meta)
+                        .child(icon(ICON_FOLDER).sized(14. * z))
+                        .child("No files"),
+                }
             };
             let files = match stats.files {
                 0 => String::new(),
@@ -691,6 +717,9 @@ pub(crate) fn project_menu(
         .item(menu_item(ICON_PLUS, "New file", view, move |v, w, cx| {
             v.select_board_project(project, cx);
             v.toggle_create_file(project, w, cx);
+        }))
+        .item(menu_item(ICON_EDIT, "Rename", view, move |v, w, cx| {
+            v.begin_edit_project(project, w, cx);
         }))
         .separator()
         .item(menu_item(
