@@ -54,6 +54,18 @@ pub struct Message {
     pub cached: std::collections::HashSet<blake3::Hash>,
 }
 
+/// Compact summary of a newly persisted message, used for notifications.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncomingMessage {
+    pub seq: i64,
+    pub channel: ChannelId,
+    pub author: PeerId,
+    pub body: String,
+    pub reply_to_author: Option<PeerId>,
+    pub attachment_count: usize,
+    pub image_count: usize,
+}
+
 fn required(value: &str) -> Result<&str> {
     if value.trim().is_empty() {
         Err(Error::Empty)
@@ -219,5 +231,69 @@ impl Chat {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Highest message sequence number currently stored, or 0 if empty.
+    pub fn latest_seq(&self) -> Result<i64> {
+        Ok(self
+            .connection()
+            .query_row("SELECT COALESCE(MAX(seq), 0) FROM messages", [], |r| {
+                r.get(0)
+            })?)
+    }
+
+    /// Non-deleted messages inserted after `after_seq`, oldest first.
+    pub fn messages_since(&self, after_seq: i64, limit: u32) -> Result<Vec<IncomingMessage>> {
+        let mut stmt = self.connection().prepare(
+            "SELECT m.seq, m.channel, m.author, m.body, r.author,
+                    (SELECT COUNT(*) FROM attachments a WHERE a.message = m.id),
+                    (SELECT COUNT(*) FROM chat_images i WHERE i.message = m.id)
+             FROM messages m
+             LEFT JOIN messages r ON r.id = m.reply
+             WHERE m.seq > ?1 AND m.deleted IS NULL
+             ORDER BY m.seq ASC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![after_seq, limit], |r| {
+            Ok(IncomingMessage {
+                seq: r.get(0)?,
+                channel: ChannelId(r.get(1)?),
+                author: PeerId(r.get(2)?),
+                body: r.get(3)?,
+                reply_to_author: r.get::<_, Option<Uuid>>(4)?.map(PeerId),
+                attachment_count: r.get::<_, i64>(5)?.max(0) as usize,
+                image_count: r.get::<_, i64>(6)?.max(0) as usize,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn messages_since_tracks_seq_and_reply_author() {
+        let dir = std::env::temp_dir().join(format!("duplex-chat-notif-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut chat = Chat::open(dir.join("test.sqlite3")).unwrap();
+        let channel = chat.channels().unwrap()[0].id;
+        assert_eq!(chat.latest_seq().unwrap(), 0);
+
+        let first = chat.send(channel, "hello", None, &[]).unwrap();
+        let seq1 = chat.latest_seq().unwrap();
+        assert!(seq1 > 0);
+
+        let _second = chat.send(channel, "replying", Some(first), &[]).unwrap();
+        let incoming = chat.messages_since(seq1, 50).unwrap();
+        assert_eq!(incoming.len(), 1);
+        assert_eq!(incoming[0].channel, channel);
+        assert_eq!(incoming[0].body, "replying");
+        assert_eq!(incoming[0].reply_to_author, Some(chat.peer()));
+        assert_eq!(incoming[0].attachment_count, 0);
+        assert_eq!(incoming[0].image_count, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

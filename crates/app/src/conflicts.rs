@@ -6,7 +6,7 @@ use gpui_component::ActiveTheme;
 use std::{collections::HashSet, ops::Range};
 
 pub struct Review {
-    file: ProjectFile,
+    pub(super) file: ProjectFile,
     result: Option<Result<Comparison, String>>,
     focus: FocusHandle,
 }
@@ -28,26 +28,38 @@ impl View {
     /// Only use already cached bytes here. Reviewing a conflict is the explicit
     /// request to fetch a missing version.
     pub fn merge_cached_conflicts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prune_seen_conflicts();
         let mut seen = HashSet::new();
         let mut pending = Vec::new();
+        let mut notify = Vec::new();
         for file in self.sync.files.values().flatten() {
             let Some(other) = &file.conflict else { continue };
-            if !other.stored || !file.cached || file.size.max(other.remote_size) > MAX_DIFF_BYTES {
+            let key = (file.project, file.path.clone(), file.hash, other.remote_hash);
+            let can_auto_merge = other.stored
+                && file.cached
+                && file.size.max(other.remote_size) <= MAX_DIFF_BYTES;
+            if !can_auto_merge {
+                notify.push(file.clone());
                 continue;
             }
-            let key = (file.project, file.path.clone(), file.hash, other.remote_hash);
             if self.conflicts.review.as_ref().is_some_and(|r| r.file == *file)
                 || self.editor.as_ref().is_some_and(|ed| ed.project_id == file.project && ed.path == file.path)
                 || self.sync.settling.contains(&(file.project, file.path.clone()))
             {
+                notify.push(file.clone());
                 continue;
             }
             if !self.conflicts.attempted.contains(&key) {
                 pending.push(file.clone());
+            } else {
+                notify.push(file.clone());
             }
             seen.insert(key);
         }
         self.conflicts.attempted = seen;
+        for file in notify {
+            self.notify_conflict(&file, window, cx);
+        }
         for file in pending {
             self.conflict_action(file, Action::Merge, window, cx);
         }

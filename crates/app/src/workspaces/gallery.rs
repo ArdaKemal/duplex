@@ -226,7 +226,12 @@ impl Render for Workspaces {
         if !self.gallery
             && let Some(session) = self.current()
         {
-            return session.view.clone().into_any_element();
+            return div()
+                .relative()
+                .size_full()
+                .child(session.view.clone())
+                .child(self.toasts.clone())
+                .into_any_element();
         }
         let cols = columns(window.viewport_size().width.into());
         let cards = self
@@ -259,6 +264,7 @@ impl Render for Workspaces {
                 )
             });
         div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -344,6 +350,7 @@ impl Render for Workspaces {
                             .children(cards),
                     ),
             )
+            .child(self.toasts.clone())
             .into_any_element()
     }
 }

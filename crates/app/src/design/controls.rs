@@ -554,6 +554,7 @@ pub fn confirm_alert<T: 'static>(
             description.clone(),
         );
         alert
+            .entrance(gpui_component::dialog::DialogEntrance::None)
             .width(px(416.))
             .centered()
             .min_h_0()

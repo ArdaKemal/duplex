@@ -9,7 +9,11 @@ pub enum Draft {
 }
 use duplex_files::{Hash, Store};
 use duplex_sync::Progress;
-use gpui_component::menu::{ContextMenu, ContextMenuExt};
+use gpui_component::{
+    Sizable,
+    menu::{ContextMenu, ContextMenuExt},
+    progress::Progress as ProgressBar,
+};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -259,6 +263,34 @@ impl View {
         } else {
             (!available).then(|| (Status::Offline, "Offline".to_owned()))
         };
+        let transfer_bar = if let Some(progress) = transfer {
+            let bar = ProgressBar::new(("attachment-progress", key))
+                .xsmall()
+                .color(semantic::info());
+            Some(
+                match progress
+                    .strip_suffix('%')
+                    .and_then(|n| n.parse::<f32>().ok())
+                {
+                    Some(pct) => bar.value(pct),
+                    None => bar.loading(true),
+                },
+            )
+        } else if let Some(n) = m.partial.get(&hash).filter(|_| !local) {
+            let pct = (n.saturating_mul(100) / size.max(1)) as f32;
+            Some(
+                ProgressBar::new(("attachment-progress", key))
+                    .xsmall()
+                    .color(if available {
+                        semantic::warning()
+                    } else {
+                        text::disabled()
+                    })
+                    .value(pct),
+            )
+        } else {
+            None
+        };
         let (glyph, action) = if transfer.is_some() {
             (ICON_PAUSE, "Pause")
         } else {
@@ -294,7 +326,16 @@ impl View {
                 }))
             })
             .child(symbol_tile(category.icon(), category.color(), 28.))
-            .child(div().min_w_0().flex_1().truncate().child(label))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(div().min_w_0().truncate().child(label))
+                    .when_some(transfer_bar, |col, bar| col.child(bar)),
+            )
             .child(
                 div()
                     .flex_none()
@@ -383,6 +424,7 @@ impl View {
             filename
         };
         let picker = cx.prompt_for_new_path(&home, Some(safe));
+        let display_name = safe.to_owned();
         let changes = self.changes.clone();
         let store = self.files.store.clone();
         let executor = cx.background_executor().clone();
@@ -428,15 +470,23 @@ impl View {
                             return;
                         }
                     }
-                    job.await
+                    Some(job.await)
                 }
-                Ok(Err(e)) => Err(e),
-                _ => Ok(()),
+                Ok(Err(e)) => Some(Err(e)),
+                _ => None,
             };
             weak.update_in(cx, |v, w, cx| {
                 v.files.transfers.remove(&hash);
-                if let Err(e) = result {
-                    v.error = Some(e.to_string());
+                match result {
+                    Some(Ok(())) => {
+                        v.notify_transfer_result(&display_name, true, None, w, cx);
+                    }
+                    Some(Err(e)) => {
+                        let msg = e.to_string();
+                        v.error = Some(msg.clone());
+                        v.notify_transfer_result(&display_name, false, Some(&msg), w, cx);
+                    }
+                    None => {}
                 }
                 v.run(Command::Refresh, w, cx);
                 cx.notify();

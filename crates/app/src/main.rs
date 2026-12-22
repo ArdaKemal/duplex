@@ -20,6 +20,7 @@ use gpui_component::WindowExt;
 mod design;
 mod files;
 mod network;
+mod notifications;
 const DATABASE: &str = "workspace.sqlite3";
 
 // GPUI's platform notification tasks must be destroyed on the creating thread.
@@ -79,7 +80,9 @@ struct View {
     mode: Mode,
     error: Option<String>,
     peer: PeerId,
+    workspace_id: Uuid,
     changes: duplex_sync::Changes,
+    notifications: notifications::Notifications,
     /// When each message was sent that has not been stored yet.
     sending: std::collections::VecDeque<std::time::Instant>,
 
@@ -170,6 +173,13 @@ impl View {
         // Unbounded, because an event that does not fit would be an edit that never syncs.
         let (watch_tx, watch_rx) = async_channel::unbounded();
         let (scan_tx, scan_rx) = async_channel::unbounded();
+        let workspace_id = db.workspace().0;
+        let peer = db.peer();
+        let notifications = notifications::Notifications::new(
+            db.latest_seq().unwrap_or(0),
+            &changes,
+            &snapshot,
+        );
         let mut sync = project_sync::ProjectSync::new(snapshot, watch_tx, scan_tx);
         let watch_err = sync.sync_watchers();
         let agent_chat = agent_chat::AgentChatUi::new(window, cx);
@@ -181,6 +191,7 @@ impl View {
             inspector: None,
             conflicts: Default::default(),
             changes,
+            notifications,
             sending: Default::default(),
             scroll,
             structured_scroll: ScrollHandle::new(),
@@ -196,7 +207,8 @@ impl View {
             data_dir,
             editor: None,
             opening_file: None,
-            peer: db.peer(),
+            peer,
+            workspace_id,
 
             db: Some(db),
             waiting: Default::default(),
@@ -220,7 +232,18 @@ impl View {
         view.broadcast_activity(cx);
         if cx.has_global::<update::AppUpdater>() {
             let updater = cx.global::<update::AppUpdater>().0.clone();
-            cx.observe(&updater, |_, _, cx| cx.notify()).detach();
+            if let update::UpdateStatus::Available(release) = &updater.read(cx).status {
+                let version = release.version.to_string();
+                view.notify_update_available(&version, window, cx);
+            }
+            cx.observe_in(&updater, window, |view, updater, window, cx| {
+                if let update::UpdateStatus::Available(release) = &updater.read(cx).status {
+                    let version = release.version.to_string();
+                    view.notify_update_available(&version, window, cx);
+                }
+                cx.notify();
+            })
+            .detach();
         }
         view
     }
@@ -312,7 +335,9 @@ fn main() {
     gpui_platform::application()
         .with_assets(design::Assets)
         .run(move |cx| {
+            cx.set_app_identity("com.duplex.app", "Duplex");
             gpui_component::init(cx);
+            notifications::init(cx);
             let app_settings = settings::AppSettings::load(&dir);
             update::init(dir.clone(), app_settings.auto_update, cx);
             design::apply_theme(

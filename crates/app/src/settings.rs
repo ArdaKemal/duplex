@@ -3,7 +3,7 @@
 use super::*;
 use crate::design::*;
 use gpui_component::{
-    IndexPath, Sizable,
+    Disableable, IndexPath, Sizable,
     progress::Progress,
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
     switch::Switch,
@@ -29,6 +29,8 @@ pub struct AppSettings {
     pub agent_api_key: Option<String>,
     /// Whether Duplex checks for new releases automatically in the background.
     pub auto_update: bool,
+    /// In-app, system, and per-type notification preferences.
+    pub notifications: crate::notifications::NotificationSettings,
 }
 
 impl Default for AppSettings {
@@ -41,6 +43,7 @@ impl Default for AppSettings {
             agent_model: None,
             agent_api_key: None,
             auto_update: true,
+            notifications: crate::notifications::NotificationSettings::default(),
         }
     }
 }
@@ -64,6 +67,7 @@ impl AppSettings {
             "agent_model": self.agent_model,
             "agent_api_key": self.agent_api_key,
             "auto_update": self.auto_update,
+            "notifications": self.notifications.to_json(),
         });
         let data = serde_json::to_vec_pretty(&value)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
@@ -95,6 +99,9 @@ impl AppSettings {
                 .get("auto_update")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true),
+            notifications: crate::notifications::NotificationSettings::from_json(
+                value.get("notifications"),
+            ),
         }
     }
 }
@@ -121,13 +128,15 @@ impl SelectItem for FontOption {
 pub enum SettingsCategory {
     #[default]
     Appearance,
+    Notifications,
     Network,
     Agent,
     Updates,
 }
 
-const SETTINGS_CATEGORIES: [SettingsCategory; 4] = [
+const SETTINGS_CATEGORIES: [SettingsCategory; 5] = [
     SettingsCategory::Appearance,
+    SettingsCategory::Notifications,
     SettingsCategory::Network,
     SettingsCategory::Agent,
     SettingsCategory::Updates,
@@ -137,6 +146,7 @@ impl SettingsCategory {
     fn label(self) -> &'static str {
         match self {
             Self::Appearance => "Appearance",
+            Self::Notifications => "Notifications",
             Self::Network => "Network",
             Self::Agent => "Agent",
             Self::Updates => "Updates",
@@ -146,6 +156,7 @@ impl SettingsCategory {
     fn icon(self) -> Glyph {
         match self {
             Self::Appearance => PROJ_LAYERS,
+            Self::Notifications => ICON_BELL,
             Self::Network => ICON_LINK,
             Self::Agent => ICON_SPARKLES,
             Self::Updates => ICON_DOWNLOAD,
@@ -155,6 +166,7 @@ impl SettingsCategory {
     fn id(self) -> &'static str {
         match self {
             Self::Appearance => "settings-cat-appearance",
+            Self::Notifications => "settings-cat-notifications",
             Self::Network => "settings-cat-network",
             Self::Agent => "settings-cat-agent",
             Self::Updates => "settings-cat-updates",
@@ -337,6 +349,20 @@ impl View {
         }
         self.stop_typing(cx);
         self.broadcast_activity(cx);
+        cx.notify();
+    }
+
+    pub(super) fn open_settings_category(
+        &mut self,
+        category: SettingsCategory,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_settings(false, window, cx);
+        if let Some(ui) = self.settings.as_mut() {
+            ui.category = category;
+            ui.error = None;
+        }
         cx.notify();
     }
 
@@ -650,6 +676,7 @@ impl View {
                             .child(font_field(&ui.mono_font))
                             .child(font_sample("let scale = 1.0 / 256.0;").mono(cx)),
                     ),
+                SettingsCategory::Notifications => self.notifications_settings_content(cx),
                 SettingsCategory::Network => div().flex().flex_col().gap_4().child(
                     div()
                         .flex()
@@ -866,6 +893,157 @@ impl View {
         }
         ui.error = None;
         cx.notify();
+    }
+
+    fn save_notification_settings(&mut self, cx: &mut Context<Self>) {
+        if let Err(e) = self.app_settings.save(&self.data_dir) {
+            if let Some(ui) = self.settings.as_mut() {
+                ui.error = Some(format!("Failed to save settings: {e}"));
+            }
+        } else if let Some(ui) = self.settings.as_mut() {
+            ui.error = None;
+        }
+        cx.notify();
+    }
+
+    fn notifications_settings_content(&self, cx: &Context<Self>) -> Div {
+        use crate::notifications::{ALL_NOTIFICATION_KINDS, NotificationKind};
+
+        let n = &self.app_settings.notifications;
+        let is_off = n.is_off();
+
+        let switch_row = |label: &'static str, muted: bool, switch: Switch| {
+            div()
+                .h(px(36.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(
+                    div()
+                        .type_style(Type::Body)
+                        .text_color(if muted {
+                            text::muted()
+                        } else {
+                            text::primary()
+                        })
+                        .child(label),
+                )
+                .child(switch)
+        };
+
+        let delivery_rows = div()
+            .flex()
+            .flex_col()
+            .child(switch_row(
+                "In-app",
+                false,
+                Switch::new("notif-global-in-app")
+                    .small()
+                    .checked(n.in_app)
+                    .color(semantic::success())
+                    .on_click(cx.listener(|v, checked: &bool, _, cx| {
+                        v.app_settings.notifications.in_app = *checked;
+                        v.save_notification_settings(cx);
+                    })),
+            ))
+            .child(
+                div()
+                    .border_t_1()
+                    .border_color(border::subtle())
+                    .child(switch_row(
+                        "System",
+                        false,
+                        Switch::new("notif-global-system")
+                            .small()
+                            .checked(n.system)
+                            .color(semantic::success())
+                            .on_click(cx.listener(|v, checked: &bool, _, cx| {
+                                v.app_settings.notifications.system = *checked;
+                                v.save_notification_settings(cx);
+                            })),
+                    )),
+            );
+
+        let type_rows = div().flex().flex_col().children(
+            ALL_NOTIFICATION_KINDS
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(ix, kind): (usize, NotificationKind)| {
+                    let enabled = n.is_enabled(kind);
+                    div()
+                        .when(ix > 0, |d| d.border_t_1().border_color(border::subtle()))
+                        .child(switch_row(
+                            kind.label(),
+                            is_off,
+                            Switch::new(kind.id())
+                                .small()
+                                .checked(enabled)
+                                .disabled(is_off)
+                                .color(semantic::success())
+                                .on_click(cx.listener(move |v, _: &bool, _, cx| {
+                                    v.app_settings.notifications.toggle(kind);
+                                    v.save_notification_settings(cx);
+                                })),
+                        ))
+                }),
+        );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .type_style(Type::Label)
+                                    .text_color(text::secondary())
+                                    .child("Delivery"),
+                            )
+                            .child(if is_off {
+                                small_button("notif-global-on", Paint::secondary())
+                                    .on_click(cx.listener(|v, _, _, cx| {
+                                        v.app_settings.notifications.in_app = true;
+                                        v.app_settings.notifications.system = true;
+                                        v.save_notification_settings(cx);
+                                    }))
+                                    .child("Turn on")
+                                    .into_any_element()
+                            } else {
+                                small_button("notif-global-off", Paint::secondary())
+                                    .on_click(cx.listener(|v, _, _, cx| {
+                                        v.app_settings.notifications.turn_off();
+                                        v.save_notification_settings(cx);
+                                    }))
+                                    .child("Turn off")
+                                    .into_any_element()
+                            }),
+                    )
+                    .child(delivery_rows),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .type_style(Type::Label)
+                            .text_color(text::secondary())
+                            .child("Types"),
+                    )
+                    .child(type_rows),
+            )
     }
 
     fn toggle_auto_update(&mut self, cx: &mut Context<Self>) {
@@ -1192,6 +1370,12 @@ mod tests {
             agent_model: Some("local-model".into()),
             agent_api_key: Some("secret".into()),
             auto_update: false,
+            notifications: crate::notifications::NotificationSettings {
+                in_app: true,
+                system: false,
+                chat: false,
+                ..Default::default()
+            },
         };
         saved.save(&dir).unwrap();
         assert_eq!(AppSettings::load(&dir), saved);

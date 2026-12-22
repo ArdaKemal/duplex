@@ -14,6 +14,7 @@ use storage::Loaded;
 pub(super) enum Request {
     Browse,
     OpenJoin,
+    Activate(Uuid),
 }
 
 impl EventEmitter<Request> for View {}
@@ -57,6 +58,7 @@ struct Workspaces {
     creating: Option<(Entity<InputState>, Subscription)>,
     saving: bool,
     write_selection: Option<Task<()>>,
+    toasts: Entity<notifications::ToastCenter>,
 }
 
 /// Logical client size the app asks for on first open. Clamped to the
@@ -169,7 +171,9 @@ pub(super) fn open(root: PathBuf, settings: settings::AppSettings, cx: &mut App)
 }
 
 impl Workspaces {
-    fn new(root: PathBuf, settings: settings::AppSettings, cx: &App) -> Self {
+    fn new(root: PathBuf, settings: settings::AppSettings, cx: &mut App) -> Self {
+        let toasts = cx.new(|_| notifications::ToastCenter::new());
+        cx.set_global(notifications::AppToasts(toasts.clone()));
         Self {
             root,
             settings,
@@ -185,6 +189,7 @@ impl Workspaces {
             creating: None,
             saving: false,
             write_selection: None,
+            toasts,
         }
     }
 
@@ -220,10 +225,18 @@ impl Workspaces {
             }
             view
         });
-        cx.subscribe_in(&view, window, |host, _, request, window, cx| {
-            host.browse(window, cx);
-            if matches!(request, Request::OpenJoin) && host.pending.is_none() {
-                host.open_join_dialog(window, cx);
+        cx.subscribe_in(&view, window, |host, _, request, window, cx| match request {
+            Request::Browse => host.browse(window, cx),
+            Request::OpenJoin => {
+                host.browse(window, cx);
+                if host.pending.is_none() {
+                    host.open_join_dialog(window, cx);
+                }
+            }
+            Request::Activate(id) => {
+                if let Some(index) = host.sessions.iter().position(|s| s.id == *id) {
+                    host.activate(index, window, cx);
+                }
             }
         })
         .detach();

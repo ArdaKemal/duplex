@@ -272,7 +272,7 @@ impl View {
             .detach();
         cx.spawn_in(window, async move |weak, cx| {
             while let Ok(update) = rx.recv().await {
-                let res = weak.update_in(cx, |view, _, cx| {
+                let res = weak.update_in(cx, |view, window, cx| {
                     let is_current = view
                         .agent_chat
                         .in_flight
@@ -291,15 +291,22 @@ impl View {
                         }
                         AgentUpdate::Done => {
                             view.agent_chat.in_flight = None;
-                            if let Some(last) = view.agent_chat.messages_mut(scope_key).last_mut() {
+                            let preview = if let Some(last) =
+                                view.agent_chat.messages_mut(scope_key).last_mut()
+                            {
                                 if last.kind == AgentMessageKind::Agent && last.body.is_empty() {
                                     last.body = "(the agent returned no answer)".into();
                                 }
-                            }
+                                last.body.clone()
+                            } else {
+                                String::new()
+                            };
+                            view.notify_agent_result(scope_key, true, &preview, window, cx);
                             cx.notify();
                         }
                         AgentUpdate::Failed(message) => {
                             view.agent_chat.in_flight = None;
+                            let summary = message.clone();
                             let bucket = view.agent_chat.messages_mut(scope_key);
                             match bucket.last_mut() {
                                 Some(last)
@@ -316,6 +323,7 @@ impl View {
                                     });
                                 }
                             }
+                            view.notify_agent_result(scope_key, false, &summary, window, cx);
                             cx.notify();
                         }
                     }

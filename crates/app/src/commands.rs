@@ -42,15 +42,27 @@ struct Loaded {
     /// Whether there may be older messages.
     more: bool,
     snapshot: project_sync::Snapshot,
+    incoming: Vec<duplex_chat::IncomingMessage>,
 }
 
-fn load(db: &Chat, channel: ChannelId, before: Option<i64>, limit: u32) -> anyhow::Result<Loaded> {
+fn load(
+    db: &Chat,
+    channel: ChannelId,
+    before: Option<i64>,
+    limit: u32,
+    after_seq: Option<i64>,
+) -> anyhow::Result<Loaded> {
     let messages = db.history(channel, before, limit)?;
+    let incoming = match after_seq {
+        Some(seq) => db.messages_since(seq, PAGE)?,
+        None => Vec::new(),
+    };
     Ok(Loaded {
         channels: db.channels()?,
         more: messages.len() == limit as usize,
         messages,
         snapshot: project_sync::load_project_snapshot(db)?,
+        incoming,
     })
 }
 
@@ -103,6 +115,7 @@ impl View {
                     self.screen = Screen::Chat;
                 }
                 self.open_channel(channel, window, cx);
+                self.clear_channel_notification(channel, cx);
             }
             Command::Submit => self.submit(window, cx),
             Command::Create => self.create(window, cx),
@@ -194,18 +207,22 @@ impl View {
         }
         let channel = self.active;
         let limit = (self.messages.len() as u32).max(PAGE);
+        let after_seq = self.notifications.last_seen_seq;
         self.start(
             window,
             cx,
-            move |db| load(db, channel, None, limit),
+            move |db| load(db, channel, None, limit, Some(after_seq)),
             |this, loaded, window, cx| match loaded {
                 Ok(loaded) => {
+                    let incoming = loaded.incoming.clone();
                     this.messages = this.show(loaded, window, cx);
                     if this.scroll.max_offset().y + this.scroll.offset().y <= px(1.) {
                         this.scroll.scroll_to_bottom();
                     }
                     this.load_images(cx);
                     this.check_project_sources(cx);
+                    this.notify_incoming_messages(&incoming, window, cx);
+                    this.notify_pending_requests(window, cx);
                 }
                 Err(e) => this.error = Some(e.to_string()),
             },
@@ -224,7 +241,7 @@ impl View {
         self.with_db(
             window,
             cx,
-            move |db| load(db, channel, None, PAGE),
+            move |db| load(db, channel, None, PAGE, None),
             move |this, loaded, window, cx| {
                 if this.opening != Some(channel) {
                     // Another one was chosen since.
@@ -256,7 +273,7 @@ impl View {
             this.start(
                 window,
                 cx,
-                move |db| load(db, channel, before, PAGE),
+                move |db| load(db, channel, before, PAGE, None),
                 |this, loaded, window, cx| match loaded {
                     Ok(loaded) => {
                         let older = this.show(loaded, window, cx);
@@ -286,7 +303,7 @@ impl View {
                 move |db| {
                     db.delete(message)?;
                     changes.wake();
-                    load(db, channel, None, limit)
+                    load(db, channel, None, limit, None)
                 },
                 move |this, loaded, window, cx| match loaded {
                     Ok(loaded) => {
@@ -344,7 +361,7 @@ impl View {
                         }
                     }
                     changes.wake();
-                    load(db, shown, None, PAGE)
+                    load(db, shown, None, PAGE, None)
                 },
                 move |this, loaded, window, cx| {
                     this.sending.pop_front();
@@ -396,7 +413,7 @@ impl View {
                         Kind::Channel => db.create_channel(&name)?,
                     };
                     changes.wake();
-                    Ok((channel, load(db, shown, None, limit)?))
+                    Ok((channel, load(db, shown, None, limit, None)?))
                 },
                 move |this, created, window, cx| match created {
                     Ok((channel, loaded)) => {

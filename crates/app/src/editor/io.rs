@@ -196,6 +196,7 @@ impl View {
             let on_discard = discard.clone();
             let on_enter = on_ok.clone();
             alert
+                .entrance(gpui_component::dialog::DialogEntrance::None)
                 .width(px(416.))
                 .centered()
                 .min_h_0()

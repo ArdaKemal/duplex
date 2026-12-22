@@ -40,6 +40,7 @@ icons! {
     ICON_SPARKLES = "sparkles",
     ICON_SEARCH = "search",
     ICON_SETTINGS = "settings",
+    ICON_BELL = "bell",
     ICON_ATTACH = "attach",
     ICON_IGNORE = "ignore",
     ICON_REFRESH = "refresh",
