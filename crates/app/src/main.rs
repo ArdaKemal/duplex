@@ -29,6 +29,7 @@ static GPUI_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 mod render;
 mod settings;
 mod sidebar;
+mod update;
 mod users;
 mod watching;
 mod workspaces;
@@ -217,6 +218,10 @@ impl View {
         view.load_images(cx);
         view.merge_cached_conflicts(window, cx);
         view.broadcast_activity(cx);
+        if cx.has_global::<update::AppUpdater>() {
+            let updater = cx.global::<update::AppUpdater>().0.clone();
+            cx.observe(&updater, |_, _, cx| cx.notify()).detach();
+        }
         view
     }
 
@@ -309,6 +314,7 @@ fn main() {
         .run(move |cx| {
             gpui_component::init(cx);
             let app_settings = settings::AppSettings::load(&dir);
+            update::init(dir.clone(), app_settings.auto_update, cx);
             design::apply_theme(
                 app_settings.theme.as_deref(),
                 &dir,

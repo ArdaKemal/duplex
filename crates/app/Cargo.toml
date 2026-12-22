@@ -19,6 +19,7 @@ embed-resource = "3"
 duplex-agent.workspace = true
 duplex-core.workspace = true
 duplex-chat.workspace = true
+duplex-update.workspace = true
 gpui = "=0.3.0"
 gpui_platform = { version = "0.3", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
 gpui-component = "1"

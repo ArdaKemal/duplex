@@ -327,12 +327,32 @@ impl View {
             )
             .child({
                 let active = active_item == SidebarActive::Settings;
+                let has_update = cx
+                    .try_global::<crate::update::AppUpdater>()
+                    .and_then(|u| u.0.read(cx).available_release())
+                    .is_some();
                 icon_button_with(
                     "open-settings",
                     ICON_SETTINGS,
-                    "Settings",
+                    if has_update {
+                        "Settings (Update available)"
+                    } else {
+                        "Settings"
+                    },
                     if active { Paint::selected() } else { Paint::quiet() },
                 )
+                .relative()
+                .when(has_update, |btn| {
+                    btn.child(
+                        div()
+                            .absolute()
+                            .top(px(5.))
+                            .right(px(5.))
+                            .size(px(6.))
+                            .rounded_full()
+                            .bg(semantic::info()),
+                    )
+                })
                 .debug_selector(|| "open-settings".into())
                 .on_click(cx.listener(|v, _, w, cx| {
                     cx.stop_propagation();

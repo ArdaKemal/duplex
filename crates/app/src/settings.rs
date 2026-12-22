@@ -3,8 +3,10 @@
 use super::*;
 use crate::design::*;
 use gpui_component::{
-    IndexPath,
+    IndexPath, Sizable,
+    progress::Progress,
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
+    switch::Switch,
 };
 use std::{
     fs, io,
@@ -13,7 +15,7 @@ use std::{
 
 const SETTINGS_FILE: &str = "settings.json";
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppSettings {
     pub theme: Option<String>,
     pub ui_font: Option<String>,
@@ -25,6 +27,22 @@ pub struct AppSettings {
     pub agent_model: Option<String>,
     /// Bearer token for the agent API, when it expects one.
     pub agent_api_key: Option<String>,
+    /// Whether Duplex checks for new releases automatically in the background.
+    pub auto_update: bool,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            theme: None,
+            ui_font: None,
+            mono_font: None,
+            agent_base_url: None,
+            agent_model: None,
+            agent_api_key: None,
+            auto_update: true,
+        }
+    }
 }
 
 impl AppSettings {
@@ -45,6 +63,7 @@ impl AppSettings {
             "agent_base_url": self.agent_base_url,
             "agent_model": self.agent_model,
             "agent_api_key": self.agent_api_key,
+            "auto_update": self.auto_update,
         });
         let data = serde_json::to_vec_pretty(&value)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
@@ -72,6 +91,10 @@ impl AppSettings {
             agent_base_url: read_str("agent_base_url"),
             agent_model: read_str("agent_model"),
             agent_api_key: read_str("agent_api_key"),
+            auto_update: value
+                .get("auto_update")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true),
         }
     }
 }
@@ -100,12 +123,14 @@ pub enum SettingsCategory {
     Appearance,
     Network,
     Agent,
+    Updates,
 }
 
-const SETTINGS_CATEGORIES: [SettingsCategory; 3] = [
+const SETTINGS_CATEGORIES: [SettingsCategory; 4] = [
     SettingsCategory::Appearance,
     SettingsCategory::Network,
     SettingsCategory::Agent,
+    SettingsCategory::Updates,
 ];
 
 impl SettingsCategory {
@@ -114,6 +139,7 @@ impl SettingsCategory {
             Self::Appearance => "Appearance",
             Self::Network => "Network",
             Self::Agent => "Agent",
+            Self::Updates => "Updates",
         }
     }
 
@@ -122,6 +148,7 @@ impl SettingsCategory {
             Self::Appearance => PROJ_LAYERS,
             Self::Network => ICON_LINK,
             Self::Agent => ICON_SPARKLES,
+            Self::Updates => ICON_DOWNLOAD,
         }
     }
 
@@ -130,6 +157,7 @@ impl SettingsCategory {
             Self::Appearance => "settings-cat-appearance",
             Self::Network => "settings-cat-network",
             Self::Agent => "settings-cat-agent",
+            Self::Updates => "settings-cat-updates",
         }
     }
 }
@@ -674,6 +702,7 @@ impl View {
                             .child(field_label("Agent API key"))
                             .child(Input::new(&ui.agent_api_key).rounded(radius::BUTTON)),
                     ),
+                SettingsCategory::Updates => self.updates_settings_content(cx),
             };
 
         div()
@@ -838,6 +867,256 @@ impl View {
         ui.error = None;
         cx.notify();
     }
+
+    fn toggle_auto_update(&mut self, cx: &mut Context<Self>) {
+        self.app_settings.auto_update = !self.app_settings.auto_update;
+        let enabled = self.app_settings.auto_update;
+        if cx.has_global::<crate::update::AppUpdater>() {
+            let updater = cx.global::<crate::update::AppUpdater>().0.clone();
+            updater.update(cx, |u, cx| u.set_auto_check(enabled, cx));
+        }
+        if let Err(e) = self.app_settings.save(&self.data_dir) {
+            if let Some(ui) = self.settings.as_mut() {
+                ui.error = Some(format!("Failed to save settings: {e}"));
+            }
+        } else if let Some(ui) = self.settings.as_mut() {
+            ui.error = None;
+        }
+        cx.notify();
+    }
+
+    fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        if cx.has_global::<crate::update::AppUpdater>() {
+            let updater = cx.global::<crate::update::AppUpdater>().0.clone();
+            updater.update(cx, |u, cx| u.check_now(cx));
+        }
+    }
+
+    fn install_available_update(&mut self, cx: &mut Context<Self>) {
+        if cx.has_global::<crate::update::AppUpdater>() {
+            let updater = cx.global::<crate::update::AppUpdater>().0.clone();
+            updater.update(cx, |u, cx| u.install_update(cx));
+        }
+    }
+
+    fn updates_settings_content(&self, cx: &Context<Self>) -> Div {
+        use crate::update::{AppUpdater, UpdateStatus};
+
+        let (status, capability, last_checked) = if cx.has_global::<AppUpdater>() {
+            let u = cx.global::<AppUpdater>().0.read(cx);
+            (u.status.clone(), u.capability.clone(), u.last_checked)
+        } else {
+            (
+                UpdateStatus::Idle,
+                duplex_update::detect_capability(),
+                None,
+            )
+        };
+
+        let (dot_color, status_text, status_color) = match &status {
+            UpdateStatus::Idle => (text::disabled(), "Ready".to_owned(), text::muted()),
+            UpdateStatus::Checking => (semantic::info(), "Checking…".to_owned(), text::secondary()),
+            UpdateStatus::UpToDate => (semantic::success(), "Up to date".to_owned(), text::muted()),
+            UpdateStatus::Available(r) => (
+                semantic::info(),
+                format!("v{} available", r.version),
+                semantic::info(),
+            ),
+            UpdateStatus::Installing {
+                release,
+                downloaded,
+                total,
+            } => {
+                let label = match total {
+                    Some(t) if *t > 0 => {
+                        let pct = ((*downloaded as f64 / *t as f64) * 100.0).min(100.0) as u8;
+                        format!("Downloading v{} ({pct}%)…", release.version)
+                    }
+                    _ if *downloaded > 0 => format!(
+                        "Downloading v{} ({:.1} MB)…",
+                        release.version,
+                        *downloaded as f64 / (1024.0 * 1024.0)
+                    ),
+                    _ => format!("Installing v{}…", release.version),
+                };
+                (semantic::info(), label, semantic::info())
+            }
+            UpdateStatus::Error(_) => (
+                semantic::error(),
+                "Check failed".to_owned(),
+                semantic::error(),
+            ),
+        };
+
+        let busy = matches!(
+            status,
+            UpdateStatus::Checking | UpdateStatus::Installing { .. }
+        );
+
+        let last_checked_text = last_checked
+            .and_then(|ts| chrono::DateTime::from_timestamp(ts, 0))
+            .map(|dt| {
+                let local: chrono::DateTime<chrono::Local> = dt.into();
+                format!(
+                    "{} · Last checked {}",
+                    duplex_update::current_target(),
+                    local.format("%b %d, %H:%M")
+                )
+            })
+            .unwrap_or_else(|| duplex_update::current_target().to_owned());
+
+        let mut actions = div().flex().items_center().gap_2();
+        match &status {
+            UpdateStatus::Available(release) => {
+                let can_self = capability.can_self_update();
+                let primary_label = if can_self {
+                    format!("Install v{} & restart", release.version)
+                } else {
+                    format!("Download v{}", release.version)
+                };
+                let release_url = release.release_url.clone();
+                actions = actions
+                    .child(
+                        button("install-update", Paint::primary())
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                v.install_available_update(cx);
+                            }))
+                            .child(icon(ICON_DOWNLOAD).small())
+                            .child(primary_label),
+                    )
+                    .child(
+                        button("open-release-notes", Paint::secondary())
+                            .on_click(move |_, _, _| {
+                                crate::update::open_url(&release_url);
+                            })
+                            .child("Release notes"),
+                    );
+            }
+            _ => {
+                let mut check_btn = button("check-updates", Paint::secondary())
+                    .child(icon(ICON_REFRESH).small())
+                    .child(if matches!(status, UpdateStatus::Checking) {
+                        "Checking…"
+                    } else {
+                        "Check for updates"
+                    });
+                if !busy {
+                    check_btn = check_btn.on_click(cx.listener(|v, _, _, cx| {
+                        v.check_for_updates(cx);
+                    }));
+                }
+                actions = actions.child(check_btn);
+            }
+        }
+
+        let auto_on = self.app_settings.auto_update;
+        let auto_row = div()
+            .pt_2()
+            .border_t_1()
+            .border_color(border::subtle())
+            .h(px(40.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(
+                div()
+                    .type_style(Type::Body)
+                    .text_color(text::primary())
+                    .child("Check for updates automatically"),
+            )
+            .child(
+                Switch::new("toggle-auto-update")
+                    .small()
+                    .checked(auto_on)
+                    .color(semantic::success())
+                    .on_click(cx.listener(|v, _: &bool, _, cx| {
+                        v.toggle_auto_update(cx);
+                    })),
+            );
+
+        let install_progress = match &status {
+            UpdateStatus::Installing {
+                downloaded, total, ..
+            } => {
+                let bar = Progress::new("update-download-progress")
+                    .xsmall()
+                    .color(semantic::info());
+                Some(match total {
+                    Some(t) if *t > 0 => {
+                        bar.value(((*downloaded as f64 / *t as f64) * 100.0) as f32)
+                    }
+                    _ => bar.loading(true),
+                })
+            }
+            _ => None,
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .type_style(Type::Body)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(text::primary())
+                                    .child(format!("Duplex v{}", env!("CARGO_PKG_VERSION"))),
+                            )
+                            .child(
+                                div()
+                                    .type_style(Type::Meta)
+                                    .text_color(text::muted())
+                                    .child(last_checked_text),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .type_style(Type::Status)
+                            .text_color(status_color)
+                            .child(div().size(px(6.)).rounded_full().bg(dot_color))
+                            .child(status_text),
+                    ),
+            )
+            .when_some(install_progress, |d, bar| d.child(bar))
+            .child(actions)
+            .when_some(capability.reason(), |d, reason| {
+                d.child(
+                    div()
+                        .type_style(Type::Meta)
+                        .text_color(text::muted())
+                        .child(reason),
+                )
+            })
+            .when_some(
+                match &status {
+                    UpdateStatus::Error(e) => Some(e.clone()),
+                    _ => None,
+                },
+                |d, err| {
+                    d.child(
+                        div()
+                            .type_style(Type::Meta)
+                            .text_color(semantic::error())
+                            .child(err),
+                    )
+                },
+            )
+            .child(auto_row)
+    }
 }
 
 /// Opens a folder in the platform file manager.
@@ -912,6 +1191,7 @@ mod tests {
             agent_base_url: Some("http://127.0.0.1:8080/v1".into()),
             agent_model: Some("local-model".into()),
             agent_api_key: Some("secret".into()),
+            auto_update: false,
         };
         saved.save(&dir).unwrap();
         assert_eq!(AppSettings::load(&dir), saved);

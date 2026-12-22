@@ -11,6 +11,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  DUPLEX_UPDATE_PUBKEY: ${{ vars.DUPLEX_UPDATE_PUBKEY }}
 
 jobs:
   build:
@@ -110,11 +111,56 @@ jobs:
           merge-multiple: true
           path: dist
 
-      - name: Generate SHA256SUMS.txt
+      - name: Generate SHA256SUMS.txt and latest.json
+        env:
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+          SIGNING_KEY_PEM: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: |
           cd dist
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
+
+          python3 - <<'PY'
+          import hashlib, json, os, re
+
+          tag = os.environ["TAG"]
+          version = tag.lstrip("v")
+          repo = os.environ["REPO"]
+          base_url = f"https://github.com/{repo}/releases/download/{tag}"
+
+          targets = {}
+          pat = re.compile(r"^Duplex-" + re.escape(version) + r"-([a-z0-9_-]+)\.(zip|tar\.gz)$")
+          for name in sorted(os.listdir(".")):
+              m = pat.match(name)
+              if not m:
+                  continue
+              target = m.group(1)
+              h = hashlib.sha256()
+              with open(name, "rb") as f:
+                  for chunk in iter(lambda: f.read(65536), b""):
+                      h.update(chunk)
+              targets[target] = {
+                  "url": f"{base_url}/{name}",
+                  "sha256": h.hexdigest(),
+              }
+
+          manifest = {
+              "version": version,
+              "release_url": f"https://github.com/{repo}/releases/tag/{tag}",
+              "targets": targets,
+          }
+          with open("latest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+              f.write("\n")
+          PY
+
+          if [[ -n "${SIGNING_KEY_PEM}" ]]; then
+            printf '%s\n' "${SIGNING_KEY_PEM}" > /tmp/release-key.pem
+            openssl pkeyutl -sign -inkey /tmp/release-key.pem -rawin -in latest.json -out /tmp/latest.sig
+            base64 -w0 /tmp/latest.sig > latest.json.sig
+            rm -f /tmp/release-key.pem /tmp/latest.sig
+          fi
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
