@@ -2,6 +2,7 @@ use super::{icons::*, tokens::*, typography::*};
 use gpui::{prelude::*, *};
 use gpui_base::{Transition, TransitionState};
 use gpui_component::{
+    WindowExt,
     menu::{PopupMenu, PopupMenuItem},
     tooltip::Tooltip,
 };
@@ -133,6 +134,24 @@ impl Paint {
         Self {
             hover: Look::new(semantic::error_subtle(), semantic::error()),
             ..Self::quiet()
+        }
+    }
+    /// Destructive confirmation actions inside dialogs.
+    pub fn tonal_danger() -> Self {
+        Self {
+            rest: Look::new(semantic::error_subtle(), semantic::error())
+                .bordered(semantic::error_border()),
+            hover: Look::new(fade(semantic::error(), 0.22), semantic::error())
+                .bordered(semantic::error()),
+            pressed: semantic::error_subtle(),
+        }
+    }
+    /// Secondary destructive action that sits quietly alongside a primary button.
+    pub fn ghost_danger() -> Self {
+        Self {
+            rest: Look::new(wash::none(), semantic::error()),
+            hover: Look::new(semantic::error_subtle(), semantic::error()),
+            pressed: semantic::error_subtle(),
         }
     }
     /// A list row, whose name is the primary text of the list.
@@ -438,17 +457,60 @@ pub fn menu_item<T: 'static>(
     view: &WeakEntity<T>,
     run: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
 ) -> PopupMenuItem {
+    menu_row(glyph, label, view, false, false, run)
+}
+
+/// A destructive menu row (delete actions), highlighted in the error color
+/// so it stands apart from the rest of the menu.
+pub fn destructive_menu_item<T: 'static>(
+    glyph: Glyph,
+    label: &'static str,
+    view: &WeakEntity<T>,
+    run: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+) -> PopupMenuItem {
+    menu_row(glyph, label, view, true, false, run)
+}
+
+/// A destructive menu row that can be disabled. Passing `disabled` here lets
+/// the row fall back to muted styling instead of staying highlighted red.
+pub fn destructive_menu_item_disabled<T: 'static>(
+    glyph: Glyph,
+    label: &'static str,
+    disabled: bool,
+    view: &WeakEntity<T>,
+    run: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+) -> PopupMenuItem {
+    menu_row(glyph, label, view, true, disabled, run)
+}
+
+fn menu_row<T: 'static>(
+    glyph: Glyph,
+    label: &'static str,
+    view: &WeakEntity<T>,
+    destructive: bool,
+    disabled: bool,
+    run: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+) -> PopupMenuItem {
     let view = view.clone();
+    let highlight = destructive && !disabled;
     PopupMenuItem::element(move |_, _| {
+        let glyph = icon(glyph).small();
+        let glyph = if highlight {
+            glyph.color(semantic::error())
+        } else {
+            glyph
+        };
         div()
             .flex()
             .items_center()
             .gap_2()
             .type_style(Type::Body)
-            .child(icon(glyph).small())
+            .when(highlight, |row| row.text_color(semantic::error()))
+            .child(glyph)
             .child(label)
     })
     .accessibility_label(label)
+    .disabled(disabled)
     .on_click(move |_, window, cx| {
         let _ = view.update(cx, |view, cx| run(view, window, cx));
     })
@@ -456,6 +518,117 @@ pub fn menu_item<T: 'static>(
 
 pub fn menu_frame(menu: PopupMenu) -> PopupMenu {
     menu.min_w(px(188.))
+}
+
+/// Opens a themed confirmation `AlertDialog` matching Duplex's dialog style.
+pub fn confirm_alert<T: 'static>(
+    window: &mut Window,
+    cx: &mut Context<T>,
+    title: impl Into<SharedString>,
+    description: Option<SharedString>,
+    confirm_label: &'static str,
+    destructive: bool,
+    on_confirm: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+) {
+    let view = cx.weak_entity();
+    let title: SharedString = title.into();
+    let run = Rc::new(on_confirm);
+    let done = Rc::new(std::cell::Cell::new(false));
+    let fire = move |w: &mut Window, cx: &mut App| {
+        if done.replace(true) {
+            return;
+        }
+        let _ = view.update(cx, |v, cx| run(v, w, cx));
+    };
+    let on_ok = fire.clone();
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        let on_btn = fire.clone();
+        let on_enter = on_ok.clone();
+        let header = alert_header(
+            if destructive {
+                semantic::error()
+            } else {
+                semantic::warning()
+            },
+            title.clone(),
+            description.clone(),
+        );
+        alert
+            .width(px(416.))
+            .centered()
+            .min_h_0()
+            .p_5()
+            .gap_4()
+            .title(header)
+            .on_ok(move |_, w, cx| {
+                on_enter(w, cx);
+                true
+            })
+            .footer(
+                line()
+                    .justify_end()
+                    .child(
+                        button("alert-cancel", Paint::ghost())
+                            .on_click(|_, w, cx| w.close_dialog(cx))
+                            .child("Cancel"),
+                    )
+                    .child(
+                        button(
+                            "alert-confirm",
+                            if destructive {
+                                Paint::tonal_danger()
+                            } else {
+                                Paint::primary()
+                            },
+                        )
+                        .on_click(move |_, w, cx| {
+                            w.close_dialog(cx);
+                            on_btn(w, cx);
+                        })
+                        .child(confirm_label),
+                    ),
+            )
+    });
+}
+
+/// Shared alert header with vertically centered icon for single-line titles.
+pub(crate) fn alert_header(
+    color: Rgba,
+    title: impl Into<SharedString>,
+    description: Option<SharedString>,
+) -> Div {
+    let title: SharedString = title.into();
+    let has_description = description.is_some();
+    div()
+        .flex()
+        .gap_3()
+        .when(has_description, |d| d.items_start())
+        .when(!has_description, |d| d.items_center())
+        .child(symbol_tile(STATUS_CONFLICT, color, 32.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .type_style(Type::Section)
+                        .text_color(text::primary())
+                        .child(title),
+                )
+                .when_some(description, |col, desc| {
+                    col.child(
+                        div()
+                            .type_style(Type::Meta)
+                            .text_color(text::secondary())
+                            .child(desc),
+                    )
+                }),
+        )
 }
 
 /// The inline strip used for errors. `on_dismiss` is attached by the caller.

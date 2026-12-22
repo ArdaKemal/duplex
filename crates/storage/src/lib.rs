@@ -50,10 +50,35 @@ pub struct WorkspaceStore {
     public: PeerId,
 }
 
-/// Adds the project metadata columns to databases created before they existed.
+/// Adds the project metadata columns (and the channel rename stamps) to
+/// databases created before they existed.
 /// Runs on both open paths: the sync engine applies changes through
 /// `open_existing`, which otherwise never sees schema updates.
 fn ensure_project_meta_columns(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS channel_meta (
+             channel BLOB PRIMARY KEY NOT NULL REFERENCES channels(id),
+             stamp INTEGER NOT NULL DEFAULT 0,
+             deleted INTEGER NOT NULL DEFAULT 0,
+             deleted_stamp INTEGER NOT NULL DEFAULT 0
+         );",
+    )?;
+    let channel_columns: Vec<String> = {
+        let mut stmt = db.prepare("PRAGMA table_info(channel_meta)")?;
+        stmt.query_map([], |r| r.get::<_, String>(1))?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    for (name, ddl) in [
+        ("deleted", "INTEGER NOT NULL DEFAULT 0"),
+        ("deleted_stamp", "INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        if !channel_columns.iter().any(|c| c == name) {
+            db.execute(
+                &format!("ALTER TABLE channel_meta ADD COLUMN {name} {ddl}"),
+                [],
+            )?;
+        }
+    }
     let columns: Vec<String> = {
         let mut stmt = db.prepare("PRAGMA table_info(project_meta)")?;
         stmt.query_map([], |r| r.get::<_, String>(1))?

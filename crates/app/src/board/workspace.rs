@@ -101,8 +101,11 @@ impl View {
             .children(self.create_file_bar(project.id, cx))
             .children(self.exclusions_bar(project.id, cx))
             .when(!empty, |d| d.child(self.category_filters(cx)))
-            .child(
+            .child({
+                let id = project.id;
+                let view = cx.weak_entity();
                 div()
+                    .id("project-body")
                     .relative()
                     .flex_1()
                     .min_h_0()
@@ -116,8 +119,9 @@ impl View {
                     .child(drop_overlay(
                         "drop-zone",
                         format!("Add to {}", project.name),
-                    )),
-            )
+                    ))
+                    .context_menu(move |menu, _, _| project_area_menu(menu, id, &view))
+            })
     }
 
     fn file_toolbar(
@@ -162,18 +166,22 @@ impl View {
                         .type_style(Type::Nav),
                 )
                 .into_any_element(),
-            None => div()
-                .id("edit-project-name")
-                .min_w_0()
-                .truncate()
-                .cursor_pointer()
-                .tip("Rename project")
-                .on_click(cx.listener(move |v, _, w, cx| v.begin_edit_project(id, w, cx)))
-                .type_style(Type::Nav)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(if active { text::primary() } else { text::secondary() })
-                .child(project.name.clone())
-                .into_any_element(),
+            None => {
+                let view = cx.weak_entity();
+                div()
+                    .id("edit-project-name")
+                    .min_w_0()
+                    .truncate()
+                    .cursor_pointer()
+                    .tip("Rename project")
+                    .on_click(cx.listener(move |v, _, w, cx| v.begin_edit_project(id, w, cx)))
+                    .type_style(Type::Nav)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if active { text::primary() } else { text::secondary() })
+                    .child(project.name.clone())
+                    .context_menu(move |menu, _, _| project_menu(menu, id, &view))
+                    .into_any_element()
+            }
         };
         let title = toolbar(bg)
             .rounded_tl(radius::PANE_INNER)
@@ -747,6 +755,36 @@ fn section_row(category: FileCategory) -> Div {
         .child(div().flex_1().mb(px(8.)).h(px(1.)).bg(border::subtle()))
 }
 
+fn project_area_menu(menu: PopupMenu, project: ProjectId, view: &WeakEntity<View>) -> PopupMenu {
+    menu_frame(menu)
+        .item(menu_item(ICON_PLUS, "New file", view, move |v, w, cx| {
+            v.toggle_create_file(project, w, cx);
+        }))
+        .separator()
+        .item(menu_item(
+            ICON_FOLDER,
+            "Open folder",
+            view,
+            move |v, _, cx| v.open_project_folder(project, cx),
+        ))
+        .item(menu_item(
+            ICON_REFRESH,
+            "Rescan files",
+            view,
+            move |v, _, _| v.sync.request_scan(project, true),
+        ))
+        .item(menu_item(
+            ICON_IGNORE,
+            "Ignored files",
+            view,
+            move |v, w, cx| {
+                if let Some(exclusions) = v.sync.project(project).map(|p| p.exclusions.clone()) {
+                    v.toggle_edit_exclusions(project, exclusions, w, cx);
+                }
+            },
+        ))
+}
+
 fn file_menu(
     menu: PopupMenu,
     project: ProjectId,
@@ -758,7 +796,7 @@ fn file_menu(
 ) -> PopupMenu {
     let path = file.path.clone();
     let mut menu = menu_frame(menu).item(
-        menu_item(CAT_DOCS, "Open", view, move |v, w, cx| {
+        menu_item(ICON_FILE, "Open", view, move |v, w, cx| {
             v.open_file_in_editor(project, path.clone(), w, cx);
         })
         .disabled(!file.cached && !available),
@@ -782,16 +820,13 @@ fn file_menu(
         menu = menu.separator().item(
             menu_item(STATUS_CONFLICT, "View diff", view, move |v, w, cx| {
                 v.review_conflict(target.clone(), w, cx);
-            }).disabled(settling),
+            })
+            .disabled(settling),
         );
         for (glyph, label, action) in [
-            (ICON_FILE, "Keep local", Resolution::Local),
-            (
-                STATUS_AVAILABLE,
-                "Use remote",
-                Resolution::Remote,
-            ),
-            (PROJ_LAYERS, "Keep both", Resolution::Both),
+            (ICON_CHECK, "Keep local", Resolution::Local),
+            (STATUS_AVAILABLE, "Use remote", Resolution::Remote),
+            (ICON_COPY, "Keep both", Resolution::Both),
         ] {
             let path = file.path.clone();
             menu = menu.item(
@@ -802,23 +837,32 @@ fn file_menu(
             );
         }
     }
+    let copy_path = file.path.clone();
     let target = file.clone();
-    menu = menu.separator().item(
-        menu_item(ICON_DELETE, "Delete", view, move |v, w, cx| {
-            v.delete_project_file(project, target.clone(), w, cx);
-        })
-        .disabled(file.conflict.is_some() || settling),
-    );
-    let path = file.path.clone();
     menu.separator()
         .item(menu_item(ICON_COPY, "Copy path", view, move |v, _, cx| {
             let absolute = v
                 .sync
                 .project(project)
                 .and_then(|p| p.root_dir.clone())
-                .map(|root| Path::new(&root).join(&path).to_string_lossy().into_owned());
+                .map(|root| {
+                    Path::new(&root)
+                        .join(&copy_path)
+                        .to_string_lossy()
+                        .into_owned()
+                });
             cx.write_to_clipboard(ClipboardItem::new_string(
-                absolute.unwrap_or_else(|| path.clone()),
+                absolute.unwrap_or_else(|| copy_path.clone()),
             ));
         }))
+        .separator()
+        .item(destructive_menu_item_disabled(
+            ICON_DELETE,
+            "Delete file",
+            file.conflict.is_some() || settling,
+            view,
+            move |v, w, cx| {
+                v.delete_project_file(project, target.clone(), w, cx);
+            },
+        ))
 }

@@ -2,6 +2,7 @@
 name = "duplex-app"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 # The shipped binary is `Duplex` (Duplex.exe on Windows); the package keeps
 # the duplex-app name for `cargo run -p duplex-app`.

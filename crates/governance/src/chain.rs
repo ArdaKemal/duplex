@@ -850,6 +850,12 @@ fn apply_action(state: &mut WorkspaceState, ev: &Event) -> Result<()> {
             }
             let display_name = sanitize_name(display_name)?;
             let device_name = sanitize_name(device_name)?;
+            let Some(inv) = state.invites.get(invite_id) else {
+                return Err(Error::InvalidInvite);
+            };
+            if !inv.is_valid_at(ev.timestamp) {
+                return Err(Error::InvalidInvite);
+            }
             if let Some(inv) = state.invites.get_mut(invite_id) {
                 inv.uses = inv.uses.saturating_add(1);
             }

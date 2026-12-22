@@ -5,6 +5,7 @@ use qrcode::{Color, EcLevel, QrCode};
 
 const INVITE_VERSION: u8 = 1;
 pub const MAX_FALLBACKS: usize = 32;
+const MAX_RELAY_LEN: usize = 200;
 const FLAG_FALLBACKS: u8 = 0x02;
 const FLAG_SAME_INVITER: u8 = 0x01;
 const INVITE_HASH_DOMAIN: &[u8] = b"duplex-invite-v1";
@@ -35,7 +36,7 @@ impl InviteCode {
         relay: impl Into<String>,
     ) -> Result<Self> {
         let relay = relay.into().trim().to_owned();
-        if relay.is_empty() || relay.len() > 200 {
+        if relay.is_empty() || relay.len() > MAX_RELAY_LEN {
             return Err(Error::InvalidInvite);
         }
         let mut token = [0u8; 16];
@@ -61,7 +62,7 @@ impl InviteCode {
     /// Compact binary encoding (~70-100 bytes), suitable for URLs and QR codes.
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
         let relay_bytes = self.relay.as_bytes();
-        if relay_bytes.is_empty() || relay_bytes.len() > 200 {
+        if relay_bytes.is_empty() || relay_bytes.len() > MAX_RELAY_LEN {
             return Err(Error::InvalidInvite);
         }
         let same = self.owner_pin == self.inviter_pin;
@@ -149,7 +150,7 @@ impl InviteCode {
         }
         let relay_len = bytes[cursor] as usize;
         cursor += 1;
-        if relay_len == 0 || bytes.len() != cursor + relay_len {
+        if relay_len == 0 || relay_len > MAX_RELAY_LEN || bytes.len() != cursor + relay_len {
             return Err(Error::InvalidInvite);
         }
         let relay = std::str::from_utf8(&bytes[cursor..cursor + relay_len])

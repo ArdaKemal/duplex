@@ -31,9 +31,19 @@ fn remove(user: &Signer) -> Action {
     }
 }
 
+fn publish_invite() -> Action {
+    Action::PublishInvite {
+        invite_id: [0; 16],
+        code_hash: [0; 32],
+        expires_at: None,
+        max_uses: None,
+    }
+}
+
 /// A workspace where Bob may admit members.
 fn workspace(owner: &Signer, bob: &Signer) -> Result<Ledger> {
     let mut ledger = Ledger::create_genesis(owner, Uuid::new_v4(), "Team", "Owner", "Desktop")?;
+    ledger.append(owner, publish_invite())?;
     ledger.append(owner, accept(bob, "Bob"))?;
     ledger.append(owner, approver(bob, true))?;
     Ok(ledger)
@@ -134,6 +144,7 @@ fn a_member_admitted_again_acts_after_seeing_it() -> Result<()> {
 fn unauthorized_events_stay_without_blocking_later_ones() -> Result<()> {
     let (owner, bob, carol, mallory) = (key(), key(), key(), key());
     let mut a = Ledger::create_genesis(&owner, Uuid::new_v4(), "Team", "Owner", "Desktop")?;
+    a.append(&owner, publish_invite())?;
     a.append(&owner, accept(&bob, "Bob"))?;
     assert!(matches!(
         a.clone().append(&bob, accept(&carol, "Carol")),
@@ -271,6 +282,7 @@ fn devices_converge_in_any_delivery_order() -> Result<()> {
         let owner = UserId(keys[0].public_key());
         let mut base =
             Ledger::create_genesis(&keys[0], Uuid::new_v4(), "Team", "Owner", "Desktop")?;
+        base.append(&keys[0], publish_invite())?;
         base.append(
             &keys[0],
             Action::LinkDevice {

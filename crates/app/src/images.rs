@@ -2,6 +2,7 @@ use super::*;
 use crate::design::*;
 use duplex_chat::ChatImage;
 use duplex_files::{Hash, Store};
+use gpui_component::menu::ContextMenuExt;
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -328,6 +329,10 @@ impl View {
         match self.images.previews.get(&hash) {
             Some(Preview::Ready(path, fitted)) => {
                 let popup_path = path.clone();
+                let open_path = path.clone();
+                let copy_path = path.clone();
+                let download_path = path.clone();
+                let view = cx.weak_entity();
                 div()
                     .id(("image", index))
                     .mt_1()
@@ -343,6 +348,33 @@ impl View {
                                 v.images.lightbox = Some(popup_path.clone());
                                 cx.notify();
                             }))
+                            .context_menu(move |menu, _, _| {
+                                let open = open_path.clone();
+                                let copy = copy_path.clone();
+                                let download = download_path.clone();
+                                menu_frame(menu)
+                                    .item(menu_item(ICON_FIT, "Open", &view, move |v, _, cx| {
+                                        v.images.lightbox = Some(open.clone());
+                                        cx.notify();
+                                    }))
+                                    .separator()
+                                    .item(menu_item(
+                                        ICON_COPY,
+                                        "Copy image",
+                                        &view,
+                                        move |v, w, cx| {
+                                            v.copy_lightbox_image(copy.clone(), w, cx);
+                                        },
+                                    ))
+                                    .item(menu_item(
+                                        ICON_DOWNLOAD,
+                                        "Download image",
+                                        &view,
+                                        move |v, w, cx| {
+                                            v.download_lightbox_image(download.clone(), w, cx);
+                                        },
+                                    ))
+                            })
                             .child(
                                 img(path.clone())
                                     .id(("photo", index))
@@ -480,6 +512,32 @@ impl View {
                         .shadow(floating_shadow())
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(|_, _, cx| cx.stop_propagation())
+                        .context_menu({
+                            let view = cx.weak_entity();
+                            let copy = path.clone();
+                            let download = path.clone();
+                            move |menu, _, _| {
+                                let copy = copy.clone();
+                                let download = download.clone();
+                                menu_frame(menu)
+                                    .item(menu_item(
+                                        ICON_COPY,
+                                        "Copy image",
+                                        &view,
+                                        move |v, w, cx| {
+                                            v.copy_lightbox_image(copy.clone(), w, cx);
+                                        },
+                                    ))
+                                    .item(menu_item(
+                                        ICON_DOWNLOAD,
+                                        "Download image",
+                                        &view,
+                                        move |v, w, cx| {
+                                            v.download_lightbox_image(download.clone(), w, cx);
+                                        },
+                                    ))
+                            }
+                        })
                         .child(
                             img(path)
                                 .id("lightbox-photo")

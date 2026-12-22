@@ -18,6 +18,15 @@ fn signed_metadata_survives_an_offline_author_and_an_indirect_edit() -> Result<(
     let alice_id = alice.public_key().peer_id();
     let mut ledger =
         Ledger::create_genesis(alice.signer(), Uuid::new_v4(), "Team", "Alice", "Desktop")?;
+    ledger.append(
+        alice.signer(),
+        Action::PublishInvite {
+            invite_id: [0; 16],
+            code_hash: [0; 32],
+            expires_at: None,
+            max_uses: None,
+        },
+    )?;
     for id in [&bob, &carol] {
         ledger.append(
             alice.signer(),

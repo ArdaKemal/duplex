@@ -275,6 +275,105 @@ fn project_rename_replicates_to_peers() -> anyhow::Result<()> {
 }
 
 #[test]
+fn channel_rename_replicates_to_peers() -> anyhow::Result<()> {
+    let mut a = Chat::open(":memory:")?;
+    let mut b = Chat::open(":memory:")?;
+    let announcements = a.create_channel("announcements")?;
+    let before = a.send(announcements, "before rename", None, &[])?;
+    catch_up(&a, &mut b)?;
+    let on_b = b
+        .channels()?
+        .into_iter()
+        .find(|c| c.project.is_none() && !c.is_default)
+        .unwrap();
+
+    // A taken or empty name, the workspace default and a project's channel
+    // cannot be renamed this way.
+    a.create_channel("random")?;
+    assert!(a.rename_channel(announcements, "random").is_err());
+    assert!(a.rename_channel(announcements, "  ").is_err());
+    let general = a
+        .channels()?
+        .into_iter()
+        .find(|c| c.project.is_none() && c.is_default)
+        .unwrap()
+        .id;
+    assert!(a.rename_channel(general, "lobby").is_err());
+    let engine = a.create_project("Engine")?;
+    assert!(a.rename_channel(engine, "Motor").is_err());
+
+    a.rename_channel(announcements, "news")?;
+    catch_up(&a, &mut b)?;
+    assert!(b.channels()?.iter().all(|c| c.name != "announcements"));
+    let renamed = b.channels()?.into_iter().find(|c| c.name == "news").unwrap();
+    assert_eq!(renamed.id, on_b.id);
+    // History from before the rename stays in the renamed channel.
+    assert!(b
+        .history(renamed.id, None, 10)?
+        .iter()
+        .any(|m| m.id == before));
+
+    // Messages sent under the new name land in the same channel.
+    let after = a.send(announcements, "after rename", None, &[])?;
+    catch_up(&a, &mut b)?;
+    assert_eq!(b.history(renamed.id, None, 10)?[0].id, after);
+
+    // A rename that follows an earlier one wins on every peer.
+    b.rename_channel(renamed.id, "updates")?;
+    catch_up(&b, &mut a)?;
+    assert_eq!(
+        a.channels()?
+            .into_iter()
+            .find(|c| c.id == announcements)
+            .unwrap()
+            .name,
+        "updates"
+    );
+    Ok(())
+}
+
+#[test]
+fn channel_delete_replicates_to_peers() -> anyhow::Result<()> {
+    let mut a = Chat::open(":memory:")?;
+    let mut b = Chat::open(":memory:")?;
+    let announcements = a.create_channel("announcements")?;
+    let before = a.send(announcements, "before delete", None, &[])?;
+    catch_up(&a, &mut b)?;
+    let on_b = b
+        .channels()?
+        .into_iter()
+        .find(|c| c.project.is_none() && !c.is_default)
+        .unwrap();
+
+    // The workspace default and a project's channel cannot be deleted this way.
+    let general = a
+        .channels()?
+        .into_iter()
+        .find(|c| c.project.is_none() && c.is_default)
+        .unwrap()
+        .id;
+    assert!(a.delete_channel(general).is_err());
+    let engine = a.create_project("Engine")?;
+    assert!(a.delete_channel(engine).is_err());
+
+    // Rename then delete: the peer resolves both by name and drops the listing.
+    a.rename_channel(announcements, "news")?;
+    catch_up(&a, &mut b)?;
+    assert!(a.delete_channel(announcements)?);
+    assert!(!a.delete_channel(announcements)?);
+    assert!(a.rename_channel(announcements, "updates").is_err());
+    assert!(a.channels()?.iter().all(|c| c.name != "news"));
+    catch_up(&a, &mut b)?;
+    assert!(b
+        .channels()?
+        .iter()
+        .all(|c| c.name != "announcements" && c.name != "news"));
+    // The row and its history stay in the journal, so older changes still apply.
+    assert_eq!(b.history(on_b.id, None, 10)?[0].id, before);
+    Ok(())
+}
+
+#[test]
 fn projects_never_share_a_folder() -> anyhow::Result<()> {
     let dir = std::env::temp_dir().join(format!("duplex-{}", Uuid::new_v4()));
     std::fs::create_dir(&dir)?;

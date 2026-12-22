@@ -23,6 +23,7 @@ struct ResizeL1;
 pub struct BoardUi {
     pub editing_root: Option<(Entity<InputState>, Subscription)>,
     pub editing_project: Option<(ProjectId, Entity<InputState>, Subscription)>,
+    pub editing_channel: Option<(ChannelId, Entity<InputState>, Subscription)>,
     pub editing_exclusions: Option<(ProjectId, Entity<InputState>, Subscription)>,
     pub creating_file: Option<(ProjectId, Entity<InputState>, Subscription)>,
     pub active_category: Option<FileCategory>,
@@ -205,6 +206,156 @@ impl View {
             |this, renamed, window, cx| {
                 if let Err(e) = renamed {
                     this.error = Some(e.to_string());
+                }
+                this.run(Command::Refresh, window, cx);
+            },
+        );
+    }
+
+    pub fn begin_edit_channel(
+        &mut self,
+        channel: ChannelId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(found) = self.channels.iter().find(|c| c.id == channel) else {
+            return;
+        };
+        // Only workspace channels carry their own name; a project's channel
+        // is renamed with its project, and the workspace default is General.
+        if found.project.is_some() || found.is_default {
+            return;
+        }
+        let current = found.name.clone();
+        let input = cx.new(|cx| {
+            let mut s = InputState::new(window, cx).placeholder("Channel name");
+            s.set_value(current, window, cx);
+            s
+        });
+        let sub = cx.subscribe_in(&input, window, move |this, _, event, window, cx| match event {
+            InputEvent::PressEnter { .. } => this.commit_edit_channel(window, cx),
+            InputEvent::Blur => {
+                if this
+                    .board_ui
+                    .editing_channel
+                    .as_ref()
+                    .is_some_and(|(id, _, _)| *id == channel)
+                {
+                    this.board_ui.editing_channel = None;
+                }
+                cx.notify();
+            }
+            _ => {}
+        });
+        window.focus(&input.focus_handle(cx), cx);
+        self.board_ui.editing_channel = Some((channel, input, sub));
+        cx.notify();
+    }
+
+    pub fn commit_edit_channel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((channel, input, _)) = self.board_ui.editing_channel.take() else {
+            return;
+        };
+        let name = input.read(cx).value().trim().to_owned();
+        if name.is_empty()
+            || self
+                .channels
+                .iter()
+                .find(|c| c.id == channel)
+                .is_some_and(|c| c.name == name)
+        {
+            cx.notify();
+            return;
+        }
+        let changes = self.changes.clone();
+        self.with_db(
+            window,
+            cx,
+            move |db| {
+                db.rename_channel(channel, &name)?;
+                changes.wake();
+                anyhow::Ok(())
+            },
+            |this, renamed, window, cx| {
+                if let Err(e) = renamed {
+                    let message = if e.to_string().contains("UNIQUE constraint failed") {
+                        "That name is already in use".to_owned()
+                    } else {
+                        e.to_string()
+                    };
+                    this.error = Some(message);
+                }
+                this.run(Command::Refresh, window, cx);
+            },
+        );
+    }
+
+    /// Asks before deleting a workspace channel for everyone. Its messages
+    /// stay in the journal on every peer, as with deleted projects.
+    pub fn delete_channel(
+        &mut self,
+        channel: ChannelId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(found) = self.channels.iter().find(|c| c.id == channel) else {
+            return;
+        };
+        let name = found.name.clone();
+        confirm_alert(
+            window,
+            cx,
+            format!("Delete {name} for everyone?"),
+            Some("Its messages stay in the journal.".into()),
+            "Delete",
+            true,
+            move |v, w, cx| v.delete_channel_now(channel, w, cx),
+        );
+    }
+
+    fn delete_channel_now(
+        &mut self,
+        channel: ChannelId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.channels.iter().any(|c| c.id == channel) {
+            return;
+        }
+        let fallback = if self.active == channel || self.opening == Some(channel) {
+            self.channels
+                .iter()
+                .find(|c| c.project.is_none() && c.is_default)
+                .or_else(|| self.channels.iter().find(|c| c.project.is_none()))
+                .map(|c| c.id)
+        } else {
+            None
+        };
+        if self
+            .board_ui
+            .editing_channel
+            .as_ref()
+            .is_some_and(|(id, _, _)| *id == channel)
+        {
+            self.board_ui.editing_channel = None;
+        }
+        let changes = self.changes.clone();
+        self.with_db(
+            window,
+            cx,
+            move |db| -> anyhow::Result<()> {
+                if db.delete_channel(channel)? {
+                    changes.wake();
+                }
+                Ok(())
+            },
+            move |this, deleted, window, cx| {
+                if let Err(e) = deleted {
+                    this.error = Some(format!("Could not delete channel: {e}"));
+                }
+                if let Some(channel) = fallback {
+                    this.active = channel;
+                    this.opening = None;
                 }
                 this.run(Command::Refresh, window, cx);
             },

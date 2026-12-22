@@ -83,6 +83,8 @@ struct View {
     sending: std::collections::VecDeque<std::time::Instant>,
 
     scroll: ScrollHandle,
+    /// Scroll state of the structured (table/tree) file preview.
+    structured_scroll: ScrollHandle,
     /// The chat history scrollbar, kept separate so its scroll notifications
     /// do not re-render the whole view (see `chat::ScrollbarView`).
     scrollbar: Entity<chat::ScrollbarView>,
@@ -180,6 +182,7 @@ impl View {
             changes,
             sending: Default::default(),
             scroll,
+            structured_scroll: ScrollHandle::new(),
             scrollbar,
             composer_empty: true,
             creation: None,

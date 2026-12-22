@@ -105,6 +105,7 @@ Build hierarchy with weight and color before size.
 - One graphite primary button per screen. Creation inside a panel is tonal, everything else is ghost or secondary.
 - Actions that belong to a row appear on hover or keyboard focus and never move the layout.
 - Add tooltips with `.tip(…)`. On a control, the tooltip stays closed once it has been pressed, so it never covers the dialog or menu it opened.
+- Destructive context-menu items (deletes and revokes) use `destructive_menu_item` (or `destructive_menu_item_disabled` when they can be disabled, so they mute instead of staying red), always sit last after a separator, and are colored with the semantic error token so they stand apart from the rest of the menu.
 - Status is a colored icon with plain text. Settled states recede, and only states that want attention color their label. No badges behind them.
 - Members are avatars, active people first. People who are away are gray. Overflow folds into `+N`, and the tooltip lists everyone. Project cards, sidebar project rows and the project pane toolbar show only people currently inside the project.
 - Project identity colors are independent of selection and of semantic colors.
@@ -146,7 +147,7 @@ Build hierarchy with weight and color before size.
 - Connections and grid dots snap to device pixels. Every fourth intersection on both axes has a registration mark. Zoom controls stay in the toolbar.
 - Each 228 × 112 node groups its icon, name and file metadata above a footer with sync state and members.
 - Below 68% zoom a node shows its name and state only, at a size that can still be read. Zoom stops at 50%.
-- The wheel zooms at the pointer. Trackpads pan, and pinch or Ctrl-scroll zooms.
+- The wheel zooms at the pointer in fixed 10% steps per notch: fractional deltas from high-resolution wheels accumulate until a whole notch has arrived, and excess from a flick is dropped rather than queued. Trackpads pan, pinch or Ctrl-scroll zooms continuously, and Shift or horizontal wheels pan sideways.
 
 ## Files
 

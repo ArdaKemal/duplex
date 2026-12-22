@@ -6,7 +6,7 @@ use crate::design::*;
 use duplex_sync::{
     DeviceInfo, MemberInfo, PeerRoute, PendingLinkRequest, Permissions, PublicKey, Role, UserId,
 };
-use gpui_component::{Sizable, WindowExt};
+use gpui_component::{Sizable, WindowExt, menu::ContextMenuExt};
 use std::collections::HashSet;
 
 #[derive(Default)]
@@ -201,20 +201,15 @@ impl View {
     }
 
     fn confirm_leave_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let answer = window.prompt(
-            PromptLevel::Warning,
+        confirm_alert(
+            window,
+            cx,
             "Leave workspace?",
             None,
-            &["Leave", "Cancel"],
-            cx,
+            "Leave",
+            true,
+            |v, w, cx| v.run_governance(w, cx, |changes| changes.leave_workspace()),
         );
-        cx.spawn_in(window, async move |weak, cx| {
-            let Ok(0) = answer.await else { return };
-            let _ = weak.update_in(cx, |v, w, cx| {
-                v.run_governance(w, cx, |changes| changes.leave_workspace());
-            });
-        })
-        .detach();
     }
 
     fn users_toolbar(
@@ -462,7 +457,7 @@ impl View {
         online_set: &HashSet<PeerId>,
         local_is_owner: bool,
         cx: &Context<Self>,
-    ) -> Div {
+    ) -> impl IntoElement {
         let uid = member.user_id;
         let is_self = local_uid == Some(uid);
         let devices = member.devices.values().filter(|d| d.active);
@@ -616,7 +611,11 @@ impl View {
         };
 
         let name = member.display_name.clone();
+        let can_manage = local_is_owner && member.role != Role::Owner;
+        let can_accept = member.permissions.accept_users;
+        let view = cx.weak_entity();
         directory_row(index)
+            .id(("member-row", key))
             .group(group)
             .debug_selector(|| format!("member-row-{index}"))
             .child(
@@ -626,6 +625,52 @@ impl View {
             )
             .child(name_cell)
             .child(role_cell)
+            .context_menu(move |menu, _, _| {
+                let mut menu = menu_frame(menu);
+                if is_self {
+                    menu = menu.item(menu_item(ICON_EDIT, "Rename", &view, |v, w, cx| {
+                        v.begin_edit_display_name(w, cx);
+                    }));
+                }
+                if can_manage {
+                    let label = if can_accept {
+                        "Revoke accept users"
+                    } else {
+                        "Allow accept users"
+                    };
+                    menu = menu.item(menu_item(ICON_SHIELD, label, &view, move |v, _, cx| {
+                        let next = Permissions {
+                            accept_users: !can_accept,
+                        };
+                        if let Err(e) = v.changes.set_member_permissions(uid, next) {
+                            v.error = Some(e.to_string());
+                        }
+                        cx.notify();
+                    }));
+                }
+                menu = menu.item(menu_item(
+                    ICON_COPY,
+                    "Copy member ID",
+                    &view,
+                    move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(uid.short_id()));
+                    },
+                ));
+                if can_manage {
+                    menu = menu.separator().item(destructive_menu_item(
+                        ICON_DELETE,
+                        "Remove member",
+                        &view,
+                        move |v, _, cx| {
+                            if let Err(e) = v.changes.remove_member(uid) {
+                                v.error = Some(e.to_string());
+                            }
+                            cx.notify();
+                        },
+                    ));
+                }
+                menu
+            })
     }
 
     fn devices_section(
@@ -661,7 +706,9 @@ impl View {
                             .to_string()
                     })
                     .unwrap_or_else(|| pk.short_id());
+                let view = cx.weak_entity();
                 directory_row(i)
+                    .id(("device-row", key))
                     .debug_selector(|| format!("device-row-{i}"))
                     .group(group.clone())
                     .child(
@@ -703,6 +750,33 @@ impl View {
                             )
                         })
                     })
+                    .context_menu(move |menu, _, _| {
+                        let mut menu = menu_frame(menu).item(menu_item(
+                            ICON_COPY,
+                            "Copy device ID",
+                            &view,
+                            move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(pk.short_id()));
+                            },
+                        ));
+                        if can_revoke
+                            && !is_this
+                            && let Some(uid) = local_uid
+                        {
+                            menu = menu.separator().item(destructive_menu_item(
+                                ICON_DELETE,
+                                "Revoke device",
+                                &view,
+                                move |v, _, cx| {
+                                    if let Err(e) = v.changes.revoke_device(uid, pk) {
+                                        v.error = Some(e.to_string());
+                                    }
+                                    cx.notify();
+                                },
+                            ));
+                        }
+                        menu
+                    })
             },
         ))
     }
@@ -740,7 +814,9 @@ impl View {
                             Some(max) => format!("{}/{max} used", inv.uses),
                             None => format!("{} used", inv.uses),
                         };
+                        let view = cx.weak_entity();
                         div()
+                            .id(("invite-row", key))
                             .group(group.clone())
                             .flex()
                             .items_center()
@@ -773,6 +849,19 @@ impl View {
                                     }))
                                     .child("Revoke"),
                             )
+                            .context_menu(move |menu, _, _| {
+                                menu_frame(menu).item(destructive_menu_item(
+                                    ICON_DELETE,
+                                    "Revoke invite",
+                                    &view,
+                                    move |v, _, cx| {
+                                        if let Err(e) = v.changes.revoke_invite(id) {
+                                            v.error = Some(e.to_string());
+                                        }
+                                        cx.notify();
+                                    },
+                                ))
+                            })
                     })),
             )
     }

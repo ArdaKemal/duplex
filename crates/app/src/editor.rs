@@ -10,6 +10,7 @@ use duplex_sync::{LiveDocument, LiveEdit, Operation, PeerActivity, Replacement, 
 use gpui_component::input::{
     Editor, EditorState, InputEditsEvent, RangeDecorationCollection, Redo, Undo,
 };
+use gpui_component::scroll::{ScrollbarAxis, ScrollableElement};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::Path,
@@ -181,13 +182,21 @@ impl View {
         let name = ed.path.rsplit('/').next().unwrap_or(&ed.path).to_owned();
         let body: AnyElement = if let Some(state) = &ed.preview {
             div()
-                .id("editor-structured-preview")
+                .relative()
                 .flex_1()
+                .min_w_0()
                 .min_h_0()
-                .overflow_y_scroll()
-                .bg(surface::canvas())
-                .p_4()
-                .child(crate::inspector::render_state(state))
+                .child(
+                    div()
+                        .id("editor-structured-preview")
+                        .track_scroll(&self.structured_scroll)
+                        .size_full()
+                        .overflow_scroll()
+                        .bg(surface::canvas())
+                        .p_4()
+                        .child(crate::inspector::render_state(state)),
+                )
+                .scrollbar(&self.structured_scroll, ScrollbarAxis::Both)
                 .into_any_element()
         } else {
             div()
@@ -260,6 +269,7 @@ impl View {
                                     } else {
                                         let text = ed.state.read(cx).text().to_string();
                                         ed.preview = Some(structured_state(&ed.path, &text));
+                                        v.structured_scroll = ScrollHandle::new();
                                     }
                                     cx.notify();
                                 }))

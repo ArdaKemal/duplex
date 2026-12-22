@@ -7,6 +7,7 @@ use crate::agent_scope;
 use crate::agent_tools;
 use crate::design::*;
 use crate::panes::{Detail, Pane};
+use gpui_component::menu::ContextMenuExt;
 use std::collections::HashMap;
 use std::sync::{
     Arc,
@@ -492,12 +493,31 @@ impl View {
                 .flex_col()
                 .gap_3()
                 .px_5()
-                .py_4();
-            for msg in history {
+                .py_4()
+                .context_menu({
+                    let view = cx.weak_entity();
+                    move |menu, _, _| {
+                        menu_frame(menu).item(destructive_menu_item_disabled(
+                            ICON_DELETE,
+                            "Clear chat",
+                            pending,
+                            &view,
+                            move |v, _, cx| {
+                                v.agent_chat.conversations.remove(&scope_key);
+                                cx.notify();
+                            },
+                        ))
+                    }
+                });
+            let view = cx.weak_entity();
+            for (i, msg) in history.iter().enumerate() {
                 match msg.kind {
                     AgentMessageKind::User => {
+                        let body = msg.body.clone();
+                        let view = view.clone();
                         list = list.child(
                             div()
+                                .id(("agent-message", i))
                                 .self_end()
                                 .max_w(relative(0.85))
                                 .px_3()
@@ -508,14 +528,42 @@ impl View {
                                 .border_color(border::subtle())
                                 .type_style(Type::Message)
                                 .text_color(text::primary())
-                                .child(msg.body.clone()),
+                                .child(body.clone())
+                                .context_menu(move |menu, _, _| {
+                                    let copy = body.clone();
+                                    menu_frame(menu)
+                                        .item(menu_item(
+                                            ICON_COPY,
+                                            "Copy message",
+                                            &view,
+                                            move |_, _, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    copy.clone(),
+                                                ));
+                                            },
+                                        ))
+                                        .separator()
+                                        .item(destructive_menu_item_disabled(
+                                            ICON_DELETE,
+                                            "Clear chat",
+                                            pending,
+                                            &view,
+                                            move |v, _, cx| {
+                                                v.agent_chat.conversations.remove(&scope_key);
+                                                cx.notify();
+                                            },
+                                        ))
+                                }),
                         );
                     }
                     AgentMessageKind::Agent | AgentMessageKind::Error => {
                         let failed = msg.kind == AgentMessageKind::Error;
                         let waiting = !failed && msg.body.is_empty();
+                        let body = msg.body.clone();
+                        let view = view.clone();
                         list = list.child(
                             div()
+                                .id(("agent-message", i))
                                 .flex()
                                 .items_start()
                                 .gap_2()
@@ -543,9 +591,37 @@ impl View {
                                         .child(if waiting {
                                             "Thinking…".to_owned()
                                         } else {
-                                            msg.body.clone()
+                                            body.clone()
                                         }),
-                                ),
+                                )
+                                .context_menu(move |menu, _, _| {
+                                    let copy = body.clone();
+                                    menu_frame(menu)
+                                        .item(
+                                            menu_item(
+                                                ICON_COPY,
+                                                "Copy message",
+                                                &view,
+                                                move |_, _, cx| {
+                                                    cx.write_to_clipboard(
+                                                        ClipboardItem::new_string(copy.clone()),
+                                                    );
+                                                },
+                                            )
+                                            .disabled(waiting),
+                                        )
+                                        .separator()
+                                        .item(destructive_menu_item_disabled(
+                                            ICON_DELETE,
+                                            "Clear chat",
+                                            pending,
+                                            &view,
+                                            move |v, _, cx| {
+                                                v.agent_chat.conversations.remove(&scope_key);
+                                                cx.notify();
+                                            },
+                                        ))
+                                }),
                         );
                     }
                 }

@@ -8,6 +8,21 @@ use std::{cell::Cell, rc::Rc};
 
 const GRID: f32 = 24.;
 
+/// Lines GPUI reports for one wheel detent: Windows multiplies the wheel
+/// rotation by the OS lines-per-notch setting (3 by default) and Linux by
+/// the same constant, so a detent is a 3-line event there — or many small
+/// fractional events summing to 3 on a high-resolution wheel.
+const WHEEL_LINES_PER_STEP: f32 = 3.;
+/// Zoom per accumulated detent. Buttons step by 1.2; the wheel's finer
+/// 1.1 keeps a flick from slamming into the zoom limits.
+const WHEEL_ZOOM_STEP: f32 = 1.1;
+/// At most this many steps are spent on one event; anything beyond (a
+/// "one screen at a time" wheel setting, a hard flick) is dropped instead
+/// of being queued and spent as unexplained zooms after the flick ends.
+const WHEEL_MAX_STEPS: f32 = 3.;
+/// Horizontal-wheel (and Shift-wheel) pan per line.
+const WHEEL_PAN_PER_LINE: f32 = 32.;
+
 /// What the last render put on the canvas. Pointer handlers work from this.
 #[derive(Clone, Copy)]
 struct Frame {
@@ -26,6 +41,8 @@ pub struct GraphUi {
     grab: Option<(Point<Pixels>, Camera)>,
     /// A press that turned into a pan must not also select the node under it.
     panned: bool,
+    /// Fractional wheel lines not yet spent on a whole zoom step.
+    wheel_lines: f32,
 }
 
 impl Default for GraphUi {
@@ -42,6 +59,7 @@ impl Default for GraphUi {
             origin: Rc::default(),
             grab: None,
             panned: false,
+            wheel_lines: 0.,
         }
     }
 }
@@ -73,31 +91,64 @@ impl GraphUi {
         (at.x.into(), at.y.into())
     }
 
+    /// The camera as of the latest event, not the latest render. Wheel and
+    /// trackpad events can arrive several times between frames; composing
+    /// on the rendered frame instead would let each event overwrite the
+    /// previous one's step or pan delta, so how far a gesture travelled
+    /// depended on where the frame boundaries fell.
+    fn current_camera(&self) -> Camera {
+        self.camera.unwrap_or(self.frame.camera)
+    }
+
     fn zoom_at(&mut self, at: (f32, f32), factor: f32) {
-        self.camera = Some(self.frame.camera.zoomed(at.0, at.1, factor));
+        let camera = self.current_camera().zoomed(at.0, at.1, factor);
+        self.camera = Some(camera);
     }
 
     fn zoom_center(&mut self, factor: f32) {
         self.zoom_at((self.frame.width / 2., self.frame.height / 2.), factor);
     }
 
+    /// Spends accumulated wheel lines on whole zoom steps. Raw lines are not
+    /// steps: one detent arrives as a single 3-line event on a typical
+    /// mouse but as a spray of fractional events on a high-resolution one,
+    /// and zooming per event (rounded to whole percents each time) made the
+    /// same notch land differently depending on that split. Buffering until
+    /// a full detent has accumulated makes every notch the same 10% step.
+    fn wheel_zoom(&mut self, at: (f32, f32), lines: f32) {
+        let cap = WHEEL_LINES_PER_STEP * WHEEL_MAX_STEPS;
+        self.wheel_lines = (self.wheel_lines + lines).clamp(-cap, cap);
+        let steps = (self.wheel_lines / WHEEL_LINES_PER_STEP).trunc();
+        if steps != 0. {
+            self.wheel_lines -= steps * WHEEL_LINES_PER_STEP;
+            self.zoom_at(at, WHEEL_ZOOM_STEP.powf(steps));
+        }
+    }
+
     fn scroll(&mut self, event: &ScrollEvent) {
         let at = self.local(event.position);
         let zooming = event.modifiers.control || event.modifiers.platform;
         match event.delta {
-            // Trackpads pan. Wheels and modified scrolls zoom around the pointer.
+            // Trackpads pan, pixel for pixel.
             ScrollDelta::Pixels(delta) if !zooming => {
-                let camera = self.frame.camera.panned(delta.x.into(), delta.y.into());
+                let camera = self.current_camera().panned(delta.x.into(), delta.y.into());
                 self.camera = Some(camera);
             }
+            // Ctrl-scroll and pinch-scrolls are continuous, so they zoom
+            // continuously instead of in detents.
             ScrollDelta::Pixels(delta) => {
                 self.zoom_at(at, (f32::from(delta.y) * 0.008).exp());
             }
-            ScrollDelta::Lines(delta) if event.modifiers.shift => {
-                let along = if delta.x == 0. { delta.y } else { delta.x };
-                self.camera = Some(self.frame.camera.panned(along * 32., 0.));
+            // Shift turns the wheel sideways, and a horizontal wheel is
+            // sideways already; both pan instead of zooming.
+            ScrollDelta::Lines(delta)
+                if event.modifiers.shift || (delta.x != 0. && delta.y == 0.) =>
+            {
+                let along = if delta.x != 0. { delta.x } else { delta.y };
+                let camera = self.current_camera().panned(along * WHEEL_PAN_PER_LINE, 0.);
+                self.camera = Some(camera);
             }
-            ScrollDelta::Lines(delta) => self.zoom_at(at, 1.1f32.powf(delta.y.clamp(-3., 3.))),
+            ScrollDelta::Lines(delta) => self.wheel_zoom(at, delta.y),
         }
     }
 
@@ -201,6 +252,9 @@ impl View {
             surface::pane_l0_inactive()
         };
 
+        let has_projects = count > 0;
+        let fitted = ui.camera.is_none();
+        let canvas_view = cx.weak_entity();
         div()
             .id("graph")
             .relative()
@@ -238,6 +292,42 @@ impl View {
                 v.board_ui.graph.pan_to(e.event.position);
                 cx.notify();
             }))
+            .context_menu(move |menu, _, _| {
+                let mut menu = menu_frame(menu).item(menu_item(
+                    ICON_PLUS,
+                    "New project",
+                    &canvas_view,
+                    |v, w, cx| v.run(Command::Open(Kind::Project), w, cx),
+                ));
+                if has_projects {
+                    menu = menu
+                        .separator()
+                        .item(
+                            menu_item(ICON_FIT, "Fit to view", &canvas_view, |v, _, cx| {
+                                v.board_ui.graph.camera = None;
+                                cx.notify();
+                            })
+                            .disabled(fitted),
+                        )
+                        .item(menu_item(
+                            ICON_REFRESH,
+                            "Reset zoom",
+                            &canvas_view,
+                            |v, _, cx| {
+                                let graph = &mut v.board_ui.graph;
+                                let Frame {
+                                    width,
+                                    height,
+                                    layout,
+                                    ..
+                                } = graph.frame;
+                                graph.camera = Some(Camera::at(&layout, width, height, 1.));
+                                cx.notify();
+                            },
+                        ));
+                }
+                menu
+            })
             .child(
                 canvas(
                     move |bounds, _, _| origin.set(bounds.origin),
@@ -326,6 +416,7 @@ impl View {
                 )
                 .into_any_element(),
         };
+        let view = cx.weak_entity();
         div()
             .absolute()
             .left(px(camera.x - root_w / 2. * z))
@@ -336,6 +427,7 @@ impl View {
             .justify_center()
             .child(
                 div()
+                    .id("root-workspace-node")
                     .relative()
                     .max_w_full()
                     .h_full()
@@ -352,6 +444,32 @@ impl View {
                     .border_1()
                     .border_color(border::strong())
                     .shadow(node_shadow())
+                    .when(self.board_ui.editing_root.is_some(), |d| {
+                        d.on_mouse_down_out(cx.listener(|v, _: &MouseDownEvent, _, cx| {
+                            if v.board_ui.editing_root.take().is_some() {
+                                cx.notify();
+                            }
+                        }))
+                    })
+                    .context_menu(move |menu, _, _| {
+                        menu_frame(menu)
+                            .item(menu_item(ICON_PLUS, "New project", &view, |v, w, cx| {
+                                v.run(Command::Open(Kind::Project), w, cx);
+                            }))
+                            .item(menu_item(ICON_EDIT, "Rename", &view, |v, w, cx| {
+                                v.begin_edit_root(w, cx);
+                            }))
+                            .separator()
+                            .item(menu_item(
+                                ICON_SWITCH,
+                                "Switch workspace",
+                                &view,
+                                |v, _, cx| {
+                                    v.stop_typing(cx);
+                                    cx.emit(workspaces::Request::Browse);
+                                },
+                            ))
+                    })
                     .child(
                         div()
                             .flex()
@@ -386,15 +504,7 @@ impl View {
                                     .child(match count {
                                         1 => "1 project".to_owned(),
                                         n => format!("{n} projects"),
-                                    })
-                                    .child(avatar_stack(
-                                        "root-members",
-                                        self.workspace_members(),
-                                        self.peer,
-                                        4,
-                                        16. * z,
-                                        surface::hover(),
-                                    )),
+                                    }),
                             ),
                     )
                     .child(port_bottom(9. * z, border::connection())),
@@ -734,8 +844,19 @@ pub(crate) fn project_menu(
             view,
             move |v, _, _| v.sync.request_scan(project, true),
         ))
-        .separator()
         .item(menu_item(
+            ICON_IGNORE,
+            "Ignored files",
+            view,
+            move |v, w, cx| {
+                if let Some(exclusions) = v.sync.project(project).map(|p| p.exclusions.clone()) {
+                    v.select_board_project(project, cx);
+                    v.toggle_edit_exclusions(project, exclusions, w, cx);
+                }
+            },
+        ))
+        .separator()
+        .item(destructive_menu_item(
             ICON_DELETE,
             "Delete project",
             view,
@@ -860,5 +981,64 @@ fn paint_connections(
     );
     if selected.is_some() {
         paint(&mut selected.into_iter(), border::connection_active());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn graph_at(zoom: f32) -> GraphUi {
+        let mut ui = GraphUi::default();
+        ui.frame.width = 800.;
+        ui.frame.height = 600.;
+        ui.frame.camera = Camera {
+            x: 400.,
+            y: 300.,
+            zoom,
+        };
+        ui
+    }
+
+    fn zoom(ui: &GraphUi) -> f32 {
+        ui.camera.map_or(ui.frame.camera.zoom, |c| c.zoom)
+    }
+
+    #[::core::prelude::v1::test]
+    fn wheel_steps_are_one_detent_each_however_they_arrive() {
+        // A typical mouse sends a detent as one 3-line event: one 10% step,
+        // not the 33% the raw lines used to produce.
+        let mut ui = graph_at(1.);
+        ui.wheel_zoom((400., 300.), 3.);
+        assert_eq!(zoom(&ui), 1.1);
+
+        // A high-resolution wheel splits the same detent into fractions;
+        // nothing zooms until they add up to one, then the step matches.
+        let mut ui = graph_at(1.);
+        for _ in 0..2 {
+            ui.wheel_zoom((400., 300.), 1.);
+            assert_eq!(zoom(&ui), 1.);
+        }
+        ui.wheel_zoom((400., 300.), 1.);
+        assert_eq!(zoom(&ui), 1.1);
+
+        // Scrolling back spends the steps in reverse.
+        ui.wheel_zoom((400., 300.), -3.);
+        assert_eq!(zoom(&ui), 1.);
+        ui.wheel_zoom((400., 300.), -1.);
+        assert_eq!(zoom(&ui), 1.);
+    }
+
+    #[::core::prelude::v1::test]
+    fn wheel_excess_is_dropped_not_queued() {
+        let mut ui = graph_at(1.);
+        ui.wheel_zoom((400., 300.), 300.);
+        // Capped at three steps for the one event...
+        assert_eq!(zoom(&ui), 1.33);
+        // ...and nothing is left waiting to zoom after the flick ends.
+        ui.wheel_zoom((400., 300.), -1.);
+        assert_eq!(zoom(&ui), 1.33);
+        ui.wheel_zoom((400., 300.), -2.);
+        assert_eq!(zoom(&ui), 1.21);
     }
 }

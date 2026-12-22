@@ -264,6 +264,12 @@ mod tests {
         let events = ledger.sign_actions(
             &owner,
             [
+                Action::PublishInvite {
+                    invite_id: [0; 16],
+                    code_hash: [0; 32],
+                    expires_at: None,
+                    max_uses: None,
+                },
                 Action::AcceptMember {
                     member: guest.public_key(),
                     display_name: "Guest".into(),

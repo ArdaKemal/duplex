@@ -3,7 +3,10 @@
 use super::*;
 use crate::design::*;
 use chrono::{DateTime, Local};
-use gpui_component::scroll::{Scrollbar, ScrollbarAxis};
+use gpui_component::{
+    menu::ContextMenuExt,
+    scroll::{Scrollbar, ScrollbarAxis},
+};
 use std::collections::HashMap;
 
 /// Room kept on the right of a message for its actions, so revealing them moves nothing.
@@ -30,7 +33,7 @@ fn starts_group(previous: Option<(PeerId, i64)>, author: PeerId, created: i64) -
 /// The overlay is absolutely positioned (`inset_0`), so the frame must be the
 /// nearest `relative` ancestor: without it the overlay anchors to a wider
 /// ancestor and the track spans the whole pane instead of the scroll area.
-pub(super) fn scroll_frame(area: Stateful<Div>, scrollbar: Entity<ScrollbarView>) -> Div {
+pub(super) fn scroll_frame(area: impl IntoElement, scrollbar: Entity<ScrollbarView>) -> Div {
     div()
         .relative()
         .flex()
@@ -276,7 +279,7 @@ impl View {
         quote: Option<&str>,
         time: Option<String>,
         cx: &Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> impl IntoElement {
         let key = m.seq as usize;
         let action = |id: &'static str, glyph, label, paint, command: Command| {
             icon_button_with((id, key), glyph, label, paint)
@@ -373,7 +376,7 @@ impl View {
                 m.images
                     .iter()
                     .enumerate()
-                    .map(|(i, image)| self.inline_image(i, image, cx)),
+                    .map(|(i, image)| self.inline_image((m.seq as usize) << 8 | i, image, cx)),
             )
             .children(
                 m.attachments
@@ -382,6 +385,42 @@ impl View {
                     .map(|(i, a)| self.file_row(m, i, a, cx)),
             )
             .child(actions)
+            .context_menu({
+                let view = cx.weak_entity();
+                let id = m.id;
+                let own = m.author == self.peer;
+                let body = m.body.clone();
+                move |menu, _, _| {
+                    let empty = body.is_empty();
+                    let copy = body.clone();
+                    let mut menu = menu_frame(menu)
+                        .item(menu_item(ICON_REPLY, "Reply", &view, move |v, w, cx| {
+                            v.run(Command::Compose(Mode::Reply(id)), w, cx);
+                        }))
+                        .item(
+                            menu_item(ICON_COPY, "Copy message", &view, move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                            })
+                            .disabled(empty),
+                        );
+                    if own {
+                        menu = menu
+                            .item(menu_item(ICON_EDIT, "Edit", &view, move |v, w, cx| {
+                                v.run(Command::Compose(Mode::Edit(id)), w, cx);
+                            }))
+                            .separator()
+                            .item(destructive_menu_item(
+                                ICON_DELETE,
+                                "Delete message",
+                                &view,
+                                move |v, w, cx| {
+                                    v.run(Command::Delete(id), w, cx);
+                                },
+                            ));
+                    }
+                    menu
+                }
+            })
     }
 
     fn composer(&self, window: &Window, cx: &Context<Self>) -> Div {

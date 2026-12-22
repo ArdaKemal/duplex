@@ -15,6 +15,12 @@ CREATE TABLE IF NOT EXISTS channels (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS channel_names ON channels(ifnull(project, x''), name);
 CREATE UNIQUE INDEX IF NOT EXISTS defaults_per_scope ON channels(ifnull(project, x'')) WHERE is_default;
+CREATE TABLE IF NOT EXISTS channel_meta (
+    channel BLOB PRIMARY KEY NOT NULL REFERENCES channels(id),
+    stamp INTEGER NOT NULL DEFAULT 0,
+    deleted INTEGER NOT NULL DEFAULT 0,
+    deleted_stamp INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS messages (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     id BLOB UNIQUE NOT NULL,

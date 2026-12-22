@@ -190,6 +190,7 @@ impl PaneLayout {
         }
     }
 
+    #[cfg(test)]
     pub fn visible_count(self) -> usize {
         self.l0.is_some() as usize + self.l1.is_some() as usize + self.l2.is_some() as usize
     }

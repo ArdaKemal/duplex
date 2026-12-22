@@ -23,6 +23,10 @@ pub struct Change {
     #[serde(default)]
     project_rename_from: Option<String>,
     #[serde(default)]
+    channel_rename_from: Option<String>,
+    #[serde(default)]
+    channel_deleted: Option<bool>,
+    #[serde(default)]
     project_deleted: Option<bool>,
     #[serde(default)]
     file: Option<ProjectFileRecord>,
@@ -90,6 +94,10 @@ impl WorkspaceStore {
             JOIN changes cx2 ON cx2.revision=mc2.revision
             JOIN channels cc2 ON cc2.id=cx2.channel
             WHERE cc2.project=p.id AND mc2.kind='project_name' AND mc2.revision>x.revision
+            ORDER BY mc2.revision ASC LIMIT 1), c.name)
+            WHEN c.project IS NULL AND c.is_default=0 THEN COALESCE((SELECT mc2.payload FROM meta_changes mc2
+            JOIN changes cx2 ON cx2.revision=mc2.revision
+            WHERE cx2.channel=c.id AND mc2.kind='channel_name' AND mc2.revision>x.revision
             ORDER BY mc2.revision ASC LIMIT 1), c.name) ELSE c.name END";
         let mut stmt = self.db.prepare_cached(&format!(
             "SELECT x.revision,
@@ -116,6 +124,8 @@ impl WorkspaceStore {
                 let mut workspace_name = None;
                 let mut project_badge = None;
                 let mut project_rename_from = None;
+                let mut channel_rename_from = None;
+                let mut channel_deleted = None;
                 let mut project_deleted = None;
                 let mut file = None;
                 if let (Some(kind), Some(payload)) = (kind.as_deref(), payload.as_deref()) {
@@ -123,6 +133,8 @@ impl WorkspaceStore {
                         "workspace" => workspace_name = serde_json::from_str(payload).ok(),
                         "badge" => project_badge = serde_json::from_str(payload).ok(),
                         "project_name" => project_rename_from = Some(payload.to_owned()),
+                        "channel_name" => channel_rename_from = Some(payload.to_owned()),
+                        "channel_deleted" => channel_deleted = serde_json::from_str(payload).ok(),
                         "project" => project_deleted = serde_json::from_str(payload).ok(),
                         "file" => {
                             file = serde_json::from_str(payload).ok();
@@ -143,6 +155,8 @@ impl WorkspaceStore {
                     workspace_name,
                     project_badge,
                     project_rename_from,
+                    channel_rename_from,
+                    channel_deleted,
                     project_deleted,
                     file,
                     stamp: r.get::<_, Option<i64>>(7)?.unwrap_or(0),
@@ -249,6 +263,48 @@ impl WorkspaceStore {
                 }
             }
         }
+        // A workspace channel rename likewise arrives under its new name.
+        // Find the row by the old name it carries and rename it first.
+        if change.project.is_none()
+            && !change.default
+            && let (Some(old), new) = (change.channel_rename_from.as_deref(), name)
+        {
+            let found: Option<(Uuid, i64)> = tx
+                .query_row(
+                    "SELECT c.id, IFNULL(m.stamp, 0) FROM channels c
+                     LEFT JOIN channel_meta m ON m.channel = c.id
+                     WHERE c.project IS NULL AND c.is_default=0 AND c.name=?",
+                    [old],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if let Some((cid, stored)) = found {
+                let wins = change.stamp > stored || (change.stamp == stored && new > old);
+                let taken: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM channels WHERE project IS NULL AND name=? AND id!=?)",
+                    params![new, cid],
+                    |r| r.get(0),
+                )?;
+                if wins && !taken {
+                    tx.execute("UPDATE channels SET name=? WHERE id=?", params![new, cid])?;
+                    tx.execute(
+                        "INSERT INTO channel_meta(channel,stamp) VALUES(?, ?)
+                         ON CONFLICT(channel) DO UPDATE SET stamp=excluded.stamp
+                         WHERE excluded.stamp >= channel_meta.stamp",
+                        params![cid, change.stamp],
+                    )?;
+                    // Record the rename in our own history, so changes we
+                    // forward emit the name they had at their revision.
+                    tx.execute("INSERT INTO changes(channel) VALUES(?)", [cid])?;
+                    let rev = tx.last_insert_rowid();
+                    tx.execute(
+                        "INSERT INTO meta_changes(revision,kind,payload,stamp) VALUES(?,'channel_name',?,?)",
+                        params![rev, old, change.stamp],
+                    )?;
+                    renamed = true;
+                }
+            }
+        }
         let project = if let Some(project) = change.project.as_deref() {
             tx.execute(
                 "INSERT INTO projects VALUES(?,?) ON CONFLICT(name) DO NOTHING",
@@ -271,6 +327,20 @@ impl WorkspaceStore {
         )?;
         let channel:Uuid=tx.query_row("SELECT id FROM channels WHERE ifnull(project,x'')=ifnull(?,x'') AND name=? AND is_default=?",params![project,name,change.default],|r|r.get(0))?;
         let mut changed = inserted != 0 || renamed;
+        // A channel deletion (never the workspace default or a project's
+        // channel: those are identified by name) tombstones the resolved
+        // row under its stamp, like a project deletion.
+        if change.project.is_none()
+            && !change.default
+            && let Some(deleted) = change.channel_deleted
+        {
+            changed |= tx.execute(
+                "INSERT INTO channel_meta(channel,deleted,deleted_stamp) VALUES(?,?,?)
+                 ON CONFLICT(channel) DO UPDATE SET deleted=excluded.deleted,deleted_stamp=excluded.deleted_stamp
+                 WHERE (excluded.deleted_stamp,excluded.deleted) > (deleted_stamp,deleted)",
+                params![channel, deleted as i32, change.stamp],
+            )? != 0;
+        }
         if let Some(m) = change.message {
             if m.reply == Some(m.id)
                 || (m.deleted.is_some()

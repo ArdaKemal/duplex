@@ -269,3 +269,65 @@ fn profile_opens_gallery_and_cards_restore_their_own_draft(app: &mut TestAppCont
     assert_eq!(first.top(), third.top());
     assert!(first.right() < third.left() && third.right() < px(1200.));
 }
+
+#[gpui::test]
+fn wide_csv_table_scrolls_sideways_in_the_inspector(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    app.update(|cx| {
+        gpui_component::init(cx);
+        design::apply_theme(None, dir.path(), None, None, cx);
+    });
+    let (folder, id) = storage::create(dir.path(), "Atria Sense", "Kemal").unwrap();
+    let data = storage::load(&folder, Some(id), app.background_executor.clone())
+        .unwrap()
+        .unwrap();
+    let mut view = None;
+    let (_, window) = app.add_window_view(|window, cx| {
+        let host = cx.new(|cx| {
+            let mut host = Workspaces::new(dir.path().to_owned(), Default::default(), cx);
+            let index = host.attach(data, window, cx);
+            host.active = Some(index);
+            view = Some(host.sessions[index].view.clone());
+            host
+        });
+        Root::new(host, window, cx)
+    });
+    let view = view.unwrap();
+    window.simulate_resize(size(px(860.), px(640.)));
+    // Twelve columns at the 88 px floor are far wider than the panel.
+    let header = (0..12)
+        .map(|i| format!("col{i}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let csv = format!(
+        "{header}\n{}",
+        (0..12).map(|_| "value").collect::<Vec<_>>().join(",")
+    );
+    let (_, table) = crate::inspector::parse("bench.csv", csv.as_bytes()).unwrap();
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.screen = Screen::Chat;
+            v.inspector = Some(crate::inspector::Inspector {
+                name: "bench.csv".into(),
+                format: "CSV",
+                state: crate::inspector::State::Ready(table),
+                scroll: gpui::ScrollHandle::new(),
+            });
+            cx.notify();
+        });
+    });
+    window.run_until_parked();
+    let range = window.read(|cx| {
+        view.read(cx)
+            .inspector
+            .as_ref()
+            .unwrap()
+            .scroll
+            .max_offset()
+            .x
+    });
+    assert!(
+        range > px(300.),
+        "wide table must overflow sideways, range={range:?}"
+    );
+}

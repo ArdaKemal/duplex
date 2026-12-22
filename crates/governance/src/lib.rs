@@ -243,6 +243,15 @@ mod tests {
         // Alice's Laptop can act as Owner (e.g. accept Bob and grant permissions)!
         ledger.append(
             &alice_laptop,
+            Action::PublishInvite {
+                invite_id: [1; 16],
+                code_hash: [2; 32],
+                expires_at: None,
+                max_uses: None,
+            },
+        )?;
+        ledger.append(
+            &alice_laptop,
             Action::AcceptMember {
                 member: bob_desktop.public_key(),
                 display_name: "Bob".into(),
@@ -385,6 +394,133 @@ mod tests {
         ledger.append(&bob, Action::RemoveMember { user: UserId(bob.public_key()) })?;
         assert!(!ledger.state().is_active_pin(&bob.pin()));
         assert!(ledger.state().is_active_pin(&carol.pin()));
+        Ok(())
+    }
+
+    #[test]
+    fn accept_member_requires_valid_invite() -> Result<()> {
+        let (owner, _) = Signer::generate()?;
+        let (bob, _) = Signer::generate()?;
+        let (carol, _) = Signer::generate()?;
+        let (dave, _) = Signer::generate()?;
+        let (erin, _) = Signer::generate()?;
+        let ws_id = Uuid::new_v4();
+        let mut ledger = Ledger::create_genesis(&owner, ws_id, "WS", "Alice", "Desktop")?;
+
+        // Unknown invite_id is rejected.
+        assert!(matches!(
+            ledger.append(
+                &owner,
+                Action::AcceptMember {
+                    member: bob.public_key(),
+                    display_name: "Bob".into(),
+                    device_name: "Desktop".into(),
+                    invite_id: [9; 16],
+                },
+            ),
+            Err(Error::InvalidInvite)
+        ));
+
+        // Single-use invite succeeds once, then rejects a second use.
+        let one_use = [1; 16];
+        ledger.append(
+            &owner,
+            Action::PublishInvite {
+                invite_id: one_use,
+                code_hash: [1; 32],
+                expires_at: None,
+                max_uses: Some(1),
+            },
+        )?;
+        ledger.append(
+            &owner,
+            Action::AcceptMember {
+                member: bob.public_key(),
+                display_name: "Bob".into(),
+                device_name: "Desktop".into(),
+                invite_id: one_use,
+            },
+        )?;
+        assert!(ledger.state().is_active_pin(&bob.pin()));
+        assert!(matches!(
+            ledger.append(
+                &owner,
+                Action::AcceptMember {
+                    member: carol.public_key(),
+                    display_name: "Carol".into(),
+                    device_name: "Desktop".into(),
+                    invite_id: one_use,
+                },
+            ),
+            Err(Error::InvalidInvite)
+        ));
+
+        // Revoked invite is rejected even when merged from a signed event.
+        let revoked_id = [2; 16];
+        ledger.append(
+            &owner,
+            Action::PublishInvite {
+                invite_id: revoked_id,
+                code_hash: [2; 32],
+                expires_at: None,
+                max_uses: None,
+            },
+        )?;
+        ledger.append(&owner, Action::RevokeInvite { invite_id: revoked_id })?;
+        let rogue = ledger.sign_actions(
+            &owner,
+            [Action::AcceptMember {
+                member: dave.public_key(),
+                display_name: "Dave".into(),
+                device_name: "Desktop".into(),
+                invite_id: revoked_id,
+            }],
+        );
+        ledger.merge(rogue)?;
+        assert!(!ledger.state().is_active_pin(&dave.pin()));
+
+        // Expired invite is rejected at apply time.
+        let expired_id = [3; 16];
+        ledger.append(
+            &owner,
+            Action::PublishInvite {
+                invite_id: expired_id,
+                code_hash: [3; 32],
+                expires_at: Some(1),
+                max_uses: None,
+            },
+        )?;
+        assert!(matches!(
+            ledger.append(
+                &owner,
+                Action::AcceptMember {
+                    member: erin.public_key(),
+                    display_name: "Erin".into(),
+                    device_name: "Desktop".into(),
+                    invite_id: expired_id,
+                },
+            ),
+            Err(Error::InvalidInvite)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn invite_from_bytes_enforces_relay_length_bound() -> Result<()> {
+        let (owner, _) = Signer::generate()?;
+        let ws_id = Uuid::new_v4();
+        let exact = InviteCode::generate(ws_id, owner.pin(), owner.pin(), "a".repeat(200))?;
+        let encoded = exact.to_bytes()?;
+        assert_eq!(InviteCode::from_bytes(&encoded)?, exact);
+
+        // Craft a 201-byte relay payload and ensure from_bytes rejects it.
+        let mut oversized = encoded[..encoded.len() - 201].to_vec();
+        oversized.push(201);
+        oversized.extend(std::iter::repeat_n(b'a', 201));
+        assert!(matches!(
+            InviteCode::from_bytes(&oversized),
+            Err(Error::InvalidInvite)
+        ));
         Ok(())
     }
 }

@@ -160,6 +160,17 @@ impl Node {
             if recv.read_exact(&mut tag).await.is_err() {
                 continue;
             }
+            if self
+                .gov
+                .ledger
+                .read()
+                .unwrap()
+                .state()
+                .member_by_peer(peer)
+                .is_none()
+            {
+                continue;
+            }
             match tag[0] {
                 channel::TYPING => {
                     self.handle_typing_stream(&mut recv, peer).await;

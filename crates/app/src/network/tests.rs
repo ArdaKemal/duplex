@@ -32,6 +32,15 @@ fn authenticated_loopback() -> Result<()> {
     )?;
     ledger.append(
         a.signer(),
+        duplex_governance::Action::PublishInvite {
+            invite_id: [0; 16],
+            code_hash: [0; 32],
+            expires_at: None,
+            max_uses: None,
+        },
+    )?;
+    ledger.append(
+        a.signer(),
         duplex_governance::Action::AcceptMember {
             member: b.public_key(),
             display_name: "Bob".into(),

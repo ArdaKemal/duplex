@@ -76,7 +76,7 @@ impl Chat {
     }
 
     pub fn channels(&self) -> Result<Vec<Channel>> {
-        let mut stmt = self.connection().prepare("SELECT c.id,c.name,c.project,c.is_default FROM channels c LEFT JOIN project_meta m ON m.project=c.project WHERE (c.project IS NULL OR c.is_default=1) AND (c.project IS NULL OR IFNULL(m.deleted,0)=0) ORDER BY c.project IS NOT NULL,c.project,c.is_default DESC,c.name")?;
+        let mut stmt = self.connection().prepare("SELECT c.id,c.name,c.project,c.is_default FROM channels c LEFT JOIN project_meta m ON m.project=c.project LEFT JOIN channel_meta cm ON cm.channel=c.id WHERE (c.project IS NULL OR c.is_default=1) AND (c.project IS NULL OR IFNULL(m.deleted,0)=0) AND IFNULL(cm.deleted,0)=0 ORDER BY c.project IS NOT NULL,c.project,c.is_default DESC,c.name")?;
         Ok(stmt
             .query_map([], |r| {
                 Ok(Channel {

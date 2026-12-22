@@ -142,6 +142,15 @@ fn exercise_routes(start_blocked: bool) -> Result<()> {
     )?;
     ledger.append(
         alice.signer(),
+        Action::PublishInvite {
+            invite_id: [0; 16],
+            code_hash: [0; 32],
+            expires_at: None,
+            max_uses: None,
+        },
+    )?;
+    ledger.append(
+        alice.signer(),
         Action::AcceptMember {
             member: bob.public_key(),
             display_name: "Bob".into(),

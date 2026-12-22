@@ -1,7 +1,7 @@
 use super::ledger::{Ledger, Moved, normalize};
 use super::versions::Clock;
 use super::{WorkspaceStore, Error, Result, required};
-use duplex_core::{PeerId, Project, ProjectId, Uuid};
+use duplex_core::{ChannelId, PeerId, Project, ProjectId, Uuid};
 use duplex_files::{DEFAULT_EXCLUSIONS, Hash, safe_join};
 use rusqlite::{
     Connection, OptionalExtension, Transaction, TransactionBehavior::Immediate, params,
@@ -446,6 +446,102 @@ impl WorkspaceStore {
         )?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Renames a workspace channel (never a project's channel, and never the
+    /// workspace default: peers identify both by name, so those renames
+    /// travel as project and workspace renames instead) under a fresh stamp.
+    /// The change carries the old name, like a project rename, so peers can
+    /// find the row to rename; later changes arrive under the new name.
+    pub fn rename_channel(&mut self, channel: ChannelId, name: &str) -> Result<()> {
+        let name = required(name.trim())?.to_owned();
+        let tx = self.db.transaction_with_behavior(Immediate)?;
+        let current: Option<(String, Option<Uuid>, bool, i64, bool)> = tx
+            .query_row(
+                "SELECT c.name, c.project, c.is_default, IFNULL(m.stamp, 0), IFNULL(m.deleted, 0)
+                 FROM channels c LEFT JOIN channel_meta m ON m.channel = c.id WHERE c.id=?",
+                [channel.0],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()?;
+        let Some((old, project, is_default, stamp, deleted)) = current else {
+            return Err(Error::Invalid);
+        };
+        if project.is_some() || is_default || deleted {
+            return Err(Error::Invalid);
+        }
+        if old == name {
+            return Ok(());
+        }
+        let stamp = next_stamp(stamp);
+        tx.execute(
+            "UPDATE channels SET name=? WHERE id=?",
+            params![&name, channel.0],
+        )?;
+        tx.execute(
+            "INSERT INTO channel_meta(channel,stamp) VALUES(?,?)
+             ON CONFLICT(channel) DO UPDATE SET stamp=excluded.stamp",
+            params![channel.0, stamp],
+        )?;
+        tx.execute("INSERT INTO changes(channel) VALUES(?)", [channel.0])?;
+        let rev = tx.last_insert_rowid();
+        // The payload is the old name verbatim: `next_change` reads it back
+        // in SQL to emit historical changes under the name they had then.
+        tx.execute(
+            "INSERT INTO meta_changes(revision,kind,payload,stamp) VALUES(?,'channel_name',?,?)",
+            params![rev, old, stamp],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Records a workspace channel as deleted (or revived) under a fresh
+    /// stamp, announced on the channel itself. The row and its history are
+    /// kept, like a deleted project: the journal is sequential, so history
+    /// cannot be purged without breaking peers that have not caught up, and
+    /// peers resolve the channel by name. Returns whether the state changed.
+    /// Only non-default workspace channels can be deleted this way; the
+    /// workspace default and project channels are identified by name.
+    pub fn set_channel_deleted(&mut self, channel: ChannelId, deleted: bool) -> Result<bool> {
+        let tx = self.db.transaction_with_behavior(Immediate)?;
+        let current: Option<(Option<Uuid>, bool, bool, i64)> = tx
+            .query_row(
+                "SELECT c.project, c.is_default, IFNULL(m.deleted, 0), IFNULL(m.deleted_stamp, 0)
+                 FROM channels c LEFT JOIN channel_meta m ON m.channel = c.id WHERE c.id=?",
+                [channel.0],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        let Some((project, is_default, was_deleted, stamp)) = current else {
+            return Err(Error::Invalid);
+        };
+        if project.is_some() || is_default {
+            return Err(Error::Invalid);
+        }
+        if was_deleted == deleted {
+            return Ok(false);
+        }
+        let stamp = next_stamp(stamp);
+        tx.execute(
+            "INSERT INTO channel_meta(channel,deleted,deleted_stamp) VALUES(?,?,?)
+             ON CONFLICT(channel) DO UPDATE SET deleted=excluded.deleted,deleted_stamp=excluded.deleted_stamp",
+            params![channel.0, deleted as i32, stamp],
+        )?;
+        tx.execute("INSERT INTO changes(channel) VALUES(?)", [channel.0])?;
+        let rev = tx.last_insert_rowid();
+        let payload = serde_json::to_string(&deleted).map_err(|_| Error::Invalid)?;
+        tx.execute(
+            "INSERT INTO meta_changes(revision,kind,payload,stamp) VALUES(?,'channel_deleted',?,?)",
+            params![rev, payload, stamp],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Deletes a workspace channel for everyone. Its messages stay in the
+    /// journal on every peer; only the listing goes away.
+    pub fn delete_channel(&mut self, channel: ChannelId) -> Result<bool> {
+        self.set_channel_deleted(channel, true)
     }
 
     /// Records the project as deleted (or revived) under a fresh stamp and

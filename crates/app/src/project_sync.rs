@@ -1,3 +1,4 @@
+use crate::design::confirm_alert;
 use super::*;
 use crate::watching::ScanRequest;
 use duplex_chat::{Chat, ProjectFile};
@@ -399,23 +400,15 @@ impl View {
         } else {
             format!("Delete {} for everyone?", file.path)
         };
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            &message,
-            None,
-            &["Delete", "Cancel"],
+        confirm_alert(
+            window,
             cx,
+            message,
+            None,
+            "Delete",
+            true,
+            move |v, w, cx| v.delete_project_file_now(project, file.clone(), w, cx),
         );
-        cx.spawn_in(window, async move |weak, cx| {
-            let Ok(choice) = answer.await else { return };
-            if choice == 0 {
-                weak.update_in(cx, |v, w, cx| {
-                    v.delete_project_file_now(project, file, w, cx)
-                })
-                .ok();
-            }
-        })
-        .detach();
     }
 
     fn delete_project_file_now(
@@ -504,21 +497,15 @@ impl View {
             return;
         };
         let (id, name) = (found.id, found.name.clone());
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            &format!("Delete {name} for everyone?"),
-            Some("Its files stay in the project folder."),
-            &["Delete", "Cancel"],
+        confirm_alert(
+            window,
             cx,
+            format!("Delete {name} for everyone?"),
+            Some("Its files stay in the project folder.".into()),
+            "Delete",
+            true,
+            move |v, w, cx| v.delete_project_now(id, w, cx),
         );
-        cx.spawn_in(window, async move |weak, cx| {
-            let Ok(choice) = answer.await else { return };
-            if choice == 0 {
-                weak.update_in(cx, |v, w, cx| v.delete_project_now(id, w, cx))
-                    .ok();
-            }
-        })
-        .detach();
     }
 
     fn delete_project_now(

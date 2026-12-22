@@ -3,7 +3,7 @@
 use super::*;
 use crate::board::project_menu;
 use crate::design::*;
-use gpui_component::menu::ContextMenuExt;
+use gpui_component::menu::{ContextMenuExt, PopupMenu};
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -171,10 +171,44 @@ impl View {
         channel: &Channel,
         active_item: SidebarActive,
         cx: &Context<Self>,
-    ) -> Control {
+    ) -> AnyElement {
         let id = channel.id;
         let active = active_item == SidebarActive::Channel(id);
-        nav_item(("channel", id.0.as_u128() as u64), active)
+        let editing = match &self.board_ui.editing_channel {
+            Some((cid, input, _)) if *cid == id => Some(input.clone()),
+            _ => None,
+        };
+        // The rename field replaces the row instead of sitting inside the
+        // clickable control, whose press handling would fight the input.
+        if let Some(input) = editing {
+            return div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(metric::ROW))
+                .pl(px(10.))
+                .pr(px(8.))
+                .gap(px(10.))
+                .rounded(radius::NAV)
+                .type_style(Type::Nav)
+                .when(active, |row| row.bg(accent::selected()))
+                .child(nav_icon(ICON_HASH, active))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(28.))
+                        .flex()
+                        .items_center()
+                        .mx(px(-5.))
+                        .rounded(radius::CONTROL)
+                        .bg(surface::canvas())
+                        .child(Input::new(&input).appearance(false).type_style(Type::Nav)),
+                )
+                .into_any_element();
+        }
+        let view = cx.weak_entity();
+        let row = nav_item(("channel", id.0.as_u128() as u64), active)
             .on_click(cx.listener(move |v, _, w, cx| v.run(Command::Select(id), w, cx)))
             .child(nav_icon(ICON_HASH, active))
             .child(
@@ -183,7 +217,14 @@ impl View {
                     .min_w_0()
                     .truncate()
                     .child(channel.name.clone()),
-            )
+            );
+        // The workspace default keeps the name peers identify it by.
+        if channel.is_default {
+            row.into_any_element()
+        } else {
+            row.context_menu(move |menu, _, _| channel_menu(menu, id, &view))
+                .into_any_element()
+        }
     }
 
     fn project_row(
@@ -331,6 +372,22 @@ fn logo() -> Div {
 
 fn nav_icon(glyph: Glyph, active: bool) -> Icon {
     icon(glyph).color(if active { accent::base() } else { text::muted() })
+}
+
+fn channel_menu(menu: PopupMenu, channel: ChannelId, view: &WeakEntity<View>) -> PopupMenu {
+    menu_frame(menu)
+        .item(menu_item(ICON_EDIT, "Rename", view, move |v, w, cx| {
+            v.begin_edit_channel(channel, w, cx)
+        }))
+        .separator()
+        .item(destructive_menu_item(
+            ICON_DELETE,
+            "Delete channel",
+            view,
+            move |v, w, cx| {
+                v.delete_channel(channel, w, cx)
+            },
+        ))
 }
 
 fn section_label(label: &'static str, action: Control) -> Div {

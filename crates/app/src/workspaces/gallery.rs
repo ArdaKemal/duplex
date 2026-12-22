@@ -1,6 +1,6 @@
 use super::*;
 use crate::design::*;
-use gpui_component::ActiveTheme;
+use gpui_component::{ActiveTheme, menu::ContextMenuExt};
 use std::collections::HashSet;
 
 fn columns(width: f32) -> u16 {
@@ -27,7 +27,7 @@ fn metric_label(glyph: Glyph, label: String) -> Div {
 }
 
 impl Workspaces {
-    fn card(&self, index: usize, cx: &Context<Self>) -> Control {
+    fn card(&self, index: usize, cx: &Context<Self>) -> impl IntoElement {
         let session = &self.sessions[index];
         let v = session.view.read(cx);
         let name = v.sync.workspace_name.clone();
@@ -83,13 +83,16 @@ impl Workspaces {
             ("Offline".to_owned(), None)
         };
         let label = format!("{} {name}", if current { "Return to" } else { "Open" });
+        let session_id = session.id;
+        let saving = self.saving;
+        let host = cx.weak_entity();
         control(("workspace-card", index), Paint::workspace_card())
             .debug_selector(|| format!("workspace-card-{index}"))
             .selected(current, Paint::current_workspace())
             .role(Role::Button)
             .aria_label(label)
             .tip_with({
-                let full = SharedString::from(format!("{name} · {}", &session.id.to_string()[..8]));
+                let full = SharedString::from(format!("{name} · {}", &session_id.to_string()[..8]));
                 move || full.clone()
             })
             .w_full()
@@ -103,6 +106,28 @@ impl Workspaces {
                     host.activate(index, window, cx);
                 }
             }))
+            .context_menu(move |menu, _, _| {
+                menu_frame(menu)
+                    .item(
+                        menu_item(ICON_WORKSPACE, "Open", &host, move |host, window, cx| {
+                            if !host.saving {
+                                host.activate(index, window, cx);
+                            }
+                        })
+                        .disabled(saving),
+                    )
+                    .separator()
+                    .item(menu_item(
+                        ICON_COPY,
+                        "Copy workspace ID",
+                        &host,
+                        move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                session_id.to_string(),
+                            ));
+                        },
+                    ))
+            })
             .child(
                 line()
                     .w_full()

@@ -9,6 +9,7 @@ pub enum Draft {
 }
 use duplex_files::{Hash, Store};
 use duplex_sync::Progress;
+use gpui_component::menu::{ContextMenu, ContextMenuExt};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -235,7 +236,7 @@ impl View {
         index: usize,
         a: &Attachment,
         cx: &Context<Self>,
-    ) -> Control {
+    ) -> ContextMenu<Control> {
         let peer = m.author;
         let hash = a.hash;
         let size = a.size;
@@ -265,8 +266,12 @@ impl View {
         };
         let category = categorize_file(&filename);
         let structured = inspector::is_structured(&filename);
+        let transferring = transfer.is_some();
         let download_name = filename.clone();
+        let menu_name = filename.clone();
+        let copy_name = filename.clone();
         let label = filename.clone();
+        let view = cx.weak_entity();
         control(("attachment", key), Paint::attachment())
             .disabled(!usable)
             .max_w(px(400.))
@@ -309,6 +314,36 @@ impl View {
                         }),
                     ),
                 )
+            })
+            .context_menu(move |menu, _, _| {
+                let mut menu = menu_frame(menu);
+                if structured {
+                    let preview_name = menu_name.clone();
+                    menu = menu.item(
+                        menu_item(ICON_FILE_CODE, "Preview", &view, move |v, _, cx| {
+                            v.inspect_file(peer, hash, size, preview_name.clone(), cx);
+                        })
+                        .disabled(!usable || transferring),
+                    );
+                }
+                let dl_name = menu_name.clone();
+                let copy = copy_name.clone();
+                let dl_label = if transferring {
+                    "Pause transfer"
+                } else {
+                    "Download"
+                };
+                menu.item(
+                    menu_item(glyph, dl_label, &view, move |v, w, cx| {
+                        v.toggle_download(peer, hash, size, &dl_name, w, cx);
+                        cx.notify();
+                    })
+                    .disabled(!usable),
+                )
+                .separator()
+                .item(menu_item(ICON_COPY, "Copy name", &view, move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                }))
             })
     }
 

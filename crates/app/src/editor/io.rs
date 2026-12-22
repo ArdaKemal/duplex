@@ -96,6 +96,7 @@ impl View {
         // Structured files open as their table/tree; code view is one toggle away.
         let preview = crate::inspector::is_structured(&path)
             .then(|| structured_state(&path, &loaded.text));
+        self.structured_scroll = ScrollHandle::new();
         let language = language_for_path(&path);
         let state = cx.new(|cx| {
             let mut state = EditorState::new(window, cx);
@@ -149,21 +150,94 @@ impl View {
         let Some(ed) = self.editor.as_ref().filter(|ed| ed.dirty) else {
             return self.leave_editor(next, window, cx);
         };
-        let (opened, revision) = (ed.state.entity_id(), ed.revision);
-        let answer = window.prompt(PromptLevel::Warning, &format!("Save changes to {}?", ed.path),
-            None, &["Save", "Discard", "Cancel"], cx);
-        cx.spawn_in(window, async move |weak, cx| {
-            let Ok(choice) = answer.await else { return };
-            weak.update_in(cx, |v, w, cx| {
-                if !v.editor.as_ref().is_some_and(|e| e.state.entity_id() == opened) { return; }
-                match choice {
-                    0 => v.save_and_continue(Some(next), w, cx),
-                    1 if v.editor.as_ref().is_some_and(|e| e.revision == revision) => v.leave_editor(next, w, cx),
-                    1 => v.confirm_leave(next, w, cx),
-                    _ => {}
+        let (opened, revision, path) = (ed.state.entity_id(), ed.revision, ed.path.clone());
+        let view = cx.weak_entity();
+        let done = std::rc::Rc::new(std::cell::Cell::new(false));
+        let save = {
+            let view = view.clone();
+            let done = done.clone();
+            let next = next.clone();
+            move |w: &mut Window, cx: &mut App| {
+                if done.replace(true) {
+                    return;
                 }
-            }).ok();
-        }).detach();
+                let next = next.clone();
+                let _ = view.update(cx, |v, cx| {
+                    if v.editor.as_ref().is_some_and(|e| e.state.entity_id() == opened) {
+                        v.save_and_continue(Some(next), w, cx);
+                    }
+                });
+            }
+        };
+        let discard = {
+            let view = view.clone();
+            let done = done.clone();
+            let next = next.clone();
+            move |w: &mut Window, cx: &mut App| {
+                if done.replace(true) {
+                    return;
+                }
+                let next = next.clone();
+                let _ = view.update(cx, |v, cx| {
+                    if !v.editor.as_ref().is_some_and(|e| e.state.entity_id() == opened) {
+                        return;
+                    }
+                    if v.editor.as_ref().is_some_and(|e| e.revision == revision) {
+                        v.leave_editor(next, w, cx);
+                    } else {
+                        v.confirm_leave(next, w, cx);
+                    }
+                });
+            }
+        };
+        let on_ok = save.clone();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let on_save = save.clone();
+            let on_discard = discard.clone();
+            let on_enter = on_ok.clone();
+            alert
+                .width(px(416.))
+                .centered()
+                .min_h_0()
+                .p_5()
+                .gap_4()
+                .title(alert_header(
+                    semantic::warning(),
+                    format!("Save changes to {path}?"),
+                    None,
+                ))
+                .on_ok(move |_, w, cx| {
+                    on_enter(w, cx);
+                    true
+                })
+                .footer(
+                    line()
+                        .w_full()
+                        .child(
+                            button("alert-discard", Paint::ghost_danger())
+                                .ml(px(-11.))
+                                .on_click(move |_, w, cx| {
+                                    w.close_dialog(cx);
+                                    on_discard(w, cx);
+                                })
+                                .child("Discard"),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            button("alert-cancel", Paint::ghost())
+                                .on_click(|_, w, cx| w.close_dialog(cx))
+                                .child("Cancel"),
+                        )
+                        .child(
+                            button("alert-save", Paint::primary())
+                                .on_click(move |_, w, cx| {
+                                    w.close_dialog(cx);
+                                    on_save(w, cx);
+                                })
+                                .child("Save"),
+                        ),
+                )
+        });
     }
 
     fn leave_editor(&mut self, next: Option<Target>, window: &mut Window, cx: &mut Context<Self>) {

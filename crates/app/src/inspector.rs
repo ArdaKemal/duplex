@@ -1,11 +1,15 @@
 use super::*;
 use crate::{board::categorize_file, design::*};
 use duplex_files::Hash;
+use gpui_component::scroll::{ScrollbarAxis, ScrollableElement};
 use std::path::Path;
 
 pub(crate) const MAX_PREVIEW_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_TABLE_ROWS: usize = 500;
 const MAX_JSON_ITEMS: usize = 500;
+/// Narrowest a table column ever gets; a wider table scrolls sideways
+/// instead of squeezing its columns (and clipping their contents) away.
+const COLUMN_MIN_WIDTH: f32 = 88.;
 
 pub fn is_structured(name: &str) -> bool {
     extension(name).is_some()
@@ -71,6 +75,9 @@ pub struct Inspector {
     pub name: String,
     pub format: &'static str,
     pub state: State,
+    /// Both-axis scroll state for the panel body, so its scrollbars (and the
+    /// sideways range of a wide table) come from one tracked handle.
+    pub scroll: ScrollHandle,
 }
 
 fn parse_delimited(input: &str, delim: u8) -> Data {
@@ -369,9 +376,15 @@ pub(crate) fn render_data(data: &Data) -> AnyElement {
                     .into_any_element()
             } else {
                 let row_count = t.row_count();
+                // Wider than the pane, the table keeps this width and the
+                // surrounding scroller gains a sideways range. Without an
+                // explicit floor the table is clamped to the pane, its cells
+                // overflow invisibly, and no scrollbar ever appears.
+                let min_width = px(t.cols as f32 * COLUMN_MIN_WIDTH + 2.);
                 let mut table = div()
                     .flex()
                     .flex_col()
+                    .min_w(min_width)
                     .border_1()
                     .border_color(border::subtle())
                     .rounded(radius::NAV)
@@ -380,7 +393,7 @@ pub(crate) fn render_data(data: &Data) -> AnyElement {
                     |col| {
                         div()
                             .flex_1()
-                            .min_w(px(88.))
+                            .min_w(px(COLUMN_MIN_WIDTH))
                             .px_2()
                             .py_1()
                             .type_style(Type::Meta)
@@ -400,7 +413,7 @@ pub(crate) fn render_data(data: &Data) -> AnyElement {
                             .children((0..t.cols).map(|col| {
                                 div()
                                     .flex_1()
-                                    .min_w(px(88.))
+                                    .min_w(px(COLUMN_MIN_WIDTH))
                                     .px_2()
                                     .py_1()
                                     .type_style(Type::Meta)
@@ -410,7 +423,12 @@ pub(crate) fn render_data(data: &Data) -> AnyElement {
                             })),
                     );
                 }
-                let mut wrapper = div().flex().flex_col().gap_2().child(table);
+                let mut wrapper = div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .min_w(min_width)
+                    .child(table);
                 if row_count > MAX_TABLE_ROWS {
                     wrapper = wrapper.child(
                         div()
@@ -460,6 +478,7 @@ impl View {
                 name,
                 format,
                 state: State::Error("File exceeds 4 MiB preview limit".into()),
+                scroll: ScrollHandle::new(),
             });
             cx.notify();
             return;
@@ -492,6 +511,7 @@ impl View {
             name,
             format,
             state: State::Loading { _job: task },
+            scroll: ScrollHandle::new(),
         });
         cx.notify();
     }
@@ -552,12 +572,20 @@ impl View {
                 .child(header)
                 .child(
                     div()
-                        .id("inspector-body")
+                        .relative()
                         .flex_1()
+                        .min_w_0()
                         .min_h_0()
-                        .overflow_scroll()
-                        .p_4()
-                        .child(content),
+                        .child(
+                            div()
+                                .id("inspector-body")
+                                .track_scroll(&inspector.scroll)
+                                .size_full()
+                                .overflow_scroll()
+                                .p_4()
+                                .child(content),
+                        )
+                        .scrollbar(&inspector.scroll, ScrollbarAxis::Both),
                 )
                 .into_any_element(),
         )

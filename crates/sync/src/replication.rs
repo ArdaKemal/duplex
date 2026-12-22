@@ -165,6 +165,21 @@ impl Node {
                     if author == self.identity.public_key() {
                         continue;
                     }
+                    // Reject changes arriving from a connected peer that has
+                    // already been revoked (e.g. during the revocation flush
+                    // window) without tearing down the stream before governance
+                    // finishes delivering the removal.
+                    if self
+                        .gov
+                        .ledger
+                        .read()
+                        .unwrap()
+                        .state()
+                        .member_by_peer(peer)
+                        .is_none()
+                    {
+                        continue;
+                    }
                     // The membership stream may arrive behind metadata on another stream.
                     let wake = self.gov.changed.listen();
                     if self
