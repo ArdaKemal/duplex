@@ -523,4 +523,62 @@ mod tests {
         ));
         Ok(())
     }
+
+    #[test]
+    fn replicant_role_cannot_be_granted_permissions() -> Result<()> {
+        let (owner, _) = Signer::generate()?;
+        let (rep, _) = Signer::generate()?;
+        let ws_id = Uuid::new_v4();
+        let mut ledger = Ledger::create_genesis(&owner, ws_id, "Team", "Alice", "Desktop")?;
+        let invite = InviteCode::generate(ws_id, owner.pin(), owner.pin(), "relay.local:443")?;
+        ledger.append(
+            &owner,
+            Action::PublishInvite {
+                invite_id: invite.invite_id(),
+                code_hash: invite.code_hash(),
+                expires_at: None,
+                max_uses: None,
+            },
+        )?;
+        ledger.append(
+            &owner,
+            Action::AcceptReplicant {
+                member: rep.public_key(),
+                display_name: "Office Mirror".into(),
+                device_name: "Replicant".into(),
+                invite_id: invite.invite_id(),
+            },
+        )?;
+        let info = ledger
+            .state()
+            .member(&UserId(rep.public_key()))
+            .expect("replicant active");
+        assert_eq!(info.role, Role::Replicant);
+        assert!(info.is_replicant());
+        assert!(!info.can_accept_users());
+        assert!(ledger.state().is_replicant_device(&rep.public_key()));
+
+        // Owner cannot grant accept_users permission to a replicant.
+        assert!(matches!(
+            ledger.append(
+                &owner,
+                Action::SetPermissions {
+                    user: UserId(rep.public_key()),
+                    permissions: Permissions { accept_users: true },
+                },
+            ),
+            Err(Error::Unauthorized)
+        ));
+
+        // Replicant can still be removed by owner.
+        ledger.append(
+            &owner,
+            Action::RemoveMember {
+                user: UserId(rep.public_key()),
+            },
+        )?;
+        assert!(!ledger.state().is_active_pin(&rep.pin()));
+        assert!(ledger.state().is_replicant_device(&rep.public_key()));
+        Ok(())
+    }
 }

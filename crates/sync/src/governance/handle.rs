@@ -127,6 +127,10 @@ impl Changes {
         self.gov_node()?.request_join(invite, display_name)
     }
 
+    pub fn request_join_replicant(&self, invite: InviteCode, display_name: String) -> Result<()> {
+        self.gov_node()?.request_join_replicant(invite, display_name)
+    }
+
     pub fn request_device_link(&self, link: LinkCode, device_name: String) -> Result<()> {
         self.gov_node()?.request_device_link(link, device_name)
     }

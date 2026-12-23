@@ -88,12 +88,15 @@ impl View {
                 };
                 let mut list: Vec<MemberInfo> = ws.active_members().into_iter().cloned().collect();
                 list.sort_by(|a, b| {
-                    let a_owner = a.role == Role::Owner;
-                    let b_owner = b.role == Role::Owner;
+                    let rank = |role: Role| match role {
+                        Role::Owner => 0u8,
+                        Role::Member => 1,
+                        Role::Replicant => 2,
+                    };
                     let a_online = is_member_online(a);
                     let b_online = is_member_online(b);
-                    b_owner
-                        .cmp(&a_owner)
+                    rank(a.role)
+                        .cmp(&rank(b.role))
                         .then_with(|| b_online.cmp(&a_online))
                         .then_with(|| {
                             a.display_name
@@ -406,7 +409,11 @@ impl View {
                                         div()
                                             .type_style(Type::Meta)
                                             .text_color(text::muted())
-                                            .child(pk.short_id()),
+                                            .child(if req.replicant {
+                                                format!("Replicant · {}", pk.short_id())
+                                            } else {
+                                                pk.short_id()
+                                            }),
                                     ),
                             )
                             .child(
@@ -545,6 +552,39 @@ impl View {
                 .child(icon(ICON_SHIELD).small().color(accent::base()))
                 .child("Owner")
                 .into_any_element()
+        } else if member.role == Role::Replicant {
+            line()
+                .flex_none()
+                .justify_end()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .type_style(Type::Label)
+                        .text_color(text::secondary())
+                        .child(icon(ICON_REFRESH).small().color(text::secondary()))
+                        .child("Replicant"),
+                )
+                .when(local_is_owner, |d| {
+                    d.child(
+                        icon_button_small(
+                            ("remove-member", key),
+                            ICON_CLOSE,
+                            "Remove replicant",
+                            Paint::danger(),
+                        )
+                        .revealed_by(group.clone())
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            if let Err(e) = v.changes.remove_member(uid) {
+                                v.error = Some(e.to_string());
+                            }
+                            cx.notify();
+                        })),
+                    )
+                })
+                .into_any_element()
         } else if local_is_owner {
             let can_accept = member.permissions.accept_users;
             line()
@@ -611,6 +651,7 @@ impl View {
         };
 
         let name = member.display_name.clone();
+        let is_replicant = member.role == Role::Replicant;
         let can_manage = local_is_owner && member.role != Role::Owner;
         let can_accept = member.permissions.accept_users;
         let view = cx.weak_entity();
@@ -632,7 +673,7 @@ impl View {
                         v.begin_edit_display_name(w, cx);
                     }));
                 }
-                if can_manage {
+                if can_manage && !is_replicant {
                     let label = if can_accept {
                         "Revoke accept users"
                     } else {
@@ -657,9 +698,14 @@ impl View {
                     },
                 ));
                 if can_manage {
+                    let remove_label = if is_replicant {
+                        "Remove replicant"
+                    } else {
+                        "Remove member"
+                    };
                     menu = menu.separator().item(destructive_menu_item(
                         ICON_DELETE,
-                        "Remove member",
+                        remove_label,
                         &view,
                         move |v, _, cx| {
                             if let Err(e) = v.changes.remove_member(uid) {

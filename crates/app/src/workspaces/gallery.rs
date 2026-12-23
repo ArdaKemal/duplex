@@ -43,6 +43,7 @@ impl Workspaces {
                 let role = match m.role {
                     duplex_sync::Role::Owner => "Owner",
                     duplex_sync::Role::Member => "Member",
+                    duplex_sync::Role::Replicant => "Replicant",
                 };
                 format!("{}  ·  {role}", m.display_name)
             })
@@ -67,7 +68,7 @@ impl Workspaces {
             let peers: HashSet<_> = v.changes.online_peers().into_iter().collect();
             let mut total = 0;
             let mut online = 0;
-            for person in state.members.values().filter(|m| m.active) {
+            for person in state.members.values().filter(|m| m.active && !m.is_replicant()) {
                 total += 1;
                 if member.is_some_and(|me| me.user_id == person.user_id)
                     || person

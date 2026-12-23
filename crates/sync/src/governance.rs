@@ -266,14 +266,24 @@ impl Node {
             .context("Join request no longer pending")?;
         let key = req.route_key;
         self.gov.route_key.validate(key)?;
+        let action = if req.replicant {
+            Action::AcceptReplicant {
+                member: req.pubkey,
+                display_name: req.display_name,
+                device_name: "Replicant".into(),
+                invite_id: req.invite_id,
+            }
+        } else {
+            Action::AcceptMember {
+                member: req.pubkey,
+                display_name: req.display_name,
+                device_name: "Primary device".into(),
+                invite_id: req.invite_id,
+            }
+        };
         self.commit_publish(
             [
-                Action::AcceptMember {
-                    member: req.pubkey,
-                    display_name: req.display_name,
-                    device_name: "Primary device".into(),
-                    invite_id: req.invite_id,
-                },
+                action,
                 Action::BindRoute {
                     device: pubkey,
                     key,

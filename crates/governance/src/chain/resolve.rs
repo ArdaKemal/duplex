@@ -44,6 +44,7 @@ impl Revoked {
                     && matches!(
                         event.action,
                         Action::AcceptMember { .. }
+                            | Action::AcceptReplicant { .. }
                             | Action::PublishInvite { .. }
                             | Action::RevokeInvite { .. }
                     )

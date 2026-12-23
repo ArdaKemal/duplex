@@ -1649,6 +1649,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "duplex-replicant"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "duplex-chat",
+ "duplex-core",
+ "duplex-files",
+ "duplex-governance",
+ "duplex-relay",
+ "duplex-storage",
+ "duplex-sync",
+ "futures-lite",
+ "tempfile",
+]
+
+[[package]]
 name = "duplex-storage"
 version = "0.1.0"
 dependencies = [

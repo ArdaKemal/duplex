@@ -16,6 +16,7 @@ const MAX_NAME_LEN: usize = 64;
 pub enum Role {
     Owner,
     Member,
+    Replicant,
 }
 
 /// Delegatable workspace permissions. Extensible for future voting/quorum rules.
@@ -41,6 +42,13 @@ pub enum Action {
     },
     /// Adds a new user (with their initial device) to the workspace.
     AcceptMember {
+        member: PublicKey,
+        display_name: String,
+        device_name: String,
+        invite_id: [u8; 16],
+    },
+    /// Adds a headless sync replicant node to the workspace.
+    AcceptReplicant {
         member: PublicKey,
         display_name: String,
         device_name: String,
@@ -212,6 +220,18 @@ fn hash_action(h: &mut blake3::Hasher, action: &Action) {
             hash_str(h, device_name);
             h.update(invite_id);
         }
+        Action::AcceptReplicant {
+            member,
+            display_name,
+            device_name,
+            invite_id,
+        } => {
+            h.update(&[10]);
+            h.update(&member.0);
+            hash_str(h, display_name);
+            hash_str(h, device_name);
+            h.update(invite_id);
+        }
         Action::SetPermissions { user, permissions } => {
             h.update(&[2]);
             h.update(&user.0.0);
@@ -289,8 +309,14 @@ pub struct MemberInfo {
 }
 
 impl MemberInfo {
+    pub fn is_replicant(&self) -> bool {
+        self.role == Role::Replicant
+    }
+
     pub fn can_accept_users(&self) -> bool {
-        self.active && (self.role == Role::Owner || self.permissions.accept_users)
+        self.active
+            && self.role != Role::Replicant
+            && (self.role == Role::Owner || self.permissions.accept_users)
     }
 
     pub fn active_devices(&self) -> Vec<&DeviceInfo> {
@@ -436,6 +462,13 @@ impl WorkspaceState {
 
     pub fn is_owner_device(&self, device: &PublicKey) -> bool {
         self.user_for_device(device) == Some(self.owner)
+    }
+
+    pub fn is_replicant_device(&self, device: &PublicKey) -> bool {
+        self.by_device
+            .get(device)
+            .and_then(|uid| self.members.get(uid))
+            .is_some_and(MemberInfo::is_replicant)
     }
 
     pub fn active_device_count(&self) -> usize {
@@ -808,6 +841,83 @@ fn index_device(state: &mut WorkspaceState, user: UserId, device: PublicKey) {
     state.by_peer.insert(device.peer_id(), device);
 }
 
+#[allow(clippy::too_many_arguments)]
+fn accept_account(
+    state: &mut WorkspaceState,
+    ev: &Event,
+    actor_uid: UserId,
+    member: PublicKey,
+    display_name: &str,
+    device_name: &str,
+    invite_id: &[u8; 16],
+    role: Role,
+) -> Result<()> {
+    if !state.can_accept_device(&ev.actor) {
+        return Err(Error::Unauthorized);
+    }
+    let uid = UserId(member);
+    if uid == state.owner {
+        return Err(Error::Unauthorized);
+    }
+    // Reject if this device key is already actively linked to a different user.
+    if let Some(existing_owner) = state.user_for_device(&member)
+        && existing_owner != uid
+    {
+        return Err(Error::DeviceInUse);
+    }
+    let display_name = sanitize_name(display_name)?;
+    let device_name = sanitize_name(device_name)?;
+    let Some(inv) = state.invites.get(invite_id) else {
+        return Err(Error::InvalidInvite);
+    };
+    if !inv.is_valid_at(ev.timestamp) {
+        return Err(Error::InvalidInvite);
+    }
+    if let Some(inv) = state.invites.get_mut(invite_id) {
+        inv.uses = inv.uses.saturating_add(1);
+    }
+    let (existing_perms, mut devices) = state
+        .members
+        .get(&uid)
+        .map(|m| {
+            (
+                if m.active && role != Role::Replicant {
+                    m.permissions
+                } else {
+                    Permissions::default()
+                },
+                m.devices.clone(),
+            )
+        })
+        .unwrap_or_default();
+    devices.insert(
+        member,
+        DeviceInfo {
+            public_key: member,
+            name: device_name,
+            linked_at: ev.timestamp,
+            linked_by: ev.actor,
+            active: true,
+        },
+    );
+    state.members.insert(
+        uid,
+        MemberInfo {
+            user_id: uid,
+            display_name,
+            role,
+            permissions: existing_perms,
+            joined_at: ev.timestamp,
+            added_by: actor_uid,
+            active: true,
+            devices,
+        },
+    );
+    index_device(state, uid, member);
+    state.admissions.insert(member.pin(), ev.hash);
+    Ok(())
+}
+
 /// Applies one event, or returns why it cannot take effect and leaves the
 /// state unchanged.
 fn apply_action(state: &mut WorkspaceState, ev: &Event) -> Result<()> {
@@ -835,69 +945,33 @@ fn apply_action(state: &mut WorkspaceState, ev: &Event) -> Result<()> {
             device_name,
             invite_id,
         } => {
-            if !state.can_accept_device(&ev.actor) {
-                return Err(Error::Unauthorized);
-            }
-            let uid = UserId(*member);
-            if uid == state.owner {
-                return Err(Error::Unauthorized);
-            }
-            // Reject if this device key is already actively linked to a different user.
-            if let Some(existing_owner) = state.user_for_device(member)
-                && existing_owner != uid
-            {
-                return Err(Error::DeviceInUse);
-            }
-            let display_name = sanitize_name(display_name)?;
-            let device_name = sanitize_name(device_name)?;
-            let Some(inv) = state.invites.get(invite_id) else {
-                return Err(Error::InvalidInvite);
-            };
-            if !inv.is_valid_at(ev.timestamp) {
-                return Err(Error::InvalidInvite);
-            }
-            if let Some(inv) = state.invites.get_mut(invite_id) {
-                inv.uses = inv.uses.saturating_add(1);
-            }
-            let (existing_perms, mut devices) = state
-                .members
-                .get(&uid)
-                .map(|m| {
-                    (
-                        if m.active {
-                            m.permissions
-                        } else {
-                            Permissions::default()
-                        },
-                        m.devices.clone(),
-                    )
-                })
-                .unwrap_or_default();
-            devices.insert(
+            accept_account(
+                state,
+                ev,
+                actor_uid,
                 *member,
-                DeviceInfo {
-                    public_key: *member,
-                    name: device_name,
-                    linked_at: ev.timestamp,
-                    linked_by: ev.actor,
-                    active: true,
-                },
-            );
-            state.members.insert(
-                uid,
-                MemberInfo {
-                    user_id: uid,
-                    display_name,
-                    role: Role::Member,
-                    permissions: existing_perms,
-                    joined_at: ev.timestamp,
-                    added_by: actor_uid,
-                    active: true,
-                    devices,
-                },
-            );
-            index_device(state, uid, *member);
-            state.admissions.insert(member.pin(), ev.hash);
+                display_name,
+                device_name,
+                invite_id,
+                Role::Member,
+            )?;
+        }
+        Action::AcceptReplicant {
+            member,
+            display_name,
+            device_name,
+            invite_id,
+        } => {
+            accept_account(
+                state,
+                ev,
+                actor_uid,
+                *member,
+                display_name,
+                device_name,
+                invite_id,
+                Role::Replicant,
+            )?;
         }
         Action::SetPermissions { user, permissions } => {
             if actor_uid != state.owner || *user == state.owner {
@@ -908,6 +982,9 @@ fn apply_action(state: &mut WorkspaceState, ev: &Event) -> Result<()> {
                 .get_mut(user)
                 .filter(|m| m.active)
                 .ok_or(Error::UnknownMember)?;
+            if entry.role == Role::Replicant {
+                return Err(Error::Unauthorized);
+            }
             entry.permissions = *permissions;
         }
         Action::RemoveMember { user } => {

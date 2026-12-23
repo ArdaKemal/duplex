@@ -69,8 +69,20 @@ impl Store {
         Self(path)
     }
 
+    pub fn root(&self) -> &Path {
+        &self.0
+    }
+
     pub fn path(&self, hash: Hash) -> PathBuf {
         self.0.join(hash.to_hex().as_str())
+    }
+
+    pub fn remove(&self, hash: Hash) -> io::Result<()> {
+        match fs::remove_file(self.path(hash)) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
     pub fn contains(&self, hash: Hash, size: u64) -> bool {

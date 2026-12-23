@@ -48,7 +48,7 @@ async fn upload(path: PathBuf, mut send: SendStream, mut recv: RecvStream) -> Re
                 .chunks_exact(32)
                 .map(|h| {
                     let hash = Hash::from_bytes(h.try_into().unwrap());
-                    u8::from(db.shared_content(hash).is_ok())
+                    u8::from(db.open_shared_content(hash).is_ok())
                 })
                 .collect::<Vec<_>>()
         };

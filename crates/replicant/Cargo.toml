@@ -1,0 +1,24 @@
+[package]
+name = "duplex-replicant"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "duplex-replicant"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+async-channel = "2"
+duplex-core.workspace = true
+duplex-files.workspace = true
+duplex-governance.workspace = true
+duplex-storage.workspace = true
+duplex-sync = { path = "../sync" }
+futures-lite = "2"
+
+[dev-dependencies]
+duplex-chat.workspace = true
+duplex-relay.workspace = true
+tempfile = "3"

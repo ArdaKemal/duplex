@@ -11,6 +11,8 @@ pub struct PendingJoinRequest {
     pub invite_id: [u8; 16],
     pub route_key: [u8; 32],
     pub requested_at: i64,
+    #[serde(default)]
+    pub replicant: bool,
 }
 
 pub(crate) fn ensure_tables(db: &Connection) -> Result<()> {
@@ -29,13 +31,27 @@ pub(crate) fn ensure_tables(db: &Connection) -> Result<()> {
             display_name TEXT NOT NULL,
             invite_id BLOB NOT NULL,
             route_key BLOB NOT NULL CHECK(length(route_key)=32),
-            requested_at INTEGER NOT NULL
+            requested_at INTEGER NOT NULL,
+            replicant INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS network_config (
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
             relay_url TEXT NOT NULL DEFAULT ''
         );",
     )?;
+    let has_replicant: bool = {
+        let mut stmt = db.prepare("PRAGMA table_info(pending_join_requests)")?;
+        let cols: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<std::result::Result<_, _>>()?;
+        cols.iter().any(|c| c == "replicant")
+    };
+    if !has_replicant {
+        db.execute(
+            "ALTER TABLE pending_join_requests ADD COLUMN replicant INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
     Ok(())
 }
 
@@ -188,7 +204,7 @@ impl WorkspaceStore {
 
     pub fn pending_join_requests(&self) -> Result<Vec<PendingJoinRequest>> {
         let mut stmt = self.db.prepare(
-            "SELECT pubkey, display_name, invite_id, requested_at, route_key
+            "SELECT pubkey, display_name, invite_id, requested_at, route_key, replicant
              FROM pending_join_requests ORDER BY requested_at ASC",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -208,6 +224,7 @@ impl WorkspaceStore {
                 invite_id: inv_arr,
                 requested_at: r.get(3)?,
                 route_key: r.get(4)?,
+                replicant: r.get::<_, i64>(5)? != 0,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -215,19 +232,21 @@ impl WorkspaceStore {
 
     pub fn upsert_pending_join_request(&self, req: &PendingJoinRequest) -> Result<()> {
         self.db.execute(
-            "INSERT INTO pending_join_requests(pubkey, display_name, invite_id, requested_at, route_key)
-             VALUES(?, ?, ?, ?, ?)
+            "INSERT INTO pending_join_requests(pubkey, display_name, invite_id, requested_at, route_key, replicant)
+             VALUES(?, ?, ?, ?, ?, ?)
              ON CONFLICT(pubkey) DO UPDATE SET
                display_name=excluded.display_name,
                invite_id=excluded.invite_id,
                requested_at=excluded.requested_at,
-               route_key=excluded.route_key",
+               route_key=excluded.route_key,
+               replicant=excluded.replicant",
             params![
                 req.pubkey.0.as_slice(),
                 &req.display_name,
                 req.invite_id.as_slice(),
                 req.requested_at,
                 req.route_key.as_slice(),
+                i64::from(req.replicant),
             ],
         )?;
         Ok(())
@@ -255,6 +274,7 @@ mod tests {
             invite_id: [0; 16],
             requested_at: 0,
             route_key: [2; 32],
+            replicant: false,
         };
         db.upsert_pending_join_request(&pending)?;
         db.db.execute_batch(

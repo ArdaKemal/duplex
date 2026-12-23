@@ -8,6 +8,8 @@ struct JoinWireRequest {
     display_name: String,
     #[serde(default)]
     device_name: String,
+    #[serde(default)]
+    replicant: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -32,6 +34,7 @@ enum JoinAttempt {
     Join {
         invite: InviteCode,
         display_name: String,
+        replicant: bool,
     },
     Link {
         link: LinkCode,
@@ -78,7 +81,10 @@ impl JoinAttempt {
 enum PendingAdmission {
     Already,
     Reject(&'static str, bool),
-    Join { invite_id: [u8; 16] },
+    Join {
+        invite_id: [u8; 16],
+        replicant: bool,
+    },
     Link,
 }
 
@@ -89,6 +95,24 @@ impl Node {
         invite: InviteCode,
         display_name: String,
     ) -> Result<()> {
+        self.request_join_with_role(invite, display_name, false)
+    }
+
+    /// Initiates a workspace join request as a headless sync replicant.
+    pub(crate) fn request_join_replicant(
+        self: &Arc<Self>,
+        invite: InviteCode,
+        display_name: String,
+    ) -> Result<()> {
+        self.request_join_with_role(invite, display_name, true)
+    }
+
+    fn request_join_with_role(
+        self: &Arc<Self>,
+        invite: InviteCode,
+        display_name: String,
+        replicant: bool,
+    ) -> Result<()> {
         let name = display_name.trim().to_owned();
         ensure!(!name.is_empty(), "Display name is required");
         ensure!(
@@ -98,6 +122,7 @@ impl Node {
         self.spawn_attempt(JoinAttempt::Join {
             invite,
             display_name: name,
+            replicant,
         })
     }
 
@@ -242,12 +267,18 @@ impl Node {
                 JoinAttempt::Join {
                     invite,
                     display_name,
+                    replicant,
                 } => {
                     let req = JoinWireRequest {
                         route_key: self.gov.route_key.public,
                         workspace_id: invite.workspace_id,
                         display_name: display_name.clone(),
-                        device_name: default_local_device_name(),
+                        device_name: if *replicant {
+                            "Replicant".to_owned()
+                        } else {
+                            default_local_device_name()
+                        },
+                        replicant: *replicant,
                     };
                     crate::wire::write_json_frame(&mut send, &req, MAX_JOIN_FRAME).await?;
                 }
@@ -380,7 +411,10 @@ impl Node {
             } else if !state.can_accept_device(&self.identity.public_key()) {
                 PendingAdmission::Reject("Peer cannot accept users", false)
             } else if let Some(invite_id) = state.validate_invite_token(&token, unix_now()) {
-                PendingAdmission::Join { invite_id }
+                PendingAdmission::Join {
+                    invite_id,
+                    replicant: req.replicant,
+                }
             } else {
                 PendingAdmission::Reject("Invalid or expired invite code", true)
             }
@@ -477,13 +511,17 @@ impl Node {
         self.gov.route_key.validate(route_key)?;
         let (tx, rx) = async_channel::bounded(1);
         match admission {
-            PendingAdmission::Join { invite_id } => {
+            PendingAdmission::Join {
+                invite_id,
+                replicant,
+            } => {
                 let pending = PendingJoinRequest {
                     route_key,
                     pubkey,
                     display_name: name,
                     invite_id,
                     requested_at: unix_now(),
+                    replicant,
                 };
                 WorkspaceStore::open_existing(&self.path)?.upsert_pending_join_request(&pending)?;
                 self.gov.waiters.lock().unwrap().insert(pubkey, tx);

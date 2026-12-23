@@ -212,6 +212,20 @@ impl Node {
                         );
                         continue;
                     }
+                    if self
+                        .gov
+                        .ledger
+                        .read()
+                        .unwrap()
+                        .state()
+                        .is_replicant_device(&author)
+                    {
+                        duplex_core::log_warn!(
+                            "replication",
+                            "Skipping change authored by replicant"
+                        );
+                        continue;
+                    }
                     match reader.apply_signed(&root, &packet) {
                         Ok(Some(changed)) => changed,
                         Ok(None) => continue,

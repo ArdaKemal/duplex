@@ -104,6 +104,21 @@ fn ensure_project_meta_columns(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlobKind {
+    ChatImage(ChannelId),
+    Attachment,
+    ProjectFile,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReferencedBlob {
+    pub hash: blake3::Hash,
+    pub size: u64,
+    pub author: PeerId,
+    pub kind: BlobKind,
+}
+
 fn required(value: &str) -> Result<&str> {
     if value.trim().is_empty() {
         Err(Error::Empty)
@@ -264,13 +279,94 @@ impl WorkspaceStore {
     }
 
     pub fn shared_size(&self, hash: blake3::Hash) -> Result<u64> {
-        Ok(self
+        if let Some(size) = self
             .db
             .prepare_cached(
                 "SELECT a.size FROM attachments a JOIN messages m ON m.id=a.message
-             WHERE a.hash=? AND m.deleted IS NULL LIMIT 1",
+                 WHERE a.hash=? AND m.deleted IS NULL LIMIT 1",
+            )?
+            .query_row([hash.as_bytes()], |r| r.get(0))
+            .optional()?
+        {
+            return Ok(size);
+        }
+        Ok(self
+            .db
+            .prepare_cached(
+                "SELECT size FROM project_files
+                 WHERE hash=? AND deleted=0 LIMIT 1",
             )?
             .query_row([hash.as_bytes()], |r| r.get(0))?)
+    }
+
+    /// Lists all active content-addressed blobs referenced by chat images,
+    /// chat attachments, and non-deleted project files (newest first).
+    pub fn referenced_blobs(&self) -> Result<Vec<ReferencedBlob>> {
+        let mut out = Vec::new();
+        {
+            let mut stmt = self.db.prepare(
+                "SELECT i.hash, i.size, m.author, m.channel
+                 FROM chat_images i
+                 JOIN messages m ON m.id = i.message
+                 WHERE m.deleted IS NULL
+                 ORDER BY m.created DESC, i.rowid DESC",
+            )?;
+            for row in stmt.query_map([], |r| {
+                let raw: [u8; 32] = r.get(0)?;
+                Ok(ReferencedBlob {
+                    hash: blake3::Hash::from_bytes(raw),
+                    size: r.get(1)?,
+                    author: PeerId(r.get(2)?),
+                    kind: BlobKind::ChatImage(ChannelId(r.get(3)?)),
+                })
+            })? {
+                out.push(row?);
+            }
+        }
+        {
+            let mut stmt = self.db.prepare(
+                "SELECT a.hash, a.size, m.author
+                 FROM attachments a
+                 JOIN messages m ON m.id = a.message
+                 WHERE m.deleted IS NULL
+                 ORDER BY m.created DESC, a.rowid DESC",
+            )?;
+            for row in stmt.query_map([], |r| {
+                let raw: [u8; 32] = r.get(0)?;
+                Ok(ReferencedBlob {
+                    hash: blake3::Hash::from_bytes(raw),
+                    size: r.get(1)?,
+                    author: PeerId(r.get(2)?),
+                    kind: BlobKind::Attachment,
+                })
+            })? {
+                out.push(row?);
+            }
+        }
+        {
+            let mut stmt = self.db.prepare(
+                "SELECT hash, size, author
+                 FROM project_files
+                 WHERE deleted = 0
+                 ORDER BY modified DESC",
+            )?;
+            for row in stmt.query_map([], |r| {
+                let raw: [u8; 32] = r.get(0)?;
+                Ok(ReferencedBlob {
+                    hash: blake3::Hash::from_bytes(raw),
+                    size: r.get(1)?,
+                    author: PeerId(r.get(2)?),
+                    kind: BlobKind::ProjectFile,
+                })
+            })? {
+                out.push(row?);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn chat_folder(&self) -> &Path {
+        &self.chat_folder
     }
 
     pub fn connection(&self) -> &Connection {

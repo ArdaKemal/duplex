@@ -9,6 +9,9 @@ impl Node {
         for ev in &events {
             if let Action::AcceptMember {
                 invite_id, member, ..
+            }
+            | Action::AcceptReplicant {
+                invite_id, member, ..
             } = &ev.action
             {
                 ensure!(
