@@ -163,6 +163,7 @@ impl View {
                         Some(self.project_row(project, c, active_item, cx))
                     })),
             )
+            .children(self.voice_bar(cx))
             .child(self.presence_footer(cx))
     }
 
@@ -209,6 +210,7 @@ impl View {
         }
         let view = cx.weak_entity();
         let unread = self.notifications.unread_count(id);
+        let voice_count = self.voice_participant_count(id);
         let row = nav_item(("channel", id.0.as_u128() as u64), active)
             .on_click(cx.listener(move |v, _, w, cx| v.run(Command::Select(id), w, cx)))
             .child(nav_icon(ICON_HASH, active))
@@ -219,6 +221,7 @@ impl View {
                     .truncate()
                     .child(channel.name.clone()),
             )
+            .when(voice_count > 0, |row| row.child(voice_indicator(voice_count)))
             .when(unread > 0, |row| row.child(unread_indicator(unread)));
         // The workspace default keeps the name peers identify it by.
         if channel.is_default {
@@ -244,7 +247,8 @@ impl View {
         // Unread messages take the trailing slot over presence, so the
         // "who is working here" avatars give way to the count.
         let unread = self.notifications.unread_count(channel.id);
-        let others: Vec<Member> = if unread > 0 {
+        let voice_count = self.voice_participant_count(channel.id);
+        let others: Vec<Member> = if unread > 0 || voice_count > 0 {
             Vec::new()
         } else {
             self.project_members(project)
@@ -262,6 +266,7 @@ impl View {
                     .truncate()
                     .child(channel.name.clone()),
             )
+            .when(voice_count > 0, |row| row.child(voice_indicator(voice_count)))
             .when(unread > 0, |row| row.child(unread_indicator(unread)))
             .when(!others.is_empty(), |row| {
                 row.child(avatar_stack(
@@ -275,6 +280,194 @@ impl View {
             })
             .context_menu(move |menu, _, _| project_menu(menu, project_id, &view))
             .into_any_element()
+    }
+
+    fn voice_bar(&self, cx: &Context<Self>) -> Option<Div> {
+        let active_call = self.voice.active_call?;
+        let channel_id = active_call.channel;
+        let channel_name = self
+            .channels
+            .iter()
+            .find(|c| c.id == channel_id)
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| "Voice".to_owned());
+
+        let (own_name, own_identity) = self
+            .changes
+            .local_member()
+            .map(|(uid, name)| (name, uid.peer_id()))
+            .unwrap_or_else(|| ("You".to_owned(), self.peer));
+
+        let mut participants: Vec<(PeerId, String, String, bool, bool, bool)> = vec![(
+            own_identity,
+            own_name,
+            "You".to_owned(),
+            self.voice.local_speaking,
+            self.voice.muted,
+            self.voice.deafened,
+        )];
+        if let Some(room) = self.voice.rooms.get(&active_call.call) {
+            let mut remote: Vec<(PeerId, voice::RemoteVoicePeer)> =
+                room.iter().map(|(&p, &s)| (p, s)).collect();
+            remote.sort_by_key(|(p, _)| p.0);
+            for (peer, state) in remote {
+                let (name, display) = self.member_names(peer);
+                let label = name.unwrap_or_else(|| display.clone());
+                participants.push((
+                    peer,
+                    label,
+                    display,
+                    state.speaking,
+                    state.muted,
+                    state.deafened,
+                ));
+            }
+        }
+
+        const MAX_SHOWN: usize = 4;
+        const VOICE_AVATAR: f32 = 24.;
+
+        let extra = participants.len().saturating_sub(MAX_SHOWN);
+        let avatars = div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            // 5 px padding + 2 px speaking ring = 7 px, matching the 1 px border + 6 px
+            // padding of the channel control above and the profile switcher below.
+            .pl(px(5.))
+            .gap(px(2.))
+            .children(participants.into_iter().take(MAX_SHOWN).enumerate().map(
+                |(i, (identity, label, display, speaking, muted, deafened))| {
+                    let tip = if deafened {
+                        format!("{display} (deafened)")
+                    } else if muted {
+                        format!("{display} (muted)")
+                    } else {
+                        display
+                    };
+                    let ring_color = if speaking {
+                        semantic::success()
+                    } else {
+                        wash::none()
+                    };
+                    div()
+                        .id(("voice-peer", i))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(px(VOICE_AVATAR + 4.))
+                        .rounded_full()
+                        .border_2()
+                        .border_color(ring_color)
+                        .tip_with(move || SharedString::from(tip.clone()))
+                        .child(
+                            profile_avatar(&label, identity, true, VOICE_AVATAR)
+                                .when(muted || deafened, |d| d.opacity(0.55)),
+                        )
+                },
+            ))
+            .when(extra > 0, |row| {
+                row.child(
+                    div()
+                        .ml(px(2.))
+                        .type_style(Type::Status)
+                        .text_color(text::muted())
+                        .child(format!("+{extra}")),
+                )
+            });
+
+        let leave_btn = icon_button_with("voice-leave", ICON_PHONE_OFF, "Leave voice", Paint::danger())
+            .on_click(cx.listener(|v, _, _, cx| v.leave_voice(cx)));
+
+        let mute_btn = icon_button_with(
+            "voice-mute",
+            if self.voice.muted {
+                ICON_MIC_OFF
+            } else {
+                ICON_MIC
+            },
+            if self.voice.muted { "Unmute" } else { "Mute" },
+            if self.voice.muted {
+                Paint::tonal_danger()
+            } else {
+                Paint::quiet()
+            },
+        )
+        .on_click(cx.listener(|v, _, _, cx| v.toggle_voice_mute(cx)));
+
+        let deafen_btn = icon_button_with(
+            "voice-deafen",
+            if self.voice.deafened {
+                ICON_HEADPHONE_OFF
+            } else {
+                ICON_HEADPHONES
+            },
+            if self.voice.deafened {
+                "Undeafen"
+            } else {
+                "Deafen"
+            },
+            if self.voice.deafened {
+                Paint::tonal_danger()
+            } else {
+                Paint::quiet()
+            },
+        )
+        .on_click(cx.listener(|v, _, _, cx| v.toggle_voice_deafen(cx)));
+
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .flex_col()
+                .gap_1()
+                .mx(px(10.))
+                .py_2()
+                .border_t_1()
+                .border_color(border::subtle())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            control("voice-channel", Paint::row())
+                                .role(Role::Button)
+                                .flex_1()
+                                .min_w_0()
+                                .h(px(metric::CONTROL))
+                                .px(px(6.))
+                                .gap_2()
+                                .rounded(radius::NAV)
+                                .on_click(cx.listener(move |v, _, w, cx| {
+                                    v.run(Command::Select(channel_id), w, cx);
+                                }))
+                                .child(icon(ICON_HEADPHONES).color(semantic::success()))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .type_style(Type::Nav)
+                                        .text_color(text::primary())
+                                        .child(channel_name),
+                                ),
+                        )
+                        .child(leave_btn),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .h(px(metric::CONTROL))
+                        .child(avatars)
+                        .child(mute_btn)
+                        .child(deafen_btn),
+                ),
+        )
     }
 
     fn presence_footer(&self, cx: &Context<Self>) -> Stateful<Div> {
@@ -305,7 +498,7 @@ impl View {
                     .rounded(radius::NAV)
                     .gap_2()
                     .px(px(6.))
-                    .h(px(48.))
+                    .h(px(44.))
                     .on_click(cx.listener(|v, _, _, cx| {
                         v.stop_typing(cx);
                         cx.emit(workspaces::Request::Browse);
@@ -396,6 +589,18 @@ fn logo() -> Div {
 
 fn nav_icon(glyph: Glyph, active: bool) -> Icon {
     icon(glyph).color(if active { accent::base() } else { text::muted() })
+}
+
+fn voice_indicator(count: usize) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(3.))
+        .type_style(Type::Status)
+        .text_color(semantic::success())
+        .child(icon(ICON_HEADPHONES).sized(12.).color(semantic::success()))
+        .child(count.to_string())
 }
 
 fn unread_indicator(unread: usize) -> Div {

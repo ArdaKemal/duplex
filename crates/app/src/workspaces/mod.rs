@@ -272,6 +272,7 @@ impl Workspaces {
                 .current()
                 .is_some_and(|s| s.view == view && !s.accessible(cx))
             {
+                view.update(cx, |v, cx| v.leave_voice(cx));
                 host.active = None;
                 host.browse(window, cx);
             } else if host.gallery
@@ -316,6 +317,12 @@ impl Workspaces {
             return;
         }
         if self.active != Some(index) {
+            if let Some(prev) = self.active.and_then(|i| self.sessions.get(i)) {
+                prev.view.update(cx, |v, cx| {
+                    v.leave_voice(cx);
+                    v.stop_voice_meter(cx);
+                });
+            }
             let id = session.id;
             session.view.update(cx, |v, cx| {
                 if v.app_settings != self.settings {

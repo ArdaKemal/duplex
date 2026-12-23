@@ -6,6 +6,7 @@ use gpui_component::{
     Disableable, IndexPath, Sizable,
     progress::Progress,
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
+    slider::{Slider, SliderEvent, SliderState},
     switch::Switch,
 };
 use std::{
@@ -14,6 +15,32 @@ use std::{
 };
 
 const SETTINGS_FILE: &str = "settings.json";
+pub const DEFAULT_VOICE_INPUT_GAIN: u16 = 100;
+pub const MAX_VOICE_INPUT_GAIN: u16 = 200;
+pub const MIN_VOICE_VAD_THRESHOLD_DB: i8 = -60;
+pub const MAX_VOICE_VAD_THRESHOLD_DB: i8 = 0;
+pub const DEFAULT_VOICE_VAD_THRESHOLD_DB: i8 = -36;
+
+/// Converts a linear RMS amplitude in `[0.0, 1.0+]` to dBFS clamped to the
+/// voice activation threshold slider range (`MIN_VOICE_VAD_THRESHOLD_DB..=MAX_VOICE_VAD_THRESHOLD_DB`).
+pub fn rms_to_db(rms: f32) -> f32 {
+    let min = f32::from(MIN_VOICE_VAD_THRESHOLD_DB);
+    let max = f32::from(MAX_VOICE_VAD_THRESHOLD_DB);
+    if !rms.is_finite() || rms <= 0.0 {
+        return min;
+    }
+    (20.0 * rms.log10()).clamp(min, max)
+}
+
+/// Maps a dBFS value onto `[0.0, 1.0]` along the voice activation threshold scale.
+pub fn db_to_meter_fraction(db: f32) -> f32 {
+    if !db.is_finite() {
+        return 0.0;
+    }
+    let min = f32::from(MIN_VOICE_VAD_THRESHOLD_DB);
+    let max = f32::from(MAX_VOICE_VAD_THRESHOLD_DB);
+    ((db - min) / (max - min)).clamp(0.0, 1.0)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppSettings {
@@ -33,6 +60,14 @@ pub struct AppSettings {
     pub auto_update: bool,
     /// In-app, system, and per-type notification preferences.
     pub notifications: crate::notifications::NotificationSettings,
+    /// Serialized input audio device ID, or `None` for the system default.
+    pub voice_input_device: Option<String>,
+    /// Serialized output audio device ID, or `None` for the system default.
+    pub voice_output_device: Option<String>,
+    /// Microphone input gain percentage (`0..=200`, default `100`).
+    pub voice_input_gain: u16,
+    /// Voice activation threshold in dBFS (`-60..=0`, default `-36`).
+    pub voice_vad_threshold_db: i8,
 }
 
 impl Default for AppSettings {
@@ -47,11 +82,26 @@ impl Default for AppSettings {
             agent_context_tokens: None,
             auto_update: true,
             notifications: crate::notifications::NotificationSettings::default(),
+            voice_input_device: None,
+            voice_output_device: None,
+            voice_input_gain: DEFAULT_VOICE_INPUT_GAIN,
+            voice_vad_threshold_db: DEFAULT_VOICE_VAD_THRESHOLD_DB,
         }
     }
 }
 
 impl AppSettings {
+    pub fn voice_input_gain_linear(&self) -> f32 {
+        f32::from(self.voice_input_gain.min(MAX_VOICE_INPUT_GAIN)) / 100.0
+    }
+
+    pub fn voice_vad_threshold_rms(&self) -> f32 {
+        let db = self
+            .voice_vad_threshold_db
+            .clamp(MIN_VOICE_VAD_THRESHOLD_DB, MAX_VOICE_VAD_THRESHOLD_DB);
+        10.0_f32.powf(f32::from(db) / 20.0)
+    }
+
     pub fn load(dir: &Path) -> Self {
         let path = dir.join(SETTINGS_FILE);
         let Ok(raw) = fs::read_to_string(path) else {
@@ -72,6 +122,10 @@ impl AppSettings {
             "agent_context_tokens": self.agent_context_tokens,
             "auto_update": self.auto_update,
             "notifications": self.notifications.to_json(),
+            "voice_input_device": self.voice_input_device,
+            "voice_output_device": self.voice_output_device,
+            "voice_input_gain": self.voice_input_gain,
+            "voice_vad_threshold_db": self.voice_vad_threshold_db,
         });
         let data = serde_json::to_vec_pretty(&value)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
@@ -111,8 +165,73 @@ impl AppSettings {
             notifications: crate::notifications::NotificationSettings::from_json(
                 value.get("notifications"),
             ),
+            voice_input_device: read_str("voice_input_device"),
+            voice_output_device: read_str("voice_output_device"),
+            voice_input_gain: value
+                .get("voice_input_gain")
+                .and_then(|v| v.as_u64())
+                .map(|n| n.min(u64::from(MAX_VOICE_INPUT_GAIN)) as u16)
+                .unwrap_or(DEFAULT_VOICE_INPUT_GAIN),
+            voice_vad_threshold_db: value
+                .get("voice_vad_threshold_db")
+                .and_then(|v| v.as_i64())
+                .map(|n| {
+                    n.clamp(
+                        i64::from(MIN_VOICE_VAD_THRESHOLD_DB),
+                        i64::from(MAX_VOICE_VAD_THRESHOLD_DB),
+                    ) as i8
+                })
+                .unwrap_or(DEFAULT_VOICE_VAD_THRESHOLD_DB),
         }
     }
+}
+
+#[derive(Clone)]
+pub struct AudioDeviceOption {
+    title: SharedString,
+    value: Option<String>,
+}
+
+impl SelectItem for AudioDeviceOption {
+    type Value = Option<String>;
+
+    fn title(&self) -> SharedString {
+        self.title.clone()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.value
+    }
+}
+
+fn audio_device_options(
+    devices: &[duplex_voice::AudioDevice],
+    current: Option<&str>,
+) -> (Vec<AudioDeviceOption>, IndexPath) {
+    let default_label = devices
+        .iter()
+        .find(|d| d.is_default)
+        .map(|d| format!("System default ({})", d.name))
+        .unwrap_or_else(|| "System default".to_owned());
+    let mut items = Vec::with_capacity(devices.len() + 1);
+    items.push(AudioDeviceOption {
+        title: SharedString::from(default_label),
+        value: None,
+    });
+    for device in devices {
+        items.push(AudioDeviceOption {
+            title: SharedString::from(device.name.clone()),
+            value: Some(device.id.clone()),
+        });
+    }
+    let row = current
+        .and_then(|target| {
+            items
+                .iter()
+                .position(|item| item.value.as_deref() == Some(target))
+        })
+        .unwrap_or(0);
+    (items, IndexPath::default().row(row))
 }
 
 #[derive(Clone)]
@@ -138,14 +257,16 @@ pub enum SettingsCategory {
     #[default]
     Appearance,
     Notifications,
+    Voice,
     Network,
     Agent,
     Updates,
 }
 
-const SETTINGS_CATEGORIES: [SettingsCategory; 5] = [
+const SETTINGS_CATEGORIES: [SettingsCategory; 6] = [
     SettingsCategory::Appearance,
     SettingsCategory::Notifications,
+    SettingsCategory::Voice,
     SettingsCategory::Network,
     SettingsCategory::Agent,
     SettingsCategory::Updates,
@@ -156,6 +277,7 @@ impl SettingsCategory {
         match self {
             Self::Appearance => "Appearance",
             Self::Notifications => "Notifications",
+            Self::Voice => "Voice",
             Self::Network => "Network",
             Self::Agent => "Agent",
             Self::Updates => "Updates",
@@ -166,6 +288,7 @@ impl SettingsCategory {
         match self {
             Self::Appearance => PROJ_LAYERS,
             Self::Notifications => ICON_BELL,
+            Self::Voice => ICON_HEADPHONES,
             Self::Network => ICON_LINK,
             Self::Agent => ICON_SPARKLES,
             Self::Updates => ICON_DOWNLOAD,
@@ -176,6 +299,7 @@ impl SettingsCategory {
         match self {
             Self::Appearance => "settings-cat-appearance",
             Self::Notifications => "settings-cat-notifications",
+            Self::Voice => "settings-cat-voice",
             Self::Network => "settings-cat-network",
             Self::Agent => "settings-cat-agent",
             Self::Updates => "settings-cat-updates",
@@ -188,6 +312,10 @@ pub struct SettingsUi {
     pub themes: Vec<ThemeInfo>,
     pub ui_font: Entity<SelectState<SearchableVec<FontOption>>>,
     pub mono_font: Entity<SelectState<SearchableVec<FontOption>>>,
+    pub voice_input: Entity<SelectState<SearchableVec<AudioDeviceOption>>>,
+    pub voice_output: Entity<SelectState<SearchableVec<AudioDeviceOption>>>,
+    pub voice_gain: Entity<SliderState>,
+    pub voice_vad_threshold: Entity<SliderState>,
     pub relay: Entity<InputState>,
     pub agent_base_url: Entity<InputState>,
     pub agent_model: Entity<InputState>,
@@ -272,6 +400,35 @@ impl View {
                     .searchable(true)
             });
 
+            let (in_items, in_index) = audio_device_options(
+                &duplex_voice::list_input_devices(),
+                self.app_settings.voice_input_device.as_deref(),
+            );
+            let (out_items, out_index) = audio_device_options(
+                &duplex_voice::list_output_devices(),
+                self.app_settings.voice_output_device.as_deref(),
+            );
+            let voice_input = cx.new(|cx| {
+                SelectState::new(SearchableVec::new(in_items), Some(in_index), window, cx)
+            });
+            let voice_output = cx.new(|cx| {
+                SelectState::new(SearchableVec::new(out_items), Some(out_index), window, cx)
+            });
+            let voice_gain = cx.new(|_| {
+                SliderState::new()
+                    .min(0.0)
+                    .max(f32::from(MAX_VOICE_INPUT_GAIN))
+                    .step(1.0)
+                    .default_value(f32::from(self.app_settings.voice_input_gain))
+            });
+            let voice_vad_threshold = cx.new(|_| {
+                SliderState::new()
+                    .min(f32::from(MIN_VOICE_VAD_THRESHOLD_DB))
+                    .max(f32::from(MAX_VOICE_VAD_THRESHOLD_DB))
+                    .step(1.0)
+                    .default_value(f32::from(self.app_settings.voice_vad_threshold_db))
+            });
+
             let current_relay = self.changes.relay_url();
             let relay = cx.new(|cx| {
                 let mut s = InputState::new(window, cx).placeholder("relay.example.com:47840");
@@ -320,6 +477,37 @@ impl View {
                     this.set_mono_font(chosen.clone(), cx);
                 }
             });
+            let s_voice_in = cx.subscribe_in(&voice_input, window, |this, _, event, _, cx| {
+                if let SelectEvent::Confirm(Some(chosen)) = event {
+                    this.set_voice_input_device(chosen.clone(), cx);
+                }
+            });
+            let s_voice_out = cx.subscribe_in(&voice_output, window, |this, _, event, _, cx| {
+                if let SelectEvent::Confirm(Some(chosen)) = event {
+                    this.set_voice_output_device(chosen.clone(), cx);
+                }
+            });
+            let s_voice_gain = cx.subscribe_in(&voice_gain, window, |this, _, event, _, cx| {
+                match event {
+                    SliderEvent::Change(value) => {
+                        this.set_voice_input_gain(value.end().round() as u16, false, cx);
+                    }
+                    SliderEvent::Release(value) => {
+                        this.set_voice_input_gain(value.end().round() as u16, true, cx);
+                    }
+                }
+            });
+            let s_voice_vad =
+                cx.subscribe_in(&voice_vad_threshold, window, |this, _, event, _, cx| {
+                    match event {
+                        SliderEvent::Change(value) => {
+                            this.set_voice_vad_threshold_db(value.end().round() as i8, false, cx);
+                        }
+                        SliderEvent::Release(value) => {
+                            this.set_voice_vad_threshold_db(value.end().round() as i8, true, cx);
+                        }
+                    }
+                });
             let s_relay = cx.subscribe_in(&relay, window, |this, _, event, _, cx| {
                 if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                     this.save_settings(cx);
@@ -351,6 +539,10 @@ impl View {
                 themes: available_themes(&self.data_dir),
                 ui_font: ui_select,
                 mono_font: mono_select,
+                voice_input,
+                voice_output,
+                voice_gain,
+                voice_vad_threshold,
                 relay,
                 agent_base_url: agent_url,
                 agent_model,
@@ -360,6 +552,10 @@ impl View {
                 _subs: vec![
                     s_ui,
                     s_mono,
+                    s_voice_in,
+                    s_voice_out,
+                    s_voice_gain,
+                    s_voice_vad,
                     s_relay,
                     s_agent_url,
                     s_agent_model,
@@ -374,6 +570,7 @@ impl View {
             ui.category = SettingsCategory::Network;
             window.focus(&ui.relay.focus_handle(cx), cx);
         }
+        self.sync_voice_meter(cx);
         self.stop_typing(cx);
         self.broadcast_activity(cx);
         cx.notify();
@@ -390,6 +587,7 @@ impl View {
             ui.category = category;
             ui.error = None;
         }
+        self.sync_voice_meter(cx);
         cx.notify();
     }
 
@@ -475,6 +673,7 @@ impl View {
                             ui.category = *cat;
                             ui.error = None;
                         }
+                        v.sync_voice_meter(cx);
                         cx.notify();
                     }))
                     .child(icon(cat.icon()).color(if active {
@@ -704,6 +903,167 @@ impl View {
                             .child(font_sample("let scale = 1.0 / 256.0;").mono(cx)),
                     ),
                 SettingsCategory::Notifications => self.notifications_settings_content(cx),
+                SettingsCategory::Voice => div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(field_label("Input device"))
+                                    .child(
+                                        icon_button_small(
+                                            "refresh-voice-devices",
+                                            ICON_REFRESH,
+                                            "Refresh devices",
+                                            Paint::quiet(),
+                                        )
+                                        .on_click(cx.listener(|v, _, w, cx| {
+                                            v.refresh_voice_devices(w, cx);
+                                        })),
+                                    ),
+                            )
+                            .child(
+                                Select::new(&ui.voice_input)
+                                    .menu_max_h(px(240.)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(field_label("Output device"))
+                            .child(
+                                Select::new(&ui.voice_output)
+                                    .menu_max_h(px(240.)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .pt_3()
+                            .border_t_1()
+                            .border_color(border::subtle())
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(field_label("Voice gain"))
+                                    .child(
+                                        div()
+                                            .type_style(Type::Meta)
+                                            .text_color(text::muted())
+                                            .mono(cx)
+                                            .child(format!("{}%", self.app_settings.voice_input_gain)),
+                                    ),
+                            )
+                            .child(
+                                Slider::new(&ui.voice_gain)
+                                    .accessibility_label("Voice gain"),
+                            ),
+                    )
+                    .child({
+                        let threshold_db = self.app_settings.voice_vad_threshold_db;
+                        let threshold_frac = db_to_meter_fraction(f32::from(threshold_db));
+                        let meter_db = self.voice.meter_level_db;
+                        let meter_frac = db_to_meter_fraction(meter_db);
+                        let above_cutoff =
+                            meter_frac > 0.0 && meter_db >= f32::from(threshold_db);
+
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(field_label("Voice activation threshold"))
+                                    .child(
+                                        div()
+                                            .type_style(Type::Meta)
+                                            .text_color(if above_cutoff {
+                                                semantic::success()
+                                            } else {
+                                                text::muted()
+                                            })
+                                            .mono(cx)
+                                            .child(format!("{threshold_db} dB")),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .relative()
+                                    .w_full()
+                                    .h(px(8.))
+                                    .my(px(2.))
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .size_full()
+                                            .rounded(px(4.))
+                                            .overflow_hidden()
+                                            .bg(surface::canvas())
+                                            .border_1()
+                                            .border_color(border::subtle())
+                                            .child(
+                                                div()
+                                                    .absolute()
+                                                    .top_0()
+                                                    .bottom_0()
+                                                    .left(gpui::relative(threshold_frac))
+                                                    .right_0()
+                                                    .bg(fade(semantic::success(), 0.12)),
+                                            )
+                                            .when(meter_frac > 0.0, |d| {
+                                                d.child(
+                                                    div()
+                                                        .absolute()
+                                                        .top_0()
+                                                        .bottom_0()
+                                                        .left_0()
+                                                        .w(gpui::relative(meter_frac))
+                                                        .bg(if above_cutoff {
+                                                            semantic::success()
+                                                        } else {
+                                                            border::strong()
+                                                        }),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .top(px(-2.))
+                                            .bottom(px(-2.))
+                                            .left(gpui::relative(threshold_frac))
+                                            .ml(px(-1.))
+                                            .w(px(2.))
+                                            .rounded_full()
+                                            .bg(if above_cutoff {
+                                                semantic::success()
+                                            } else {
+                                                text::primary()
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                Slider::new(&ui.voice_vad_threshold)
+                                    .accessibility_label("Voice activation threshold"),
+                            )
+                    }),
                 SettingsCategory::Network => div().flex().flex_col().gap_4().child(
                     div()
                         .flex()
@@ -836,6 +1196,31 @@ impl View {
             ui.error = None;
         }
         cx.refresh_windows();
+        cx.notify();
+    }
+
+    fn refresh_voice_devices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ui) = self.settings.as_ref() else {
+            return;
+        };
+        let (in_items, in_index) = audio_device_options(
+            &duplex_voice::list_input_devices(),
+            self.app_settings.voice_input_device.as_deref(),
+        );
+        let (out_items, out_index) = audio_device_options(
+            &duplex_voice::list_output_devices(),
+            self.app_settings.voice_output_device.as_deref(),
+        );
+        let voice_input = ui.voice_input.clone();
+        let voice_output = ui.voice_output.clone();
+        voice_input.update(cx, |s, cx| {
+            s.set_items(SearchableVec::new(in_items), window, cx);
+            s.set_selected_index(Some(in_index), window, cx);
+        });
+        voice_output.update(cx, |s, cx| {
+            s.set_items(SearchableVec::new(out_items), window, cx);
+            s.set_selected_index(Some(out_index), window, cx);
+        });
         cx.notify();
     }
 
@@ -1445,9 +1830,24 @@ mod tests {
                 chat: false,
                 ..Default::default()
             },
+            voice_input_device: Some("mic-1".into()),
+            voice_output_device: Some("spk-1".into()),
+            voice_input_gain: 145,
+            voice_vad_threshold_db: -28,
         };
         saved.save(&dir).unwrap();
         assert_eq!(AppSettings::load(&dir), saved);
+        assert!((saved.voice_input_gain_linear() - 1.45).abs() < 1e-6);
+        assert!((saved.voice_vad_threshold_rms() - 10.0_f32.powf(-28.0 / 20.0)).abs() < 1e-6);
+
+        let clamped = AppSettings::parse(
+            r#"{"voice_input_gain": 999, "voice_vad_threshold_db": -120}"#,
+        );
+        assert_eq!(clamped.voice_input_gain, super::MAX_VOICE_INPUT_GAIN);
+        assert_eq!(
+            clamped.voice_vad_threshold_db,
+            super::MIN_VOICE_VAD_THRESHOLD_DB
+        );
 
         let cleared = AppSettings {
             theme: None,
@@ -1469,6 +1869,20 @@ mod tests {
         assert_eq!(parse_context_tokens("128K"), Some(131_072));
         assert_eq!(parse_context_tokens("200000"), Some(200_000));
         assert_eq!(parse_context_tokens("100"), None);
+
+        assert_eq!(
+            super::rms_to_db(0.0),
+            f32::from(super::MIN_VOICE_VAD_THRESHOLD_DB)
+        );
+        assert_eq!(
+            super::rms_to_db(f32::NAN),
+            f32::from(super::MIN_VOICE_VAD_THRESHOLD_DB)
+        );
+        assert!((super::rms_to_db(1.0) - 0.0).abs() < 1e-5);
+        assert!((super::rms_to_db(cleared.voice_vad_threshold_rms()) - -28.0).abs() < 1e-4);
+        assert_eq!(super::db_to_meter_fraction(-60.0), 0.0);
+        assert_eq!(super::db_to_meter_fraction(0.0), 1.0);
+        assert!((super::db_to_meter_fraction(-36.0) - 0.4).abs() < 1e-6);
 
         let _ = fs::remove_dir_all(&dir);
     }

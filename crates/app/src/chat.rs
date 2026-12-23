@@ -167,6 +167,25 @@ impl View {
                 .rounded_tl(radius::PANE_INNER)
                 .rounded_tr(radius::PANE_INNER)
         };
+        let channel_id = channel.id;
+        let in_voice = self.voice.is_in_call(channel_id);
+        let voice_btn = control(
+            "toggle-voice",
+            if in_voice {
+                Paint::selected()
+            } else {
+                Paint::ghost()
+            },
+        )
+        .role(Role::Button)
+        .flex_none()
+        .justify_center()
+        .size(px(metric::CONTROL))
+        .rounded(radius::BUTTON)
+        .aria_label(if in_voice { "Leave voice" } else { "Join voice" })
+        .tip(if in_voice { "Leave voice" } else { "Join voice" })
+        .child(icon(ICON_HEADPHONES).when(in_voice, |i| i.color(semantic::success())))
+        .on_click(cx.listener(move |v, _, _, cx| v.toggle_voice(channel_id, cx)));
         bar.child(breadcrumb(parent, Some(glyph), channel.name.clone()))
             .child(div().flex_1())
             .child(avatar_stack(
@@ -177,6 +196,7 @@ impl View {
                 metric::AVATAR,
                 bg,
             ))
+            .child(voice_btn)
             .when(in_l2, |bar| {
                 bar.child(self.l2_mode_switcher(cx)).child(
                     icon_button("close-chat", ICON_CLOSE, "Close detail")

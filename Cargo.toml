@@ -16,6 +16,7 @@ duplex-files = { path = "crates/files" }
 duplex-governance = { path = "crates/governance" }
 duplex-relay = { path = "crates/relay" }
 duplex-update = { path = "crates/update" }
+duplex-voice = { path = "crates/voice" }
 
 [profile.dev]
 debug = "line-tables-only"

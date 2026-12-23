@@ -61,8 +61,9 @@ impl Node {
                     if bytes.len() >= 21 {
                         let call: [u8; 16] = bytes[1..17].try_into().unwrap();
                         let seq = u32::from_be_bytes(bytes[17..21].try_into().unwrap());
-                        changes.push_voice_frame(peer, call, seq, bytes.slice(21..));
-                        received(Update::Voice);
+                        if changes.push_voice_frame(peer, call, seq, bytes.slice(21..)) {
+                            received(Update::Voice);
+                        }
                     }
                 } else if bytes.len() <= 96
                     && let Some(offers) = &offers

@@ -75,6 +75,7 @@ impl View {
                 }
                 self.stop_typing(cx);
                 self.screen = Screen::Board;
+                self.stop_voice_meter(cx);
                 self.panes.active = panes::Pane::L0;
                 self.sync_project_chat_detail(window, cx);
                 self.broadcast_activity(cx);
@@ -85,6 +86,7 @@ impl View {
                 }
                 self.stop_typing(cx);
                 self.screen = Screen::Users;
+                self.stop_voice_meter(cx);
                 self.broadcast_activity(cx);
             }
             Command::Open(kind) => self.open_creation(kind, window, cx),
@@ -115,6 +117,7 @@ impl View {
                 } else {
                     self.screen = Screen::Chat;
                 }
+                self.stop_voice_meter(cx);
                 self.open_channel(channel, window, cx);
                 self.clear_channel_notification(channel, cx);
             }

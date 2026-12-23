@@ -31,6 +31,7 @@ anyhow = "1"
 async-channel = "2"
 futures-lite = "2"
 duplex-files.workspace = true
+duplex-voice.workspace = true
 async-lock = "3"
 raster = { package = "image", version = "0.25", default-features = false, features = ["tga","png"] }
 avif-decode = { version = "3", default-features = false }

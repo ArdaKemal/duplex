@@ -32,6 +32,7 @@ mod settings;
 mod sidebar;
 mod update;
 mod users;
+mod voice;
 mod watching;
 mod workspaces;
 use duplex_chat::{Chat, Message};
@@ -85,6 +86,7 @@ struct View {
     peer: PeerId,
     workspace_id: Uuid,
     changes: duplex_sync::Changes,
+    voice: voice::VoiceState,
     notifications: notifications::Notifications,
     /// When each message was sent that has not been stored yet.
     sending: std::collections::VecDeque<std::time::Instant>,
@@ -161,14 +163,14 @@ impl View {
                         view.drain_live_edits(window, cx);
                     }
                     duplex_sync::Update::Voice => {
-                        // Voice frames and control events queue in
-                        // `Changes::take_voice`; the call UI arrives later.
+                        view.drain_voice_controls(cx);
                     }
                     duplex_sync::Update::Presence => {
                         view.check_attachment_sources(cx);
                         view.check_project_sources(cx);
                         view.schedule_typing_tick(cx);
                         view.sync_new_editor_peers(cx);
+                        view.sync_voice_presence(cx);
                         cx.notify();
                     }
                     duplex_sync::Update::Chat => {
@@ -216,6 +218,7 @@ impl View {
             inspector: None,
             conflicts: Default::default(),
             changes,
+            voice: voice::VoiceState::default(),
             notifications,
             sending: Default::default(),
             scroll,
@@ -376,6 +379,7 @@ impl View {
 
 impl Drop for View {
     fn drop(&mut self) {
+        self.voice.shutdown_sync(&self.changes);
         if let Some(db) = self.db.as_ref() {
             let now = chrono::Utc::now().timestamp();
             let _ = db.set_local_state("last_online_at", &now.to_string());

@@ -262,6 +262,8 @@ pub fn apply_theme(
         c.scrollbar_thumb_hover = fade(text::primary(), 0.24).into();
         c.switch = border::strong().into();
         c.switch_thumb = accent::action_foreground().into();
+        c.slider_bar = accent::base().into();
+        c.slider_thumb = accent::action_foreground().into();
         c.progress_bar = semantic::info().into();
     });
 }

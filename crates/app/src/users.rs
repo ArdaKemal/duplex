@@ -29,6 +29,11 @@ impl View {
     /// device's own user (unlike [`member_display_name`], which says "You").
     /// `None` when governance does not know the peer as an active member.
     pub(super) fn member_name(&self, peer: PeerId) -> Option<String> {
+        if peer == self.peer
+            && let Some((_, name)) = self.changes.local_member()
+        {
+            return Some(name);
+        }
         self.changes.member_summary(peer).map(|(_, name)| name)
     }
 
