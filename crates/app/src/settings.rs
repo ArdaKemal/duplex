@@ -27,6 +27,8 @@ pub struct AppSettings {
     pub agent_model: Option<String>,
     /// Bearer token for the agent API, when it expects one.
     pub agent_api_key: Option<String>,
+    /// Context window size in tokens (defaults to 32768 when unset).
+    pub agent_context_tokens: Option<u32>,
     /// Whether Duplex checks for new releases automatically in the background.
     pub auto_update: bool,
     /// In-app, system, and per-type notification preferences.
@@ -42,6 +44,7 @@ impl Default for AppSettings {
             agent_base_url: None,
             agent_model: None,
             agent_api_key: None,
+            agent_context_tokens: None,
             auto_update: true,
             notifications: crate::notifications::NotificationSettings::default(),
         }
@@ -66,6 +69,7 @@ impl AppSettings {
             "agent_base_url": self.agent_base_url,
             "agent_model": self.agent_model,
             "agent_api_key": self.agent_api_key,
+            "agent_context_tokens": self.agent_context_tokens,
             "auto_update": self.auto_update,
             "notifications": self.notifications.to_json(),
         });
@@ -95,6 +99,11 @@ impl AppSettings {
             agent_base_url: read_str("agent_base_url"),
             agent_model: read_str("agent_model"),
             agent_api_key: read_str("agent_api_key"),
+            agent_context_tokens: value
+                .get("agent_context_tokens")
+                .and_then(|v| v.as_u64())
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|&n| (4_096..=2_000_000).contains(&n)),
             auto_update: value
                 .get("auto_update")
                 .and_then(|v| v.as_bool())
@@ -183,6 +192,7 @@ pub struct SettingsUi {
     pub agent_base_url: Entity<InputState>,
     pub agent_model: Entity<InputState>,
     pub agent_api_key: Entity<InputState>,
+    pub agent_context_tokens: Entity<InputState>,
     pub error: Option<String>,
     _subs: Vec<Subscription>,
 }
@@ -289,6 +299,16 @@ impl View {
                 s.set_value(agent_key, window, cx);
                 s
             });
+            let agent_ctx = self
+                .app_settings
+                .agent_context_tokens
+                .map(|n| n.to_string())
+                .unwrap_or_default();
+            let agent_ctx = cx.new(|cx| {
+                let mut s = InputState::new(window, cx).placeholder("Auto (or e.g. 32k, 128k)");
+                s.set_value(agent_ctx, window, cx);
+                s
+            });
 
             let s_ui = cx.subscribe_in(&ui_select, window, |this, _, event, _, cx| {
                 if let SelectEvent::Confirm(Some(chosen)) = event {
@@ -320,6 +340,11 @@ impl View {
                     this.save_settings(cx);
                 }
             });
+            let s_agent_ctx = cx.subscribe_in(&agent_ctx, window, |this, _, event, _, cx| {
+                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.save_settings(cx);
+                }
+            });
 
             self.settings = Some(SettingsUi {
                 category: SettingsCategory::default(),
@@ -330,6 +355,7 @@ impl View {
                 agent_base_url: agent_url,
                 agent_model,
                 agent_api_key: agent_key,
+                agent_context_tokens: agent_ctx,
                 error: None,
                 _subs: vec![
                     s_ui,
@@ -338,6 +364,7 @@ impl View {
                     s_agent_url,
                     s_agent_model,
                     s_agent_key,
+                    s_agent_ctx,
                 ],
             });
         }
@@ -728,6 +755,14 @@ impl View {
                             .gap_1()
                             .child(field_label("Agent API key"))
                             .child(Input::new(&ui.agent_api_key).rounded(radius::BUTTON)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(field_label("Context window (tokens)"))
+                            .child(Input::new(&ui.agent_context_tokens).rounded(radius::BUTTON)),
                     ),
                 SettingsCategory::Updates => self.updates_settings_content(cx),
             };
@@ -875,9 +910,23 @@ impl View {
                 return;
             }
         }
+        let agent_context_tokens = match trimmed(&ui.agent_context_tokens.read(cx).value()) {
+            None => None,
+            Some(raw) => match parse_context_tokens(&raw) {
+                Some(n) => Some(n),
+                None => {
+                    ui.error = Some(
+                        "Context window must be between 4096 and 2000000 (e.g. 32k, 128k).".into(),
+                    );
+                    cx.notify();
+                    return;
+                }
+            },
+        };
         self.app_settings.agent_base_url = agent_base_url;
         self.app_settings.agent_model = trimmed(&ui.agent_model.read(cx).value());
         self.app_settings.agent_api_key = trimmed(&ui.agent_api_key.read(cx).value());
+        self.app_settings.agent_context_tokens = agent_context_tokens;
         if let Err(e) = self.app_settings.save(&self.data_dir) {
             ui.error = Some(format!("Failed to save settings: {e}"));
             cx.notify();
@@ -1350,9 +1399,28 @@ pub fn data_dir() -> PathBuf {
     }
 }
 
+/// Parses a context window token count such as `"32768"`, `"32k"`, `"128K"`, or `"1m"`.
+pub(crate) fn parse_context_tokens(raw: &str) -> Option<u32> {
+    let s = raw.trim().to_ascii_lowercase().replace([',', '_'], "");
+    let (digits, mult): (&str, u64) = if let Some(n) = s.strip_suffix('k') {
+        (n, 1024)
+    } else if let Some(n) = s.strip_suffix('m') {
+        (n, 1_000_000)
+    } else {
+        (s.as_str(), 1)
+    };
+    let base: u64 = digits.trim().parse().ok()?;
+    let total = base.checked_mul(mult)?;
+    if (4_096..=2_000_000).contains(&total) {
+        u32::try_from(total).ok()
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::AppSettings;
+    use super::{AppSettings, parse_context_tokens};
     use std::fs;
 
     #[::core::prelude::v1::test]
@@ -1369,6 +1437,7 @@ mod tests {
             agent_base_url: Some("http://127.0.0.1:8080/v1".into()),
             agent_model: Some("local-model".into()),
             agent_api_key: Some("secret".into()),
+            agent_context_tokens: Some(131_072),
             auto_update: false,
             notifications: crate::notifications::NotificationSettings {
                 in_app: true,
@@ -1396,6 +1465,10 @@ mod tests {
             AppSettings::default()
         );
         assert_eq!(AppSettings::parse("not json"), AppSettings::default());
+        assert_eq!(parse_context_tokens("32k"), Some(32_768));
+        assert_eq!(parse_context_tokens("128K"), Some(131_072));
+        assert_eq!(parse_context_tokens("200000"), Some(200_000));
+        assert_eq!(parse_context_tokens("100"), None);
 
         let _ = fs::remove_dir_all(&dir);
     }

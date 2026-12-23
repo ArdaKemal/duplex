@@ -67,6 +67,7 @@ Duplex is organized as a single Cargo workspace:
 | `crates/chat` | Channel and message domain logic |
 | `crates/storage` | Local SQLite persistence, signed replication ledger, and version tracking |
 | `crates/agent` | OpenAI-compatible streaming client for Agent Chat |
+| `crates/update` | Background release checker, Ed25519/SHA-256 verification, and in-place self-updater |
 | `crates/core` | Shared identifiers, types, and rolling logger |
 
 ## Further reading

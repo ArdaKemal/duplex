@@ -8,6 +8,7 @@ mod versions;
 pub use governance::PendingJoinRequest;
 pub use images::ChatImage;
 pub use ledger::Moved;
+pub use merge::FileBaseRecord;
 pub use projects::{FileConflict, ProjectFile, ProjectFileRecord};
 pub use reconcile::{Recorded, Resolution};
 pub use versions::Clock;
@@ -61,6 +62,10 @@ fn ensure_project_meta_columns(db: &Connection) -> Result<()> {
              stamp INTEGER NOT NULL DEFAULT 0,
              deleted INTEGER NOT NULL DEFAULT 0,
              deleted_stamp INTEGER NOT NULL DEFAULT 0
+         );
+         CREATE TABLE IF NOT EXISTS local_state (
+             key TEXT PRIMARY KEY NOT NULL,
+             value TEXT NOT NULL
          );",
     )?;
     let channel_columns: Vec<String> = {
@@ -196,6 +201,25 @@ impl WorkspaceStore {
     }
     pub fn peer(&self) -> PeerId {
         self.peer
+    }
+    pub fn db_path(&self) -> Option<&Path> {
+        self.db.path().filter(|p| !p.is_empty()).map(Path::new)
+    }
+
+    pub fn get_local_state(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .query_row("SELECT value FROM local_state WHERE key=?1", [key], |r| r.get(0))
+            .optional()?)
+    }
+
+    pub fn set_local_state(&self, key: &str, value: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO local_state(key, value) VALUES(?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
     }
 
     pub fn create_project(&mut self, name: &str) -> Result<ChannelId> {

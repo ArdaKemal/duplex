@@ -2,6 +2,7 @@
 use super::ledger::{Entry, Ledger, normalize};
 use super::versions::Version;
 use super::{WorkspaceStore, Clock, Error, ProjectFile, Result};
+use duplex_core::ProjectId;
 use duplex_files::{
     ApplyOutcome, Hash, Store, apply_atomic_bytes,
     diff::{self, Comparison, MAX_DIFF_BYTES, Merge},
@@ -62,7 +63,33 @@ struct Inputs {
     remote: Vec<u8>,
 }
 
+/// One recorded common ancestor revision from `file_bases`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileBaseRecord {
+    pub id: i64,
+    pub hash: Hash,
+    pub size: u64,
+    pub clock: String,
+}
+
 impl WorkspaceStore {
+    /// Returns the most recently recorded base revisions for a project file, newest first.
+    pub fn file_bases(&self, project: ProjectId, path: &str, limit: u32) -> Result<Vec<FileBaseRecord>> {
+        let path = normalize(path)?;
+        let mut stmt = self.db.prepare(
+            "SELECT id, hash, size, clock FROM file_bases WHERE project=?1 AND path=?2 ORDER BY id DESC LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(params![project.0, path, limit], |r| {
+            Ok(FileBaseRecord {
+                id: r.get(0)?,
+                hash: Hash::from_bytes(r.get(1)?),
+                size: r.get(2)?,
+                clock: r.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     fn merge_inputs(&self, file: &ProjectFile) -> Result<Option<Inputs>> {
         let path = normalize(&file.path)?;
         let remote = file.conflict.as_ref().ok_or(Error::Changed)?;

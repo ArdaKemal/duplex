@@ -69,6 +69,9 @@ struct View {
     opening_file: Option<(ProjectId, String)>,
     /// Away while a job uses it.
     db: Option<Chat>,
+    db_path: Option<std::path::PathBuf>,
+    /// Unix timestamp of when this workspace was previously active.
+    last_online_at: Option<i64>,
     waiting: std::collections::VecDeque<jobs::Job>,
     pending_refresh: bool,
     channels: Vec<Channel>,
@@ -175,6 +178,14 @@ impl View {
         let (scan_tx, scan_rx) = async_channel::unbounded();
         let workspace_id = db.workspace().0;
         let peer = db.peer();
+        let db_path = db.db_path().map(std::path::Path::to_path_buf);
+        let last_online_at = db
+            .get_local_state("last_online_at")
+            .ok()
+            .flatten()
+            .and_then(|s| s.parse::<i64>().ok());
+        let now_ts = chrono::Utc::now().timestamp();
+        let _ = db.set_local_state("last_online_at", &now_ts.to_string());
         let notifications = notifications::Notifications::new(
             db.latest_seq().unwrap_or(0),
             &changes,
@@ -182,7 +193,7 @@ impl View {
         );
         let mut sync = project_sync::ProjectSync::new(snapshot, watch_tx, scan_tx);
         let watch_err = sync.sync_watchers();
-        let agent_chat = agent_chat::AgentChatUi::new(window, cx);
+        let agent_chat = agent_chat::AgentChatUi::new(workspace_id, &data_dir, window, cx);
         let mut view = Self {
             screen: Screen::Board,
             panes: panes::PaneState::default(),
@@ -211,6 +222,8 @@ impl View {
             workspace_id,
 
             db: Some(db),
+            db_path,
+            last_online_at,
             waiting: Default::default(),
             pending_refresh: false,
             active: channels[0].id,
@@ -324,6 +337,15 @@ impl View {
             })
             .ok();
         }));
+    }
+}
+
+impl Drop for View {
+    fn drop(&mut self) {
+        if let Some(db) = self.db.as_ref() {
+            let now = chrono::Utc::now().timestamp();
+            let _ = db.set_local_state("last_online_at", &now.to_string());
+        }
     }
 }
 

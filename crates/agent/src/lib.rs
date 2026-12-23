@@ -9,7 +9,10 @@
 //! `stream: true` returns server-sent events (`data: {...}` chunks ending in
 //! `data: [DONE]`); a JSON reply is returned whole.
 
+mod probe;
 mod sse;
+
+pub use probe::detect_context_tokens;
 
 use anyhow::{Result, anyhow, bail, ensure};
 use std::io::Read;
