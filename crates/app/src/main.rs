@@ -95,6 +95,8 @@ struct View {
     /// The chat history scrollbar, kept separate so its scroll notifications
     /// do not re-render the whole view (see `chat::ScrollbarView`).
     scrollbar: Entity<chat::ScrollbarView>,
+    structured_scrollbar: Entity<chat::ScrollbarView>,
+    files_scrollbar: Entity<chat::ScrollbarView>,
     /// Last seen sendability of the composer, so typing only re-renders the
     /// root view when the submit button actually flips between states.
     composer_empty: bool,
@@ -120,6 +122,18 @@ impl View {
         let scroll = ScrollHandle::new();
         scroll.scroll_to_bottom();
         let scrollbar = cx.new(|_| chat::ScrollbarView::new(scroll.clone(), "chat-scrollbar"));
+        let structured_scroll = ScrollHandle::new();
+        let structured_scrollbar = cx.new(|_| {
+            chat::ScrollbarView::with_axis(
+                structured_scroll.clone(),
+                "structured-scrollbar",
+                gpui_component::scroll::ScrollbarAxis::Both,
+            )
+        });
+        let board_ui = board::BoardUi::default();
+        let files_scrollbar = cx.new(|_| {
+            chat::ScrollbarView::uniform(board_ui.files_scroll(), "project-files-scrollbar")
+        });
         let input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(format!("Message #{}", channels[0].name))
         });
@@ -205,13 +219,15 @@ impl View {
             notifications,
             sending: Default::default(),
             scroll,
-            structured_scroll: ScrollHandle::new(),
+            structured_scroll,
             scrollbar,
+            structured_scrollbar,
+            files_scrollbar,
             composer_empty: true,
             creation: None,
             files: files::Files::new(db.files.clone()),
             sync,
-            board_ui: board::BoardUi::default(),
+            board_ui,
             users_ui: users::UsersUi::default(),
             settings: None,
             app_settings,
@@ -249,12 +265,19 @@ impl View {
                 let version = release.version.to_string();
                 view.notify_update_available(&version, window, cx);
             }
-            cx.observe_in(&updater, window, |view, updater, window, cx| {
-                if let update::UpdateStatus::Available(release) = &updater.read(cx).status {
+            let mut had_update = updater.read(cx).available_release().is_some();
+            cx.observe_in(&updater, window, move |view, updater, window, cx| {
+                let status = &updater.read(cx).status;
+                if let update::UpdateStatus::Available(release) = status {
                     let version = release.version.to_string();
                     view.notify_update_available(&version, window, cx);
                 }
-                cx.notify();
+                let has_update = updater.read(cx).available_release().is_some();
+                let badge_changed = has_update != had_update;
+                had_update = has_update;
+                if view.screen == Screen::Settings || badge_changed {
+                    cx.notify();
+                }
             })
             .detach();
         }
@@ -324,16 +347,27 @@ impl View {
     }
 
     fn schedule_typing_tick(&mut self, cx: &mut Context<Self>) {
-        if self.changes.typing(self.typing_topic(self.active)).is_empty() {
+        // Sleep until the indicator actually expires instead of forcing a
+        // full re-render every second while a peer types. Refresh frames
+        // and joins/leaves already re-render through Presence transitions.
+        let topic = self.typing_topic(self.active);
+        let Some(deadline) = self.changes.typing_deadline(topic) else {
             self.typing_tick = None;
             return;
-        }
+        };
+        let count = self.changes.typing(topic).len();
+        let wait = deadline.saturating_duration_since(std::time::Instant::now())
+            + std::time::Duration::from_millis(10);
         let executor = cx.background_executor().clone();
         self.typing_tick = Some(cx.spawn(async move |weak, cx| {
-            executor.timer(std::time::Duration::from_secs(1)).await;
+            executor.timer(wait).await;
             weak.update(cx, |v, cx| {
                 v.schedule_typing_tick(cx);
-                cx.notify();
+                let now_count = v.changes.typing(v.typing_topic(v.active)).len();
+                // Notify if everyone stopped or at least one peer expired.
+                if v.typing_tick.is_none() || now_count != count {
+                    cx.notify();
+                }
             })
             .ok();
         }));

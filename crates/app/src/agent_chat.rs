@@ -428,7 +428,12 @@ impl View {
             })
             .detach();
         cx.spawn_in(window, async move |weak, cx| {
-            while let Ok(update) = rx.recv().await {
+            while let Ok(first) = rx.recv().await {
+                let mut batch = vec![first];
+                while let Ok(more) = rx.try_recv() {
+                    batch.push(more);
+                }
+                let mut only_deltas = true;
                 let res = weak.update_in(cx, |view, window, cx| {
                     let is_current = view
                         .agent_chat
@@ -438,70 +443,90 @@ impl View {
                     if !is_current {
                         return;
                     }
-                    match update {
-                        AgentUpdate::DetectedContext(key, tokens) => {
-                            view.agent_chat.detected_context.insert(key, tokens);
-                        }
-                        AgentUpdate::Status(label) => {
-                            if let Some(req) = view.agent_chat.in_flight.as_mut() {
-                                req.status = Some(label);
+                    let mut notify = false;
+                    for update in batch {
+                        match update {
+                            AgentUpdate::DetectedContext(key, tokens) => {
+                                view.agent_chat.detected_context.insert(key, tokens);
                             }
-                            view.agent_chat.scroll.scroll_to_bottom();
-                            cx.notify();
-                        }
-                        AgentUpdate::Delta(text) => {
-                            if let Some(req) = view.agent_chat.in_flight.as_mut() {
-                                req.status = None;
-                            }
-                            if let Some(last) = view.agent_chat.messages_mut(scope_key).last_mut() {
-                                last.body.push_str(&text);
-                            }
-                            view.agent_chat.scroll.scroll_to_bottom();
-                            cx.notify();
-                        }
-                        AgentUpdate::Done => {
-                            view.agent_chat.in_flight = None;
-                            let preview = if let Some(last) =
-                                view.agent_chat.messages_mut(scope_key).last_mut()
-                            {
-                                if last.kind == AgentMessageKind::Agent && last.body.is_empty() {
-                                    last.body = "(the agent returned no answer)".into();
+                            AgentUpdate::Status(label) => {
+                                only_deltas = false;
+                                if let Some(req) = view.agent_chat.in_flight.as_mut() {
+                                    req.status = Some(label);
                                 }
-                                last.body.clone()
-                            } else {
-                                String::new()
-                            };
-                            view.persist_agent_history(cx);
-                            view.notify_agent_result(scope_key, true, &preview, window, cx);
-                            cx.notify();
-                        }
-                        AgentUpdate::Failed(message) => {
-                            view.agent_chat.in_flight = None;
-                            let summary = message.clone();
-                            let bucket = view.agent_chat.messages_mut(scope_key);
-                            match bucket.last_mut() {
-                                Some(last)
-                                    if last.kind == AgentMessageKind::Agent
-                                        && last.body.is_empty() =>
+                                view.agent_chat.scroll.scroll_to_bottom();
+                                notify = true;
+                            }
+                            AgentUpdate::Delta(text) => {
+                                if let Some(req) = view.agent_chat.in_flight.as_mut() {
+                                    req.status = None;
+                                }
+                                if let Some(last) =
+                                    view.agent_chat.messages_mut(scope_key).last_mut()
                                 {
-                                    last.kind = AgentMessageKind::Error;
-                                    last.body = message;
+                                    last.body.push_str(&text);
                                 }
-                                _ => {
-                                    bucket.push(AgentMessage {
-                                        kind: AgentMessageKind::Error,
-                                        body: message,
-                                    });
-                                }
+                                view.agent_chat.scroll.scroll_to_bottom();
+                                notify = true;
                             }
-                            view.persist_agent_history(cx);
-                            view.notify_agent_result(scope_key, false, &summary, window, cx);
-                            cx.notify();
+                            AgentUpdate::Done => {
+                                only_deltas = false;
+                                view.agent_chat.in_flight = None;
+                                let preview = if let Some(last) =
+                                    view.agent_chat.messages_mut(scope_key).last_mut()
+                                {
+                                    if last.kind == AgentMessageKind::Agent
+                                        && last.body.is_empty()
+                                    {
+                                        last.body = "(the agent returned no answer)".into();
+                                    }
+                                    last.body.clone()
+                                } else {
+                                    String::new()
+                                };
+                                view.persist_agent_history(cx);
+                                view.notify_agent_result(scope_key, true, &preview, window, cx);
+                                notify = true;
+                            }
+                            AgentUpdate::Failed(message) => {
+                                only_deltas = false;
+                                view.agent_chat.in_flight = None;
+                                let summary = message.clone();
+                                let bucket = view.agent_chat.messages_mut(scope_key);
+                                match bucket.last_mut() {
+                                    Some(last)
+                                        if last.kind == AgentMessageKind::Agent
+                                            && last.body.is_empty() =>
+                                    {
+                                        last.kind = AgentMessageKind::Error;
+                                        last.body = message;
+                                    }
+                                    _ => {
+                                        bucket.push(AgentMessage {
+                                            kind: AgentMessageKind::Error,
+                                            body: message,
+                                        });
+                                    }
+                                }
+                                view.persist_agent_history(cx);
+                                view.notify_agent_result(scope_key, false, &summary, window, cx);
+                                notify = true;
+                            }
                         }
+                    }
+                    if notify {
+                        cx.notify();
                     }
                 });
                 if res.is_err() {
                     break;
+                }
+                // Pace streaming token redraws to ~30 fps so fast models don't
+                // rebuild the entire window on every SSE chunk.
+                if only_deltas {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(33))
+                        .await;
                 }
             }
         })

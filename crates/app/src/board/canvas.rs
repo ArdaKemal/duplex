@@ -595,9 +595,9 @@ impl View {
                     cx.stop_propagation();
                 }),
             )
-            .on_click(cx.listener(move |v, _, _, cx| {
+            .on_click(cx.listener(move |v, _, w, cx| {
                 if !std::mem::take(&mut v.board_ui.graph.panned) {
-                    v.select_board_project(pid, cx);
+                    v.select_board_project(pid, w, cx);
                 }
             }));
 
@@ -825,7 +825,7 @@ pub(crate) fn project_menu(
             v.jump_project_chat(project, w, cx)
         }))
         .item(menu_item(ICON_PLUS, "New file", view, move |v, w, cx| {
-            v.select_board_project(project, cx);
+            v.select_board_project(project, w, cx);
             v.toggle_create_file(project, w, cx);
         }))
         .item(menu_item(ICON_EDIT, "Rename", view, move |v, w, cx| {
@@ -850,7 +850,7 @@ pub(crate) fn project_menu(
             view,
             move |v, w, cx| {
                 if let Some(exclusions) = v.sync.project(project).map(|p| p.exclusions.clone()) {
-                    v.select_board_project(project, cx);
+                    v.select_board_project(project, w, cx);
                     v.toggle_edit_exclusions(project, exclusions, w, cx);
                 }
             },

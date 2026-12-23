@@ -39,6 +39,8 @@ pub struct Images {
     slots: Arc<async_lock::Semaphore>,
     pub lightbox: Option<PathBuf>,
     peers: HashSet<PeerId>,
+    /// Attachment hashes covered by the last source probe.
+    probed: HashSet<Hash>,
     sources: Option<Task<()>>,
 }
 
@@ -50,6 +52,7 @@ impl Images {
             slots: Arc::new(async_lock::Semaphore::new(3)),
             lightbox: None,
             peers: HashSet::new(),
+            probed: HashSet::new(),
             sources: None,
         }
     }
@@ -200,9 +203,16 @@ impl View {
             wanted.extend(message.attachments.iter().map(|a| a.hash));
             wanted.extend(message.images.iter().map(ChatImage::digest));
         }
-        let hashes: Vec<_> = wanted.into_iter().collect();
+        let peers: HashSet<PeerId> = self.changes.online_peers().into_iter().collect();
+        // Refreshes re-probe on every load; skip when the same peers were
+        // already asked about exactly these hashes.
+        if peers == self.images.peers && wanted == self.images.probed {
+            return;
+        }
+        let hashes: Vec<_> = wanted.clone().into_iter().collect();
         let changes = self.changes.clone();
-        self.images.peers = changes.online_peers().into_iter().collect();
+        self.images.peers = peers;
+        self.images.probed = wanted;
         if hashes.is_empty() || self.images.peers.is_empty() {
             self.images.sources = None;
             return;

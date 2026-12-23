@@ -1,7 +1,7 @@
 use super::*;
 use crate::{board::categorize_file, design::*};
 use duplex_files::Hash;
-use gpui_component::scroll::{ScrollbarAxis, ScrollableElement};
+use gpui_component::scroll::ScrollbarAxis;
 use std::path::Path;
 
 pub(crate) const MAX_PREVIEW_BYTES: u64 = 4 * 1024 * 1024;
@@ -78,6 +78,8 @@ pub struct Inspector {
     /// Both-axis scroll state for the panel body, so its scrollbars (and the
     /// sideways range of a wide table) come from one tracked handle.
     pub scroll: ScrollHandle,
+    /// Own-entity scrollbar so scroll/fade ticks do not rebuild the whole view.
+    pub scrollbar: Entity<crate::chat::ScrollbarView>,
 }
 
 fn parse_delimited(input: &str, delim: u8) -> Data {
@@ -474,11 +476,20 @@ impl View {
             return;
         };
         if size > MAX_PREVIEW_BYTES {
+            let scroll = ScrollHandle::new();
+            let scrollbar = cx.new(|_| {
+                crate::chat::ScrollbarView::with_axis(
+                    scroll.clone(),
+                    "inspector-scrollbar",
+                    ScrollbarAxis::Both,
+                )
+            });
             self.inspector = Some(Inspector {
                 name,
                 format,
                 state: State::Error("File exceeds 4 MiB preview limit".into()),
-                scroll: ScrollHandle::new(),
+                scroll,
+                scrollbar,
             });
             cx.notify();
             return;
@@ -507,11 +518,20 @@ impl View {
             })
             .ok();
         });
+        let scroll = ScrollHandle::new();
+        let scrollbar = cx.new(|_| {
+            crate::chat::ScrollbarView::with_axis(
+                scroll.clone(),
+                "inspector-scrollbar",
+                ScrollbarAxis::Both,
+            )
+        });
         self.inspector = Some(Inspector {
             name,
             format,
             state: State::Loading { _job: task },
-            scroll: ScrollHandle::new(),
+            scroll,
+            scrollbar,
         });
         cx.notify();
     }
@@ -585,7 +605,7 @@ impl View {
                                 .p_4()
                                 .child(content),
                         )
-                        .scrollbar(&inspector.scroll, ScrollbarAxis::Both),
+                        .child(inspector.scrollbar.clone()),
                 )
                 .into_any_element(),
         )

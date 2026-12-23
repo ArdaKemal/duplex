@@ -120,10 +120,15 @@ impl View {
     fn editor_modified(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ed) = self.editor.as_mut() else { return };
         ed.revision += 1;
+        // The toolbar only changes on the clean -> unsaved transition, so
+        // later keystrokes must not force a full window re-render.
+        let became_dirty = !ed.dirty;
         ed.dirty = true;
         ed.decorate(cx);
         self.check_editor_hash(window, cx);
-        cx.notify();
+        if became_dirty {
+            cx.notify();
+        }
     }
 
     pub(super) fn check_editor_hash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -139,19 +144,26 @@ impl View {
                 let Some(ed) = view.editor.as_mut().filter(|ed| {
                     ed.state.entity_id() == opened && ed.revision == revision && !ed.saving
                 }) else { return };
-                ed.dirty = hash != ed.saved_hash;
-                if ed.dirty && let Some(file) = view.sync.file(ed.project_id, &ed.path)
+                let was_dirty = ed.dirty;
+                let mut dirty = hash != ed.saved_hash;
+                ed.dirty = dirty;
+                if dirty && let Some(file) = view.sync.file(ed.project_id, &ed.path)
                     && file.hash == hash && !file.deleted && file.conflict.is_none()
                 {
                     if file.cached {
                         ed.saved_hash = hash;
                         ed.document.saved(*hash.as_bytes());
                         ed.dirty = false;
+                        dirty = false;
                     } else if file.base_hash == Some(ed.saved_hash) {
                         view.save_editor(window, cx);
                     }
                 }
-                cx.notify();
+                // save_editor notifies on its own; only the dirty flip
+                // itself needs a render here.
+                if dirty != was_dirty {
+                    cx.notify();
+                }
             }).ok();
         }));
     }
@@ -196,6 +208,9 @@ impl View {
         if modified {
             ed.expire_highlights(cx);
             self.editor_modified(window, cx);
+            // Local keystrokes skip full redraws once dirty, but remote edits
+            // move peer carets/labels (snapshotted in View::render) and may set errors.
+            cx.notify();
         } else if updated {
             ed.decorate(cx);
             cx.notify();

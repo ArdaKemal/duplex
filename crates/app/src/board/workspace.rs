@@ -2,10 +2,7 @@
 
 use super::*;
 use duplex_chat::{ProjectFile, Resolution};
-use gpui_component::{
-    menu::{ContextMenuExt, PopupMenu},
-    scroll::ScrollableElement,
-};
+use gpui_component::menu::{ContextMenuExt, PopupMenu};
 use std::{ops::Range, path::Path};
 
 /// Below this pane width, rows hide size and hash columns to keep names readable.
@@ -26,7 +23,7 @@ pub struct RowCache {
     key: Option<(u64, ProjectId, Option<FileCategory>)>,
     rows: Vec<Row>,
     counts: [usize; FileCategory::ALL.len()],
-    scroll: UniformListScrollHandle,
+    pub(super) scroll: UniformListScrollHandle,
 }
 
 impl RowCache {
@@ -497,7 +494,7 @@ impl View {
             .flex_1()
             .min_h_0()
             .child(rows)
-            .vertical_scrollbar(&cache.scroll)
+            .child(self.files_scrollbar.clone())
             .into_any_element()
     }
 

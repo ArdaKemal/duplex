@@ -33,11 +33,8 @@ impl Workspaces {
         let name = v.sync.workspace_name.clone();
         let current = self.active == Some(index);
         let identity = project_identity(&name);
-        let state = v.changes.workspace_state();
-        let member = state
-            .as_ref()
-            .and_then(|s| s.member_by_device(&v.changes.local_public_key()?))
-            .or(session.offline_member.as_ref());
+        let local_member = v.changes.local_member_info();
+        let member = local_member.as_ref().or(session.offline_member.as_ref());
         let byline = member
             .map(|m| {
                 let role = match m.role {
@@ -64,25 +61,26 @@ impl Workspaces {
                 .collect::<Vec<_>>()
                 .join("   ·   ")
         };
-        let (people, presence) = if let Some(state) = &state {
-            let peers: HashSet<_> = v.changes.online_peers().into_iter().collect();
-            let mut total = 0;
-            let mut online = 0;
-            for person in state.members.values().filter(|m| m.active && !m.is_replicant()) {
-                total += 1;
-                if member.is_some_and(|me| me.user_id == person.user_id)
-                    || person
-                        .devices
-                        .values()
-                        .any(|d| d.active && peers.contains(&d.public_key.peer_id()))
-                {
-                    online += 1;
+        let peers: HashSet<_> = v.changes.online_peers().into_iter().collect();
+        let (people, presence) = v
+            .changes
+            .with_workspace_state(|state| {
+                let mut total = 0;
+                let mut online = 0;
+                for person in state.members.values().filter(|m| m.active && !m.is_replicant()) {
+                    total += 1;
+                    if member.is_some_and(|me| me.user_id == person.user_id)
+                        || person
+                            .devices
+                            .values()
+                            .any(|d| d.active && peers.contains(&d.public_key.peer_id()))
+                    {
+                        online += 1;
+                    }
                 }
-            }
-            (count(total, "member"), Some(format!("{online} online")))
-        } else {
-            ("Offline".to_owned(), None)
-        };
+                (count(total, "member"), Some(format!("{online} online")))
+            })
+            .unwrap_or_else(|| ("Offline".to_owned(), None));
         let label = format!("{} {name}", if current { "Return to" } else { "Open" });
         let session_id = session.id;
         let saving = self.saving;

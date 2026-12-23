@@ -201,11 +201,19 @@ impl Updater {
 
         executor
             .spawn(async move {
+                let mut last_step = None;
                 let res = duplex_update::install_and_relaunch(
                     &release,
                     &cache_dir,
                     |downloaded, total| {
-                        let _ = prog_tx.try_send((downloaded, total));
+                        let step = match total {
+                            Some(t) if t > 0 => downloaded.saturating_mul(100) / t,
+                            _ => downloaded / (64 * 1024),
+                        };
+                        if last_step != Some(step) {
+                            last_step = Some(step);
+                            let _ = prog_tx.try_send((downloaded, total));
+                        }
                     },
                 );
                 drop(prog_tx);

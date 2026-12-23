@@ -9,8 +9,8 @@ use join::JoinWireReply;
 use super::*;
 use async_channel::Sender;
 use duplex_governance::{
-    Action, Event, InviteCode, Ledger, LinkCode, Permissions, PublicKey, UserId, WorkspaceState,
-    hash_link_token, unix_now,
+    Action, Event, InviteCode, Ledger, LinkCode, MemberInfo, Permissions, PublicKey, UserId,
+    WorkspaceState, hash_link_token, unix_now,
 };
 use duplex_storage::PendingJoinRequest;
 use serde::{Deserialize, Serialize};
@@ -164,6 +164,69 @@ impl Node {
 
     pub(crate) fn workspace_state(&self) -> WorkspaceState {
         self.gov.ledger.read().unwrap().state().clone()
+    }
+
+    /// One member lookup under a single lock, cloning only the two fields
+    /// callers display. Render paths resolve names per row, so these must
+    /// never clone the whole state the way [`Self::workspace_state`] does.
+    pub(crate) fn member_summary(&self, peer: PeerId) -> Option<(UserId, String)> {
+        let ledger = self.gov.ledger.read().unwrap();
+        ledger
+            .state()
+            .member_by_peer(peer)
+            .map(|m| (m.user_id, m.display_name.clone()))
+    }
+
+    pub(crate) fn local_member(&self) -> Option<(UserId, String)> {
+        let ledger = self.gov.ledger.read().unwrap();
+        let state = ledger.state();
+        let uid = state.user_for_device(&self.identity.public_key())?;
+        state.member(&uid).map(|m| (uid, m.display_name.clone()))
+    }
+
+    pub(crate) fn local_member_info(&self) -> Option<MemberInfo> {
+        let ledger = self.gov.ledger.read().unwrap();
+        ledger
+            .state()
+            .member_by_device(&self.identity.public_key())
+            .cloned()
+    }
+
+    pub(crate) fn active_member_user_ids(&self) -> Vec<UserId> {
+        self.gov
+            .ledger
+            .read()
+            .unwrap()
+            .state()
+            .active_members()
+            .iter()
+            .map(|m| m.user_id)
+            .collect()
+    }
+
+    pub(crate) fn can_accept_device(&self) -> bool {
+        let ledger = self.gov.ledger.read().unwrap();
+        ledger
+            .state()
+            .can_accept_device(&self.identity.public_key())
+    }
+
+    /// Runs `f` against the live state without cloning it. `f` must be
+    /// cheap and must not call back into governance.
+    pub(crate) fn with_workspace_state<R>(
+        &self,
+        f: impl FnOnce(&WorkspaceState) -> R,
+    ) -> R {
+        let ledger = self.gov.ledger.read().unwrap();
+        f(ledger.state())
+    }
+
+    pub(crate) fn pending_request_count(&self) -> usize {
+        self.gov.pending.read().unwrap().len()
+    }
+
+    pub(crate) fn pending_link_request_count(&self) -> usize {
+        self.gov.pending_links.read().unwrap().len()
     }
 
     pub(crate) fn pending_requests(&self) -> Vec<PendingJoinRequest> {

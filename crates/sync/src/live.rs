@@ -56,7 +56,13 @@ impl Changes {
     }
 
     pub async fn set_activity(&self, activity: PeerActivity) {
-        *self.live.local.write().unwrap() = activity.clone();
+        {
+            let mut local = self.live.local.write().unwrap();
+            if *local == activity {
+                return;
+            }
+            *local = activity.clone();
+        }
         let peers: Vec<Connection> = self
             .peers
             .connections
@@ -180,13 +186,18 @@ impl Node {
                         continue;
                     };
                     if let Ok(activity) = serde_json::from_slice::<PeerActivity>(&buf) {
-                        self.changes
-                            .live
-                            .peers
-                            .write()
-                            .unwrap()
-                            .insert(peer, activity);
-                        (self.received)(Update::Presence);
+                        let changed = {
+                            let mut peers = self.changes.live.peers.write().unwrap();
+                            if peers.get(&peer) == Some(&activity) {
+                                false
+                            } else {
+                                peers.insert(peer, activity);
+                                true
+                            }
+                        };
+                        if changed {
+                            (self.received)(Update::Presence);
+                        }
                     }
                 }
                 channel::LIVE_EDIT => {

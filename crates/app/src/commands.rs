@@ -76,6 +76,7 @@ impl View {
                 self.stop_typing(cx);
                 self.screen = Screen::Board;
                 self.panes.active = panes::Pane::L0;
+                self.sync_project_chat_detail(window, cx);
                 self.broadcast_activity(cx);
             }
             Command::ShowUsers => {
@@ -121,7 +122,12 @@ impl View {
             Command::Create => self.create(window, cx),
             Command::Delete(message) => self.delete(message, window, cx),
             Command::Older => self.load_older(window, cx),
-            Command::Refresh => self.refresh(window, cx),
+            Command::Refresh => {
+                // The background DB load notifies when it finishes; notifying
+                // here would only redraw stale state (or a no-op queue mark).
+                self.refresh(window, cx);
+                return;
+            }
         }
         cx.notify();
     }
@@ -229,7 +235,12 @@ impl View {
         );
     }
 
-    fn open_channel(&mut self, channel: ChannelId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_channel(
+        &mut self,
+        channel: ChannelId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.stop_typing(cx);
         self.opening = Some(channel);
         self.reset_composer(Mode::Send, window, cx);

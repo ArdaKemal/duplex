@@ -31,6 +31,12 @@ pub struct BoardUi {
     rows: RowCache,
 }
 
+impl BoardUi {
+    pub fn files_scroll(&self) -> UniformListScrollHandle {
+        self.rows.scroll.clone()
+    }
+}
+
 impl View {
     /// People working in `project` right now, with the local user first.
     fn working_peers(&self, project: &Project) -> Vec<PeerId> {
@@ -83,14 +89,12 @@ impl View {
             }
         }
         let mut known = self.sync.known_peers.clone();
-        if let Some(ws) = self.changes.workspace_state() {
-            let local_uid = self.changes.local_user_id();
-            for m in ws.active_members() {
-                if local_uid != Some(m.user_id) {
-                    let pid = m.user_id.peer_id();
-                    if !known.contains(&pid) {
-                        known.push(pid);
-                    }
+        let local_uid = self.changes.local_user_id();
+        for uid in self.changes.active_member_user_ids() {
+            if local_uid != Some(uid) {
+                let pid = uid.peer_id();
+                if !known.contains(&pid) {
+                    known.push(pid);
                 }
             }
         }
@@ -154,7 +158,7 @@ impl View {
             return;
         };
         let current = found.name.clone();
-        self.select_board_project(project, cx);
+        self.select_board_project(project, window, cx);
         let input = cx.new(|cx| {
             let mut s = InputState::new(window, cx).placeholder("Project name");
             s.set_value(current, window, cx);
@@ -427,7 +431,44 @@ impl View {
         cx.notify();
     }
 
-    pub fn select_board_project(&mut self, project: ProjectId, cx: &mut Context<Self>) {
+    pub(super) fn sync_project_chat_detail(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.panes.detail != Some(Detail::Chat) {
+            return;
+        }
+        let Some(pid) = self.sync.selected else {
+            return;
+        };
+        let target = self.target();
+        let belongs = self
+            .channels
+            .iter()
+            .find(|c| c.id == target)
+            .is_some_and(|c| c.project == Some(pid));
+        if belongs {
+            self.clear_channel_notification(target, cx);
+            return;
+        }
+        if let Some(ch) = self
+            .channels
+            .iter()
+            .find(|c| c.project == Some(pid) && c.is_default)
+            .map(|c| c.id)
+        {
+            self.open_channel(ch, window, cx);
+            self.clear_channel_notification(ch, cx);
+        }
+    }
+
+    pub fn select_board_project(
+        &mut self,
+        project: ProjectId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.screen = Screen::Board;
         let changed = self.sync.selected != Some(project);
         if changed {
@@ -444,6 +485,7 @@ impl View {
             }
         }
         self.panes.active = Pane::L1;
+        self.sync_project_chat_detail(window, cx);
         if changed {
             self.broadcast_activity(cx);
         }
@@ -602,6 +644,8 @@ impl View {
                         }
                         v.panes.detail = Some(Detail::Chat);
                         v.panes.active = Pane::L2;
+                        let target = v.target();
+                        v.clear_channel_notification(target, cx);
                         cx.notify();
                     }),
                 ),

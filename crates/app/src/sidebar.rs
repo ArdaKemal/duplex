@@ -131,8 +131,8 @@ impl View {
                     })
                     .child({
                         let active = active_item == SidebarActive::Users;
-                        let pending = self.changes.pending_requests().len()
-                            + self.changes.pending_link_requests().len();
+                        let pending = self.changes.pending_request_count()
+                            + self.changes.pending_link_request_count();
                         nav_item("nav-users", active)
                             .debug_selector(|| "nav-users".into())
                             .on_click(cx.listener(|v, _, w, cx| v.run(Command::ShowUsers, w, cx)))
@@ -208,6 +208,7 @@ impl View {
                 .into_any_element();
         }
         let view = cx.weak_entity();
+        let unread = self.notifications.unread_count(id);
         let row = nav_item(("channel", id.0.as_u128() as u64), active)
             .on_click(cx.listener(move |v, _, w, cx| v.run(Command::Select(id), w, cx)))
             .child(nav_icon(ICON_HASH, active))
@@ -217,7 +218,8 @@ impl View {
                     .min_w_0()
                     .truncate()
                     .child(channel.name.clone()),
-            );
+            )
+            .when(unread > 0, |row| row.child(unread_indicator(unread)));
         // The workspace default keeps the name peers identify it by.
         if channel.is_default {
             row.into_any_element()
@@ -239,13 +241,19 @@ impl View {
         let key = project_id.0.as_u128() as u64;
         let active = active_item == SidebarActive::Project(project_id);
         let identity = project_identity(&project.name);
-        let others: Vec<Member> = self
-            .project_members(project)
-            .into_iter()
-            .filter(|m| m.active && m.peer != self.peer)
-            .collect();
+        // Unread messages take the trailing slot over presence, so the
+        // "who is working here" avatars give way to the count.
+        let unread = self.notifications.unread_count(channel.id);
+        let others: Vec<Member> = if unread > 0 {
+            Vec::new()
+        } else {
+            self.project_members(project)
+                .into_iter()
+                .filter(|m| m.active && m.peer != self.peer)
+                .collect()
+        };
         nav_item(("project", key), active)
-            .on_click(cx.listener(move |v, _, _, cx| v.select_board_project(project_id, cx)))
+            .on_click(cx.listener(move |v, _, w, cx| v.select_board_project(project_id, w, cx)))
             .child(icon(identity.icon).color(mix(identity.color, text::muted(), 0.4)))
             .child(
                 div()
@@ -254,6 +262,7 @@ impl View {
                     .truncate()
                     .child(channel.name.clone()),
             )
+            .when(unread > 0, |row| row.child(unread_indicator(unread)))
             .when(!others.is_empty(), |row| {
                 row.child(avatar_stack(
                     ("project-peers", key),
@@ -272,13 +281,8 @@ impl View {
         let active_item = self.sidebar_active();
         let (own_name, identity) = self
             .changes
-            .local_public_key()
-            .and_then(|pk| {
-                self.changes
-                    .workspace_state()?
-                    .member_by_device(&pk)
-                    .map(|m| (m.display_name.clone(), m.user_id.peer_id()))
-            })
+            .local_member()
+            .map(|(uid, name)| (name, uid.peer_id()))
             .unwrap_or_else(|| ("You".to_owned(), self.peer));
         div()
             .id("presence-footer")
@@ -392,6 +396,17 @@ fn logo() -> Div {
 
 fn nav_icon(glyph: Glyph, active: bool) -> Icon {
     icon(glyph).color(if active { accent::base() } else { text::muted() })
+}
+
+fn unread_indicator(unread: usize) -> Div {
+    div()
+        .type_style(Type::Status)
+        .text_color(accent::base())
+        .child(if unread > 99 {
+            "99+".to_owned()
+        } else {
+            unread.to_string()
+        })
 }
 
 fn channel_menu(menu: PopupMenu, channel: ChannelId, view: &WeakEntity<View>) -> PopupMenu {

@@ -134,15 +134,16 @@ impl WorkspaceStore {
         self
     }
 
-    /// Opens an already-initialized workspace database without re-running schema
-    /// checks, migrations, or project folder provisioning.
+    /// Opens an already-initialized workspace database without re-running full
+    /// schema creation or project folder provisioning.
     pub fn open_existing(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
-        let db = Connection::open(path)?;
+        let mut db = Connection::open(path)?;
         db.busy_timeout(std::time::Duration::from_secs(10))?;
         let _ = db.pragma_update(None, "synchronous", "NORMAL");
         db.pragma_update(None, "foreign_keys", true)?;
         ensure_project_meta_columns(&db)?;
+        governance::ensure_tables(&mut db)?;
         let (workspace, peer) = db.query_row("SELECT workspace,peer FROM local", [], |r| {
             Ok((WorkspaceId(r.get(0)?), PeerId(r.get(1)?)))
         })?;
@@ -174,13 +175,14 @@ impl WorkspaceStore {
             )
             .unwrap_or(false);
         let (workspace, peer) = if has_schema {
+            governance::ensure_tables(&mut db)?;
             db.query_row("SELECT workspace,peer FROM local", [], |r| {
                 Ok((WorkspaceId(r.get(0)?), PeerId(r.get(1)?)))
             })?
         } else {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             tx.execute_batch(include_str!("schema.sql"))?;
-            governance::ensure_tables(&tx)?;
+            governance::ensure_tables_in_tx(&tx)?;
             if tx.execute(
                 "INSERT OR IGNORE INTO local VALUES(1,?,?)",
                 params![WorkspaceId::generate().0, PeerId::generate().0],
@@ -466,6 +468,51 @@ mod tests {
         assert!(store.projects()?.is_empty());
         drop(store);
         let _ = std::fs::remove_dir_all(dir);
+        Ok(())
+    }
+
+    #[test]
+    fn pending_join_requests_replicant_column_is_added_to_old_databases() -> Result<()> {
+        for open_via_existing in [false, true] {
+            let dir = std::env::temp_dir().join(format!("duplex-migrate-rep-{}", Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("workspace.db");
+            {
+                let store = WorkspaceStore::open(&path)?;
+                drop(store);
+                let db = Connection::open(&path)?;
+                db.execute_batch(
+                    "DROP TABLE pending_join_requests;
+                     CREATE TABLE pending_join_requests (
+                         pubkey BLOB PRIMARY KEY NOT NULL,
+                         display_name TEXT NOT NULL,
+                         invite_id BLOB NOT NULL,
+                         route_key BLOB NOT NULL CHECK(length(route_key)=32),
+                         requested_at INTEGER NOT NULL
+                     );",
+                )?;
+                // A database from before the governance tables existed has
+                // no user_version stamp, so the gated check runs again.
+                db.pragma_update(None, "user_version", 0)?;
+                db.execute(
+                    "INSERT INTO pending_join_requests(pubkey, display_name, invite_id, route_key, requested_at)
+                     VALUES(?1, 'Bob', ?2, ?3, 123)",
+                    params![[1u8; 32].as_slice(), [2u8; 16].as_slice(), [3u8; 32].as_slice()],
+                )?;
+            }
+
+            let store = if open_via_existing {
+                WorkspaceStore::open_existing(&path)?
+            } else {
+                WorkspaceStore::open(&path)?
+            };
+            let pending = store.pending_join_requests()?;
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].display_name, "Bob");
+            assert!(!pending[0].replicant);
+            drop(store);
+            let _ = std::fs::remove_dir_all(dir);
+        }
         Ok(())
     }
 }

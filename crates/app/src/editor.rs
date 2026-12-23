@@ -10,7 +10,6 @@ use duplex_sync::{LiveDocument, LiveEdit, Operation, PeerActivity, Replacement, 
 use gpui_component::input::{
     Editor, EditorState, InputEditsEvent, RangeDecorationCollection, Redo, Undo,
 };
-use gpui_component::scroll::{ScrollbarAxis, ScrollableElement};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::Path,
@@ -196,7 +195,7 @@ impl View {
                         .p_4()
                         .child(crate::inspector::render_state(state)),
                 )
-                .scrollbar(&self.structured_scroll, ScrollbarAxis::Both)
+                .child(self.structured_scrollbar.clone())
                 .into_any_element()
         } else {
             div()
@@ -270,6 +269,8 @@ impl View {
                                         let text = ed.state.read(cx).text().to_string();
                                         ed.preview = Some(structured_state(&ed.path, &text));
                                         v.structured_scroll = ScrollHandle::new();
+                                        let scroll = v.structured_scroll.clone();
+                                        v.structured_scrollbar.update(cx, |s, _| s.set_scroll(scroll));
                                     }
                                     cx.notify();
                                 }))

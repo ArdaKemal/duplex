@@ -19,23 +19,50 @@ pub(super) enum Request {
 
 impl EventEmitter<Request> for View {}
 
+#[derive(PartialEq, Eq)]
+struct GallerySummary {
+    accessible: bool,
+    sync_revision: u64,
+    channels: usize,
+    online_peers: Vec<PeerId>,
+    members: Option<(usize, Option<(duplex_sync::Role, String)>)>,
+}
+
 struct Session {
     id: Uuid,
     view: Entity<View>,
     connection: Option<network::Connection>,
     offline_member: Option<MemberInfo>,
+    gallery_summary: Option<GallerySummary>,
 }
 
 impl Session {
+    fn gallery_summary(&self, cx: &App) -> GallerySummary {
+        let v = self.view.read(cx);
+        let mut online_peers = v.changes.online_peers();
+        online_peers.sort_by_key(|p| p.0);
+        let local = v.changes.local_member_info().map(|m| (m.role, m.display_name));
+        let members = v.changes.with_workspace_state(|state| {
+            let count = state
+                .members
+                .values()
+                .filter(|m| m.active && !m.is_replicant())
+                .count();
+            (count, local)
+        });
+        GallerySummary {
+            accessible: self.accessible(cx),
+            sync_revision: v.sync.revision,
+            channels: v.channels.len(),
+            online_peers,
+            members,
+        }
+    }
     fn member(&self, cx: &App) -> Option<MemberInfo> {
         if self.connection.is_none() {
             return self.offline_member.clone();
         }
-        let changes = &self.view.read(cx).changes;
-        changes
-            .workspace_state()?
-            .member_by_device(&changes.local_public_key()?)
-            .cloned()
+        self.view.read(cx).changes.local_member_info()
     }
 
     fn accessible(&self, cx: &App) -> bool {
@@ -247,8 +274,14 @@ impl Workspaces {
             {
                 host.active = None;
                 host.browse(window, cx);
-            } else if host.gallery {
-                cx.notify();
+            } else if host.gallery
+                && let Some(session) = host.sessions.iter_mut().find(|s| s.view == view)
+            {
+                let summary = session.gallery_summary(cx);
+                if session.gallery_summary.as_ref() != Some(&summary) {
+                    session.gallery_summary = Some(summary);
+                    cx.notify();
+                }
             }
         })
         .detach();
@@ -257,6 +290,7 @@ impl Workspaces {
             view,
             connection: data.connection,
             offline_member: data.offline_member,
+            gallery_summary: None,
         });
         self.sessions.len() - 1
     }
@@ -269,6 +303,9 @@ impl Workspaces {
             }
         }
         self.gallery = true;
+        for session in &mut self.sessions {
+            session.gallery_summary = Some(session.gallery_summary(cx));
+        }
         window.focus(&self.focus, cx);
         cx.notify();
     }

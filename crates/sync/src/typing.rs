@@ -35,6 +35,21 @@ impl Changes {
             .collect()
     }
 
+    /// When the earliest currently-typing peer's indicator expires, so the UI
+    /// can sleep until then instead of polling.
+    pub fn typing_deadline(&self, channel: ChannelId) -> Option<Instant> {
+        let now = Instant::now();
+        self.typing
+            .read()
+            .unwrap()
+            .iter()
+            .filter(|&(&(ch, _), &at)| {
+                ch == channel && now.saturating_duration_since(at) < TYPING_TTL
+            })
+            .map(|(_, &at)| at + TYPING_TTL)
+            .min()
+    }
+
     pub async fn set_typing(&self, channel: ChannelId, active: bool) {
         let peers: Vec<Connection> = self
             .peers
@@ -82,14 +97,23 @@ impl Node {
     }
 
     pub(super) fn apply_typing(&self, peer: PeerId, channel: ChannelId, active: bool) {
-        {
+        // Refresh frames arrive every couple of seconds while a peer types;
+        // only transitions change what the UI shows, so only they notify.
+        let now = Instant::now();
+        let changed = {
             let mut map = self.changes.typing.write().unwrap();
             if active {
-                map.insert((channel, peer), Instant::now());
+                let fresh = map
+                    .get(&(channel, peer))
+                    .is_some_and(|&at| now.saturating_duration_since(at) < TYPING_TTL);
+                map.insert((channel, peer), now);
+                !fresh
             } else {
-                map.remove(&(channel, peer));
+                map.remove(&(channel, peer)).is_some()
             }
+        };
+        if changed {
+            (self.received)(Update::Presence);
         }
-        (self.received)(Update::Presence);
     }
 }

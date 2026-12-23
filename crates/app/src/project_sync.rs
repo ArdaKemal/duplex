@@ -78,6 +78,9 @@ pub struct ProjectSync {
     /// Peer set and file hashes covered by the last source probe.
     source_peers: HashSet<PeerId>,
     sourced_hashes: HashSet<Hash>,
+    /// Snapshot revision at the last probe, so unchanged files skip
+    /// rebuilding the wanted set on every presence update.
+    source_revision: u64,
     probe_task: Option<Task<()>>,
     /// Projects whose folder cannot be found on disk right now. Their files
     /// stay listed from the database; only the local copies are gone.
@@ -107,6 +110,7 @@ impl ProjectSync {
             settling: HashSet::new(),
             source_peers: HashSet::new(),
             sourced_hashes: HashSet::new(),
+            source_revision: 0,
             probe_task: None,
             missing_folders: HashSet::new(),
             watchers: HashMap::new(),
@@ -118,12 +122,28 @@ impl ProjectSync {
     }
 
     pub fn apply(&mut self, snapshot: Snapshot) {
-        (
-            self.workspace_name,
-            self.projects,
-            self.files,
-            self.contributors,
-        ) = snapshot;
+        let (workspace_name, projects, files, contributors) = snapshot;
+        // Refreshes reload the snapshot even when a chat or governance
+        // update changed nothing here. Keeping the revision still lets
+        // row/conflict caches skip their rebuilds.
+        if workspace_name == self.workspace_name
+            && projects.len() == self.projects.len()
+            && projects.iter().zip(&self.projects).all(|(a, b)| {
+                a.id == b.id
+                    && a.name == b.name
+                    && a.badge == b.badge
+                    && a.root_dir == b.root_dir
+                    && a.exclusions == b.exclusions
+            })
+            && files == self.files
+            && contributors == self.contributors
+        {
+            return;
+        }
+        self.workspace_name = workspace_name;
+        self.projects = projects;
+        self.files = files;
+        self.contributors = contributors;
         self.stats = self
             .files
             .iter()
@@ -716,6 +736,14 @@ impl View {
     /// whose last author is offline can still be fetched from a teammate.
     pub fn check_project_sources(&mut self, cx: &mut Context<Self>) {
         let peers: HashSet<PeerId> = self.changes.online_peers().into_iter().collect();
+        // Files only change with a snapshot, so the same peers at the same
+        // revision were already probed for exactly this wanted set.
+        if peers.is_empty()
+            || (peers == self.sync.source_peers
+                && self.sync.source_revision == self.sync.revision)
+        {
+            return;
+        }
         let wanted: HashSet<Hash> = self
             .sync
             .files
@@ -724,14 +752,19 @@ impl View {
             .filter(|f| !f.stored && !f.deleted)
             .map(|f| f.hash)
             .collect();
-        if peers.is_empty()
-            || wanted.is_empty()
-            || (peers == self.sync.source_peers && wanted.is_subset(&self.sync.sourced_hashes))
-        {
+        if wanted.is_empty() {
+            self.sync.source_peers = peers;
+            self.sync.sourced_hashes.clear();
+            self.sync.source_revision = self.sync.revision;
+            return;
+        }
+        if peers == self.sync.source_peers && wanted.is_subset(&self.sync.sourced_hashes) {
+            self.sync.source_revision = self.sync.revision;
             return;
         }
         self.sync.source_peers = peers;
         self.sync.sourced_hashes = wanted.clone();
+        self.sync.source_revision = self.sync.revision;
         let hashes: Vec<_> = wanted.into_iter().collect();
         let changes = self.changes.clone();
         let task = cx
@@ -767,15 +800,19 @@ impl View {
         let task = cx.spawn_in(window, async move |weak, cx| {
             let (tx, rx) = async_channel::bounded(1);
             let download = cx.background_executor().spawn(async move {
+                let mut last = None;
                 changes
                     .fetch_with_progress(&store, author, hash, size, |p| {
-                        let label = match p {
+                        let label: String = match p {
                             Progress::Waiting => "Waiting…".into(),
                             Progress::Started(n) | Progress::Bytes(n) => {
                                 format!("{}%", n.saturating_mul(100) / size.max(1))
                             }
                         };
-                        let _ = tx.try_send(label);
+                        if last.as_deref() != Some(label.as_str()) {
+                            last = Some(label.clone());
+                            let _ = tx.try_send(label);
+                        }
                     })
                     .await
             });
@@ -784,7 +821,9 @@ impl View {
                 while let Ok(label) = rx.recv().await {
                     let _ = prog_weak.update(cx, |v, cx| {
                         let mut transfers = v.sync.transfers.values_mut();
-                        if let Some(transfer) = transfers.find(|transfer| transfer.id == id) {
+                        if let Some(transfer) = transfers.find(|transfer| transfer.id == id)
+                            && transfer.label != label
+                        {
                             transfer.label = label;
                             cx.notify();
                         }

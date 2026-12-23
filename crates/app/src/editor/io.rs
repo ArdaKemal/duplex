@@ -97,6 +97,9 @@ impl View {
         let preview = crate::inspector::is_structured(&path)
             .then(|| structured_state(&path, &loaded.text));
         self.structured_scroll = ScrollHandle::new();
+        let scroll = self.structured_scroll.clone();
+        self.structured_scrollbar
+            .update(cx, |s, _| s.set_scroll(scroll));
         let language = language_for_path(&path);
         let state = cx.new(|cx| {
             let mut state = EditorState::new(window, cx);

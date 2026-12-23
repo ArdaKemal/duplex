@@ -307,11 +307,20 @@ fn wide_csv_table_scrolls_sideways_in_the_inspector(app: &mut TestAppContext) {
     window.update(|_, cx| {
         view.update(cx, |v, cx| {
             v.screen = Screen::Chat;
+            let scroll = gpui::ScrollHandle::new();
+            let scrollbar = cx.new(|_| {
+                crate::chat::ScrollbarView::with_axis(
+                    scroll.clone(),
+                    "inspector-scrollbar",
+                    gpui_component::scroll::ScrollbarAxis::Both,
+                )
+            });
             v.inspector = Some(crate::inspector::Inspector {
                 name: "bench.csv".into(),
                 format: "CSV",
                 state: crate::inspector::State::Ready(table),
-                scroll: gpui::ScrollHandle::new(),
+                scroll,
+                scrollbar,
             });
             cx.notify();
         });

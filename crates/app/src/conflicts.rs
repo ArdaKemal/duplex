@@ -15,6 +15,9 @@ pub struct Review {
 pub struct Conflicts {
     pub review: Option<Review>,
     attempted: HashSet<(ProjectId, String, Hash, Hash)>,
+    /// `(snapshot revision, open editor)` the last scan ran against, so
+    /// refreshes that changed neither skip rescanning every file.
+    scanned: Option<(u64, Option<(ProjectId, String)>)>,
 }
 
 #[derive(Clone, Copy)]
@@ -28,6 +31,15 @@ impl View {
     /// Only use already cached bytes here. Reviewing a conflict is the explicit
     /// request to fetch a missing version.
     pub fn merge_cached_conflicts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let editor_key = self
+            .editor
+            .as_ref()
+            .map(|ed| (ed.project_id, ed.path.clone()));
+        let gate = (self.sync.revision, editor_key);
+        if self.conflicts.scanned.as_ref() == Some(&gate) {
+            return;
+        }
+        self.conflicts.scanned = Some(gate);
         self.prune_seen_conflicts();
         let mut seen = HashSet::new();
         let mut pending = Vec::new();

@@ -15,7 +15,24 @@ pub struct PendingJoinRequest {
     pub replicant: bool,
 }
 
-pub(crate) fn ensure_tables(db: &Connection) -> Result<()> {
+pub(crate) fn ensure_tables(db: &mut Connection) -> Result<()> {
+    // `open_existing` runs on hot sync paths (per session, probe and
+    // transfer), so after the first run the schema check is one pragma read.
+    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version >= 1 {
+        return Ok(());
+    }
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    ensure_tables_in_tx(&tx)?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub(crate) fn ensure_tables_in_tx(db: &Connection) -> Result<()> {
+    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version >= 1 {
+        return Ok(());
+    }
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS rendezvous_secret (
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
@@ -52,6 +69,7 @@ pub(crate) fn ensure_tables(db: &Connection) -> Result<()> {
             [],
         )?;
     }
+    db.pragma_update(None, "user_version", 1)?;
     Ok(())
 }
 

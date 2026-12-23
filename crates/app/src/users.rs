@@ -29,25 +29,31 @@ impl View {
     /// device's own user (unlike [`member_display_name`], which says "You").
     /// `None` when governance does not know the peer as an active member.
     pub(super) fn member_name(&self, peer: PeerId) -> Option<String> {
-        self.changes
-            .workspace_state()?
-            .member_by_peer(peer)
-            .map(|m| m.display_name.clone())
+        self.changes.member_summary(peer).map(|(_, name)| name)
     }
 
     pub(super) fn member_display_name(&self, peer: PeerId) -> String {
+        self.member_names(peer).1
+    }
+
+    /// The real display name (for avatars) and the label to show (own user
+    /// reads as "You"), resolved in one governance lookup. Render paths
+    /// resolve names per row; this must never clone the whole state.
+    pub(super) fn member_names(&self, peer: PeerId) -> (Option<String>, String) {
         if peer == self.peer {
-            return "You".to_owned();
+            return (self.member_name(peer), "You".to_owned());
         }
-        if let Some(ws) = self.changes.workspace_state()
-            && let Some(m) = ws.member_by_peer(peer)
-        {
-            if self.changes.local_user_id() == Some(m.user_id) {
-                return "You".to_owned();
+        match self.changes.member_summary(peer) {
+            Some((uid, name)) => {
+                let display = if self.changes.local_user_id() == Some(uid) {
+                    "You".to_owned()
+                } else {
+                    name.clone()
+                };
+                (Some(name), display)
             }
-            return m.display_name.clone();
+            None => (None, peer_name(peer, self.peer)),
         }
-        peer_name(peer, self.peer)
     }
 
     /// Runs a governance action (which writes to SQLite) with the other
@@ -71,69 +77,73 @@ impl View {
     }
 
     pub(super) fn users_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let state = self.changes.workspace_state();
         let local_pk = self.changes.local_public_key();
         let local_uid = self.changes.local_user_id();
         let online_set: HashSet<PeerId> = self.changes.online_peers().into_iter().collect();
         let pending = self.changes.pending_requests();
         let pending_links = self.changes.pending_link_requests();
 
-        let (members, own_devices, can_accept, is_owner, invites) = match (&state, local_pk) {
-            (Some(ws), Some(me)) => {
-                let is_member_online = |m: &MemberInfo| {
-                    local_uid == Some(m.user_id)
-                        || m.devices
-                            .values()
-                            .any(|d| d.active && online_set.contains(&d.public_key.peer_id()))
-                };
-                let mut list: Vec<MemberInfo> = ws.active_members().into_iter().cloned().collect();
-                list.sort_by(|a, b| {
-                    let rank = |role: Role| match role {
-                        Role::Owner => 0u8,
-                        Role::Member => 1,
-                        Role::Replicant => 2,
+        // Snapshot only what this view shows, under one lock, instead of
+        // cloning the whole governance state per render.
+        let (members, online_count, own_devices, can_accept, is_owner, invites) =
+            self.changes
+                .with_workspace_state(|ws| {
+                    let Some(me) = local_pk else {
+                        return (Vec::new(), 0, Vec::new(), false, false, Vec::new());
                     };
-                    let a_online = is_member_online(a);
-                    let b_online = is_member_online(b);
-                    rank(a.role)
-                        .cmp(&rank(b.role))
-                        .then_with(|| b_online.cmp(&a_online))
-                        .then_with(|| {
-                            a.display_name
-                                .to_lowercase()
-                                .cmp(&b.display_name.to_lowercase())
+                    // Resolve online once per member: the sort compares
+                    // pairs many times, and each check hashes device keys.
+                    let mut list: Vec<(bool, MemberInfo)> = ws
+                        .active_members()
+                        .into_iter()
+                        .map(|m| {
+                            let online = local_uid == Some(m.user_id)
+                                || m.devices.values().any(|d| {
+                                    d.active && online_set.contains(&d.public_key.peer_id())
+                                });
+                            (online, m.clone())
                         })
-                });
-                let own_devices: Vec<DeviceInfo> = local_uid
-                    .and_then(|uid| ws.member(&uid))
-                    .map(|m| m.active_devices().into_iter().cloned().collect())
-                    .unwrap_or_default();
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs() as i64)
-                    .unwrap_or(0);
-                let active_invites: Vec<_> = ws.active_invites(now).into_iter().cloned().collect();
-                (
-                    list,
-                    own_devices,
-                    ws.can_accept_device(&me),
-                    ws.is_owner_device(&me),
-                    active_invites,
-                )
-            }
-            _ => (Vec::new(), Vec::new(), false, false, Vec::new()),
-        };
+                        .collect();
+                    let online_count = list.iter().filter(|(online, _)| *online).count();
+                    list.sort_by(|(a_online, a), (b_online, b)| {
+                        let rank = |role: Role| match role {
+                            Role::Owner => 0u8,
+                            Role::Member => 1,
+                            Role::Replicant => 2,
+                        };
+                        rank(a.role)
+                            .cmp(&rank(b.role))
+                            .then_with(|| b_online.cmp(a_online))
+                            .then_with(|| {
+                                a.display_name
+                                    .to_lowercase()
+                                    .cmp(&b.display_name.to_lowercase())
+                            })
+                    });
+                    let members: Vec<MemberInfo> =
+                        list.into_iter().map(|(_, m)| m).collect();
+                    let own_devices: Vec<DeviceInfo> = local_uid
+                        .and_then(|uid| ws.member(&uid))
+                        .map(|m| m.active_devices().into_iter().cloned().collect())
+                        .unwrap_or_default();
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs() as i64)
+                        .unwrap_or(0);
+                    let active_invites: Vec<_> =
+                        ws.active_invites(now).into_iter().cloned().collect();
+                    (
+                        members,
+                        online_count,
+                        own_devices,
+                        ws.can_accept_device(&me),
+                        ws.is_owner_device(&me),
+                        active_invites,
+                    )
+                })
+                .unwrap_or_else(|| (Vec::new(), 0, Vec::new(), false, false, Vec::new()));
 
         let total_count = members.len();
-        let online_count = members
-            .iter()
-            .filter(|m| {
-                local_uid == Some(m.user_id)
-                    || m.devices
-                        .values()
-                        .any(|d| d.active && online_set.contains(&d.public_key.peer_id()))
-            })
-            .count();
         let summary = match total_count {
             0 => "No members".to_owned(),
             1 => "1 member · 1 online".to_owned(),
@@ -915,13 +925,8 @@ impl View {
     fn begin_edit_display_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let current = self
             .changes
-            .local_public_key()
-            .and_then(|pk| {
-                self.changes
-                    .workspace_state()?
-                    .member_by_device(&pk)
-                    .map(|m| m.display_name.clone())
-            })
+            .local_member()
+            .map(|(_, name)| name)
             .unwrap_or_default();
         let input = cx.new(|cx| {
             let mut s = InputState::new(window, cx).placeholder("Display name");

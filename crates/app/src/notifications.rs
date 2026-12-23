@@ -467,15 +467,18 @@ impl Render for ToastCenter {
                 );
 
             if clickable {
+                let center = cx.entity().downgrade();
                 card = card
                     .cursor_pointer()
                     .hover(|s| s.bg(surface::hover()).border_color(border::strong()))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.dismiss(id, cx);
+                    .on_click(move |_, window, cx| {
+                        let _ = center.update(cx, |this, cx| {
+                            this.dismiss(id, cx);
+                        });
                         if let Some(cb) = &on_click {
                             cb(window, cx);
                         }
-                    }));
+                    });
             }
 
             card.child(
@@ -546,6 +549,7 @@ pub struct Notifications {
     seen_link_requests: HashSet<PublicKey>,
     seen_conflicts: HashSet<(ProjectId, String, Hash, Hash)>,
     notified_update: Option<String>,
+    unread_channels: HashMap<ChannelId, usize>,
 }
 
 impl Notifications {
@@ -580,7 +584,12 @@ impl Notifications {
             seen_link_requests,
             seen_conflicts,
             notified_update: None,
+            unread_channels: HashMap::new(),
         }
+    }
+
+    pub fn unread_count(&self, channel_id: ChannelId) -> usize {
+        self.unread_channels.get(&channel_id).copied().unwrap_or(0)
     }
 }
 
@@ -639,7 +648,12 @@ impl View {
         }
     }
 
-    pub(super) fn clear_channel_notification(&self, channel_id: ChannelId, cx: &mut Context<Self>) {
+    pub(super) fn clear_channel_notification(
+        &mut self,
+        channel_id: ChannelId,
+        cx: &mut Context<Self>,
+    ) {
+        self.notifications.unread_channels.remove(&channel_id);
         let tag = format!("channel:{}", channel_id.0);
         if let Some(toasts) = cx.try_global::<AppToasts>().map(|t| t.0.clone()) {
             toasts.update(cx, |center, cx| center.dismiss_tag(&tag, cx));
@@ -652,13 +666,9 @@ impl View {
         if peer == self.peer {
             return true;
         }
-        if let Some(ws) = self.changes.workspace_state()
-            && let Some(local_uid) = self.changes.local_user_id()
-            && let Some(member) = ws.member_by_peer(peer)
-        {
-            return member.user_id == local_uid;
-        }
-        false
+        self.changes
+            .member_summary(peer)
+            .is_some_and(|(uid, _)| self.changes.local_user_id() == Some(uid))
     }
 
     fn is_viewing_channel(&self, channel: ChannelId) -> bool {
@@ -733,6 +743,13 @@ impl View {
                 NotificationKind::Chat
             };
             let viewing = self.is_viewing_channel(channel_id);
+            if !viewing {
+                *self
+                    .notifications
+                    .unread_channels
+                    .entry(channel_id)
+                    .or_insert(0) += msgs.len();
+            }
             let Some(delivery) = self
                 .app_settings
                 .notifications
@@ -781,11 +798,7 @@ impl View {
     /// Notifies on newly arrived workspace join requests (when local user can
     /// approve) and device link requests.
     pub(super) fn notify_pending_requests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let can_accept = self
-            .changes
-            .workspace_state()
-            .zip(self.changes.local_public_key())
-            .is_some_and(|(ws, me)| ws.can_accept_device(&me));
+        let can_accept = self.changes.can_accept_device();
 
         let pending_joins = self.changes.pending_requests();
         let current_joins: HashSet<PublicKey> = pending_joins.iter().map(|r| r.pubkey).collect();

@@ -35,6 +35,49 @@ impl Changes {
         Some(self.governance.node()?.workspace_state())
     }
 
+    /// `(user, display name)` for a device peer, without cloning the state.
+    pub fn member_summary(&self, peer: PeerId) -> Option<(UserId, String)> {
+        self.governance.node()?.member_summary(peer)
+    }
+
+    pub fn local_member(&self) -> Option<(UserId, String)> {
+        self.governance.node()?.local_member()
+    }
+
+    pub fn local_member_info(&self) -> Option<MemberInfo> {
+        self.governance.node()?.local_member_info()
+    }
+
+    pub fn active_member_user_ids(&self) -> Vec<UserId> {
+        self.governance
+            .node()
+            .map(|n| n.active_member_user_ids())
+            .unwrap_or_default()
+    }
+
+    pub fn can_accept_device(&self) -> bool {
+        self.governance.node().is_some_and(|n| n.can_accept_device())
+    }
+
+    /// Runs `f` against the live state without cloning it.
+    pub fn with_workspace_state<R>(&self, f: impl FnOnce(&WorkspaceState) -> R) -> Option<R> {
+        Some(self.governance.node()?.with_workspace_state(f))
+    }
+
+    pub fn pending_request_count(&self) -> usize {
+        self.governance
+            .node()
+            .map(|n| n.pending_request_count())
+            .unwrap_or(0)
+    }
+
+    pub fn pending_link_request_count(&self) -> usize {
+        self.governance
+            .node()
+            .map(|n| n.pending_link_request_count())
+            .unwrap_or(0)
+    }
+
     pub fn pending_requests(&self) -> Vec<PendingJoinRequest> {
         self.governance
             .node()

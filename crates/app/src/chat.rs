@@ -44,31 +44,62 @@ pub(super) fn scroll_frame(area: impl IntoElement, scrollbar: Entity<ScrollbarVi
         .child(scrollbar)
 }
 
-/// A chat scrollbar as its own entity.
+enum ScrollbarTarget {
+    Scroll(ScrollHandle),
+    Uniform(UniformListScrollHandle),
+}
+
+/// A scrollbar as its own entity.
 ///
 /// gpui-base's `Scrollbar` notifies `window.current_view()` on every scroll
 /// event whose offset changed. Rendered by the root view, that rebuilds the
-/// whole history on each wheel tick; as a separate entity the notification
+/// whole window on each wheel tick; as a separate entity the notification
 /// (and the thumb's idle timers) only re-render this overlay.
 pub(super) struct ScrollbarView {
-    scroll: ScrollHandle,
+    target: ScrollbarTarget,
+    axis: ScrollbarAxis,
     id: &'static str,
 }
 
 impl ScrollbarView {
     pub(super) fn new(scroll: ScrollHandle, id: &'static str) -> Self {
-        Self { scroll, id }
+        Self::with_axis(scroll, id, ScrollbarAxis::Vertical)
+    }
+
+    pub(super) fn with_axis(scroll: ScrollHandle, id: &'static str, axis: ScrollbarAxis) -> Self {
+        Self {
+            target: ScrollbarTarget::Scroll(scroll),
+            axis,
+            id,
+        }
+    }
+
+    pub(super) fn uniform(scroll: UniformListScrollHandle, id: &'static str) -> Self {
+        Self {
+            target: ScrollbarTarget::Uniform(scroll),
+            axis: ScrollbarAxis::Vertical,
+            id,
+        }
+    }
+
+    pub(super) fn set_scroll(&mut self, scroll: ScrollHandle) {
+        self.target = ScrollbarTarget::Scroll(scroll);
     }
 }
 
 impl Render for ScrollbarView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div().absolute().inset_0().child(
-            Scrollbar::new(&self.scroll)
+        let bar = match &self.target {
+            ScrollbarTarget::Scroll(scroll) => Scrollbar::new(scroll)
                 .id(self.id)
-                .axis(ScrollbarAxis::Vertical)
+                .axis(self.axis)
                 .viewport_from_layout(),
-        )
+            ScrollbarTarget::Uniform(scroll) => Scrollbar::new(scroll)
+                .id(self.id)
+                .axis(self.axis)
+                .viewport_from_layout(),
+        };
+        div().absolute().inset_0().child(bar)
     }
 }
 
@@ -207,11 +238,15 @@ impl View {
                 self.scrollbar.clone(),
             );
         }
-        let bodies: HashMap<_, _> = self
-            .messages
-            .iter()
-            .map(|m| (m.id, m.body.as_str()))
-            .collect();
+        // Only replies quote other bodies; most histories never build this.
+        let bodies: HashMap<_, &str> = if self.messages.iter().any(|m| m.reply.is_some()) {
+            self.messages
+                .iter()
+                .map(|m| (m.id, m.body.as_str()))
+                .collect()
+        } else {
+            HashMap::new()
+        };
         let mut previous = None;
         for m in self.messages.iter().rev() {
             let first = starts_group(previous, m.author, m.created);
@@ -248,7 +283,8 @@ impl View {
     }
 
     fn author_line(&self, author: PeerId, time: String) -> Div {
-        let member = Member::new(author, true, self.member_name(author));
+        let (name, display) = self.member_names(author);
+        let member = Member::new(author, true, name);
         line()
             .mt_4()
             .mb(px(2.))
@@ -263,7 +299,7 @@ impl View {
                     } else {
                         text::primary()
                     })
-                    .child(self.member_display_name(author)),
+                    .child(display),
             )
             .child(
                 div()
@@ -472,11 +508,19 @@ impl View {
     /// Takes the place of the bottom margin, so typing never shifts the conversation.
     fn typing_line(&self) -> Div {
         let slow = |sent: &std::time::Instant| sent.elapsed() >= commands::SLOW;
-        let label = match self.changes.typing(self.typing_topic(self.active)).len() {
-            _ if self.sending.front().is_some_and(slow) => Some("Sending…".to_owned()),
-            0 => None,
-            1 => Some("Peer is typing…".to_owned()),
-            n => Some(format!("{n} peers are typing…")),
+        let label = if self.sending.front().is_some_and(slow) {
+            Some("Sending…".to_owned())
+        } else {
+            let names = self
+                .changes
+                .typing(self.typing_topic(self.active))
+                .into_iter()
+                .map(|peer| {
+                    self.member_name(peer)
+                        .unwrap_or_else(|| self.member_display_name(peer))
+                })
+                .collect();
+            format_typing_label(names)
         };
         div()
             .flex()
@@ -489,10 +533,42 @@ impl View {
     }
 }
 
+fn format_typing_label(mut names: Vec<String>) -> Option<String> {
+    names.sort();
+    names.dedup();
+    match names.as_slice() {
+        [] => None,
+        [a] => Some(format!("{a} is typing…")),
+        [a, b] => Some(format!("{a} and {b} are typing…")),
+        [a, b, rest @ ..] => Some(format!("{a}, {b}, and {} more are typing…", rest.len())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{GROUP_GAP_SECONDS, starts_group};
+    use super::{GROUP_GAP_SECONDS, format_typing_label, starts_group};
     use duplex_core::PeerId;
+
+    #[::core::prelude::v1::test]
+    fn typing_label_uses_sorted_deduped_names() {
+        assert_eq!(format_typing_label(vec![]), None);
+        assert_eq!(
+            format_typing_label(vec!["Alice".into()]),
+            Some("Alice is typing…".into())
+        );
+        assert_eq!(
+            format_typing_label(vec!["Alice".into(), "Alice".into()]),
+            Some("Alice is typing…".into())
+        );
+        assert_eq!(
+            format_typing_label(vec!["Bob".into(), "Alice".into()]),
+            Some("Alice and Bob are typing…".into())
+        );
+        assert_eq!(
+            format_typing_label(vec!["Carol".into(), "Bob".into(), "Alice".into()]),
+            Some("Alice, Bob, and 1 more are typing…".into())
+        );
+    }
 
     #[::core::prelude::v1::test]
     fn grouping_breaks_on_author_change_and_long_gap() {
