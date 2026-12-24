@@ -71,7 +71,7 @@ impl View {
         Some(cx.background_executor().spawn(look))
     }
 
-    fn folder(&self, project: ProjectId) -> Option<(PathBuf, IgnoreRules)> {
+    pub fn folder(&self, project: ProjectId) -> Option<(PathBuf, IgnoreRules)> {
         let project = self.sync.project(project)?;
         let rules = IgnoreRules::new(&project.exclusions).ok()?;
         Some((PathBuf::from(project.root_dir.as_ref()?), rules))

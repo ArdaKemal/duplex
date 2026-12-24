@@ -551,6 +551,33 @@ impl View {
                 .type_style(Type::Meta)
                 .text_color(meta)
         };
+        // Replaces the row, whose press handling would fight the input.
+        if let Some((pid, path, input, _)) = &self.board_ui.editing_file
+            && *pid == id
+            && *path == file.path
+        {
+            return line()
+                .h(px(metric::ROW))
+                .w_full()
+                .px(px(7.))
+                .gap_2()
+                .rounded(radius::NAV)
+                .when(open, |row| row.bg(accent::selected()))
+                .child(icon(category.icon()).color(category.color()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(28.))
+                        .flex()
+                        .items_center()
+                        .mx(px(-5.))
+                        .rounded(radius::CONTROL)
+                        .bg(surface::canvas())
+                        .child(Input::new(input).appearance(false).type_style(Type::Body)),
+                )
+                .into_any_element();
+        }
         let open_path = file.path.clone();
 
         let row = control(("file", index), Paint::row())
@@ -844,8 +871,15 @@ fn file_menu(
         }
     }
     let copy_path = file.path.clone();
+    let rename_path = file.path.clone();
     let target = file.clone();
     menu.separator()
+        .item(
+            menu_item(ICON_EDIT, "Rename", view, move |v, w, cx| {
+                v.begin_edit_file(project, rename_path.clone(), w, cx);
+            })
+            .disabled(!file.cached || file.conflict.is_some() || settling),
+        )
         .item(menu_item(ICON_COPY, "Copy path", view, move |v, _, cx| {
             let absolute = v
                 .sync

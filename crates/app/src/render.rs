@@ -52,11 +52,13 @@ impl View {
                 || self.board_ui.editing_channel.is_some()
                 || self.board_ui.editing_exclusions.is_some()
                 || self.board_ui.creating_file.is_some()
+                || self.board_ui.editing_file.is_some()
             {
                 self.board_ui.editing_root = None;
                 self.board_ui.editing_channel = None;
                 self.board_ui.editing_exclusions = None;
                 self.board_ui.creating_file = None;
+                self.board_ui.editing_file = None;
                 cx.notify();
             } else if self.panes.detail.is_some() {
                 self.close_detail(cx);

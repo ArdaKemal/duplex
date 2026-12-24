@@ -4,8 +4,8 @@ use crate::watching::ScanRequest;
 use duplex_chat::{Chat, ProjectFile};
 use duplex_core::{PeerId, Project, ProjectId};
 use duplex_files::{
-    ApplyOutcome, Hash, IgnoreRules, ProjectWatcher, SuppressedWrites, WatchEvent,
-    apply_atomic_from_store, delete_atomic, hash_file, safe_join,
+    ApplyOutcome, Hash, IgnoreRules, Observed, ProjectWatcher, RenameOutcome, SuppressedWrites,
+    WatchEvent, apply_atomic_from_store, delete_atomic, hash_file, rename_atomic, safe_join,
 };
 use duplex_sync::Progress;
 use std::{
@@ -243,6 +243,15 @@ impl ProjectSync {
         }
     }
 
+    /// The test scheduler does not allow events from the watcher's own thread.
+    #[cfg(test)]
+    pub fn ignore_watchers(&mut self) {
+        // Closing the old channels would be such an event as well.
+        std::mem::forget(std::mem::replace(&mut self.watch_tx, async_channel::unbounded().0));
+        std::mem::forget(std::mem::replace(&mut self.scan_tx, async_channel::unbounded().0));
+        self.watchers.clear();
+    }
+
     pub fn sync_watchers(&mut self) -> Option<String> {
         let active_ids: HashSet<ProjectId> = self.projects.iter().map(|p| p.id).collect();
         self.watchers.retain(|id, _| active_ids.contains(id));
@@ -394,6 +403,77 @@ impl View {
                     this.open_file_in_editor(project, open_rel, window, cx);
                 }
                 Err(e) => this.error = Some(format!("Could not create file: {e}")),
+            },
+        );
+    }
+
+    /// Renames a file within its folder, on this disk and for everyone.
+    pub fn rename_project_file(
+        &mut self,
+        project: ProjectId,
+        from: String,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // It may have changed while the name was being typed.
+        let settling = self.sync.settling.contains(&(project, from.clone()));
+        let renamable = self
+            .sync
+            .file(project, &from)
+            .is_some_and(|f| !f.deleted && f.cached && f.conflict.is_none());
+        let Some((root, rules)) = self.folder(project).filter(|_| renamable && !settling) else {
+            return;
+        };
+        let raw = match from.rsplit_once('/') {
+            Some((folder, _)) => format!("{folder}/{name}"),
+            None => name.to_owned(),
+        };
+        let Ok(to) = duplex_files::normalize_rel_path(Path::new(&raw)) else {
+            self.error = Some("Enter a valid file name".into());
+            return;
+        };
+        if to == from {
+            return;
+        }
+        // An ignored name would delete the file for everyone else.
+        if rules.is_excluded(&to, false) {
+            self.error = Some(format!("{to} is ignored in this project"));
+            return;
+        }
+        // It can be taken by a file that was not downloaded yet.
+        if self.sync.file(project, &to).is_some_and(|f| !f.deleted) {
+            self.error = Some(format!("{to} already exists"));
+            return;
+        }
+        let changes = self.changes.clone();
+        let (old, new) = (from.clone(), to.clone());
+        self.with_db(
+            window,
+            cx,
+            move |db| -> anyhow::Result<()> {
+                match rename_atomic(&root, &old, &new)? {
+                    RenameOutcome::Renamed => {}
+                    RenameOutcome::Missing => anyhow::bail!("it is no longer on disk"),
+                    RenameOutcome::Occupied => anyhow::bail!("{new} already exists"),
+                }
+                let observed = Observed {
+                    renamed: vec![(old, new)],
+                    ..Observed::default()
+                };
+                if db.record_observed(project, &observed)?.published > 0 {
+                    changes.wake();
+                }
+                Ok(())
+            },
+            move |this, renamed, window, cx| {
+                if let Err(e) = renamed {
+                    this.error = Some(format!("Could not rename {from}: {e}"));
+                    this.sync.look_again(project, from);
+                }
+                // Edits that were not recorded yet moved along.
+                this.sync.look_again(project, to);
+                this.run(Command::Refresh, window, cx);
             },
         );
     }

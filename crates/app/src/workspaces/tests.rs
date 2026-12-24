@@ -548,3 +548,94 @@ fn a_file_left_open_does_not_keep_you_in_its_project(app: &mut TestAppContext) {
     assert_eq!(go(&open), alpha_open);
     assert_eq!(go(&|v, _, cx| v.close_project_pane(cx)), (None, true));
 }
+
+#[gpui::test]
+fn renaming_a_file_moves_it_on_disk_and_in_the_editor(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    app.update(|cx| {
+        gpui_component::init(cx);
+        design::apply_theme(None, dir.path(), None, None, cx);
+    });
+    let (folder, id) = storage::create(dir.path(), "Atria Sense", "Kemal").unwrap();
+    let root = dir.path().join("alpha");
+    fs::create_dir_all(root.join("docs")).unwrap();
+    let mut db = Chat::open(folder.join(DATABASE)).unwrap();
+    db.create_project("Alpha").unwrap();
+    let project = db.projects().unwrap()[0].id;
+    db.set_project_dir(project, Some(root.to_str().unwrap())).unwrap();
+    for (path, text) in [("docs/a.md", "first"), ("docs/taken.md", "second")] {
+        fs::write(root.join(path), text).unwrap();
+        let (hash, size, modified) = duplex_files::hash_file(&root.join(path)).unwrap();
+        db.record_local_file(project, path, hash, size, modified, false).unwrap();
+    }
+    drop(db);
+    let data = storage::load(&folder, Some(id), app.background_executor.clone())
+        .unwrap()
+        .unwrap();
+    let mut view = None;
+    let (_, window) = app.add_window_view(|window, cx| {
+        let host = cx.new(|cx| {
+            let mut host = Workspaces::new(dir.path().to_owned(), Default::default(), cx);
+            let index = host.attach(data, window, cx);
+            host.active = Some(index);
+            view = Some(host.sessions[index].view.clone());
+            host
+        });
+        Root::new(host, window, cx)
+    });
+    let view = view.unwrap();
+    let mut go = |act: &dyn Fn(&mut View, &mut Window, &mut Context<View>)| {
+        window.update(|window, cx| view.update(cx, |v, cx| act(v, window, cx)));
+        window.run_until_parked();
+        window.read(|cx| {
+            let v = view.read(cx);
+            let files = v.sync.files[&project].iter().filter(|f| !f.deleted);
+            let files = files.map(|f| (f.path.clone(), f.cached)).collect::<Vec<_>>();
+            (files, v.editor.as_ref().map(|e| e.path.clone()), v.error.clone())
+        })
+    };
+    let rename = |name: &'static str| {
+        move |v: &mut View, w: &mut Window, cx: &mut Context<View>| {
+            v.error = None;
+            v.select_board_project(project, w, cx);
+            let open = v.editor.as_ref().unwrap().path.clone();
+            v.begin_edit_file(project, open, w, cx);
+            let input = v.board_ui.editing_file.as_ref().unwrap().2.clone();
+            input.update(cx, |input, cx| input.set_value(name, w, cx));
+            v.commit_edit_file(w, cx);
+        }
+    };
+    go(&|v, w, cx| {
+        v.sync.ignore_watchers();
+        v.open_text(project, "docs/a.md", "first", w, cx)
+    });
+
+    // Neither of these may touch anything.
+    for name in ["taken.md", "../b.md", ".duplex-tmp-b.md", " "] {
+        let (files, open, error) = go(&rename(name));
+        assert_eq!(files[0].0, "docs/a.md", "{name}");
+        assert_eq!(open.as_deref(), Some("docs/a.md"));
+        assert_eq!(error.is_some(), name != " ", "{name}");
+        assert_eq!(fs::read_to_string(root.join("docs/a.md")).unwrap(), "first");
+        assert_eq!(fs::read_to_string(root.join("docs/taken.md")).unwrap(), "second");
+    }
+
+    let expected = |name: &str| {
+        let mut files = vec![(format!("docs/{name}"), true), ("docs/taken.md".into(), true)];
+        files.sort();
+        (files, Some(format!("docs/{name}")), None)
+    };
+    assert_eq!(go(&rename("b.md")), expected("b.md"));
+    assert!(!root.join("docs/a.md").exists());
+    assert_eq!(fs::read_to_string(root.join("docs/b.md")).unwrap(), "first");
+    // Only the casing changes, which is the same file on some systems.
+    assert_eq!(go(&rename("B.md")), expected("B.md"));
+
+    // The watcher reports the same renames later, which is no news to anyone.
+    let mut db = Chat::open(folder.join(DATABASE)).unwrap();
+    let observed = duplex_files::Observed {
+        renamed: vec![("docs/b.md".into(), "docs/B.md".into())],
+        ..Default::default()
+    };
+    assert_eq!(db.record_observed(project, &observed).unwrap().published, 0);
+}

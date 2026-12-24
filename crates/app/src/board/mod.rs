@@ -26,6 +26,7 @@ pub struct BoardUi {
     pub editing_channel: Option<(ChannelId, Entity<InputState>, Subscription)>,
     pub editing_exclusions: Option<(ProjectId, Entity<InputState>, Subscription)>,
     pub creating_file: Option<(ProjectId, Entity<InputState>, Subscription)>,
+    pub editing_file: Option<(ProjectId, String, Entity<InputState>, Subscription)>,
     pub active_category: Option<FileCategory>,
     graph: GraphUi,
     rows: RowCache,
@@ -392,6 +393,51 @@ impl View {
         });
         window.focus(&input.focus_handle(cx), cx);
         self.board_ui.creating_file = Some((project, input, sub));
+        cx.notify();
+    }
+
+    pub fn begin_edit_file(
+        &mut self,
+        project: ProjectId,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
+        let input = cx.new(|cx| {
+            let mut s = InputState::new(window, cx).placeholder("File name");
+            s.set_value(name, window, cx);
+            s
+        });
+        let edited = input.entity_id();
+        let sub = cx.subscribe_in(&input, window, move |this, _, event, window, cx| match event {
+            InputEvent::PressEnter { .. } => this.commit_edit_file(window, cx),
+            InputEvent::Blur => {
+                if this
+                    .board_ui
+                    .editing_file
+                    .as_ref()
+                    .is_some_and(|(_, _, input, _)| input.entity_id() == edited)
+                {
+                    this.board_ui.editing_file = None;
+                }
+                cx.notify();
+            }
+            _ => {}
+        });
+        window.focus(&input.focus_handle(cx), cx);
+        self.board_ui.editing_file = Some((project, path, input, sub));
+        cx.notify();
+    }
+
+    pub fn commit_edit_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((project, path, input, _)) = self.board_ui.editing_file.take() else {
+            return;
+        };
+        let name = input.read(cx).value().trim().to_owned();
+        if !name.is_empty() {
+            self.rename_project_file(project, path, &name, window, cx);
+        }
         cx.notify();
     }
 
