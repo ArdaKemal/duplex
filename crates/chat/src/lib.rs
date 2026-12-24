@@ -1,8 +1,9 @@
 //! Channel and message operations over a shared workspace store.
 use duplex_core::*;
 pub use duplex_storage::{
-    ChatImage, Clock, Error, FileBaseRecord, FileConflict, Moved, PendingJoinRequest, ProjectFile,
-    ProjectFileRecord, Recorded, Resolution, Result, replication,
+    ChatImage, Clock, Error, FileBaseRecord, FileConflict, MAX_NOTE_BYTES, MAX_WHY_BYTES, Moved,
+    PendingJoinRequest, Pin, PinItem, PinnedMessage, ProjectFile, ProjectFileRecord, Recorded,
+    Resolution, Result, replication,
 };
 use duplex_storage::{WorkspaceStore, images};
 use rusqlite::params;
@@ -231,6 +232,15 @@ impl Chat {
         limit: u32,
     ) -> Result<Vec<Message>> {
         self.read_messages(channel, before, None, 0, limit)
+    }
+
+    /// How many messages there are in `channel` from `seq` on.
+    pub fn count_from(&self, channel: ChannelId, seq: i64) -> Result<u32> {
+        Ok(self.connection().query_row(
+            "SELECT COUNT(*) FROM messages WHERE channel=? AND seq>=?",
+            params![channel.0, seq],
+            |r| r.get(0),
+        )?)
     }
 
     /// Reads one message by sequence number in `channel`, if it exists.

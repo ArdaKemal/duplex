@@ -163,9 +163,22 @@ Build hierarchy with weight and color before size.
 - The graph frames itself until someone zooms or pans. "Fit to view" returns to that.
 - Wrapped rows use an even number of columns, which leaves a middle gutter for the trunk. A connection never crosses a node.
 - Connections and grid dots snap to device pixels. Every fourth intersection on both axes has a registration mark. Zoom controls stay in the toolbar.
-- Each 228 × 112 node groups its icon, name and file metadata above a footer with sync state and members.
+- Each 228 × 112 node groups its icon, name and file metadata above a footer with sync state and members. Its chat button appears on hover. Only a project that is open looks selected.
+- Nesting reads top down: the workspace, its own pins on both sides of the trunk, then the projects, each with its pins hanging off a branch below its icon. In the one-column spine, workspace pins sit on the spine above the projects.
+- What belongs to a project is set in from its left edge and ends at its right edge. Selecting the project lights up its whole branch.
 - Below 68% zoom a node shows its name and state only, at a size that can still be read. Zoom stops at 50%.
 - The wheel zooms at the pointer in fixed 10% steps per notch: fractional deltas from high-resolution wheels accumulate until a whole notch has arrived, and excess from a flick is dropped rather than queued. Trackpads pan, pinch or Ctrl-scroll zooms continuously, and Shift or horizontal wheels pan sideways.
+
+## Pins
+
+- A pin is one thing the team keeps in view, for the workspace or for one project: a note, a picture, a file or a message. It shows what it is, an optional reason, and who pinned it. The reason is never required.
+- On the graph, a pin is 40 px tall and quieter than the node it hangs on: a thumbnail or icon, one line for the title, one for the reason. A project shows up to three rows and the workspace six; the last row becomes “+N more” when there are others.
+- The project pane lists all of them in full above the files. That section scrolls on its own and is absent when nothing is pinned.
+- A click opens what is pinned: a picture in the lightbox, a project file in the editor, a message at its place in the chat (marked for two seconds), any other file as a download, and a note for editing.
+- Pinned project files and messages are live, so they follow edits and renames. Pictures and files from outside are copies from when they were pinned, fetched like attachments.
+- Order is shared and changed by dragging within a scope. There is no free placement.
+- Unpinning applies to everyone and does not ask, except for notes, whose text would be lost.
+- Dropped files go where they are dropped: the canvas pins them to the workspace, a project node pins them to that project, the file list adds them to the project, and a chat attaches them.
 
 ## Files
 

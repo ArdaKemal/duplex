@@ -4,6 +4,8 @@ mod gallery;
 mod join;
 mod storage;
 #[cfg(test)]
+mod pin_tests;
+#[cfg(test)]
 mod tests;
 
 use super::*;

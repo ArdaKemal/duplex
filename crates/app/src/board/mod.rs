@@ -3,6 +3,7 @@
 mod canvas;
 mod category;
 mod graph;
+mod pins;
 mod workspace;
 
 use super::*;
@@ -598,9 +599,8 @@ impl View {
         self.panes.prepare(main_width, maximized, l1_open);
         let l0_width = self.panes.layout.l0.unwrap_or(main_width);
         let l0_height = (f32::from(viewport.height) - metric::TOOLBAR - tray).max(1.);
-        self.board_ui
-            .graph
-            .prepare(self.sync.projects.len(), l0_width, l0_height);
+        let tree = self.pin_tree();
+        self.board_ui.graph.prepare(tree, l0_width, l0_height);
         self.prepare_rows();
     }
 
@@ -771,7 +771,7 @@ impl View {
                     .child(icon(ICON_BOARD).color(accent::base()))
                     .when(width >= 300., |d| d.child("Board")),
             )
-            .when(!self.sync.projects.is_empty(), |bar| {
+            .when(self.graph_has_nodes(), |bar| {
                 bar.child(self.canvas_controls(cx))
             })
             .child(div().flex_1())

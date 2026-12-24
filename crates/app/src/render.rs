@@ -34,6 +34,12 @@ impl View {
             if self.editor.is_some() {
                 self.save_editor(window, cx);
             }
+        } else if e.keystroke.key == "v"
+            && modifiers.secondary(cx)
+            && self.screen == Screen::Board
+            && self.panes.active == panes::Pane::L0
+        {
+            self.pin_clipboard(None, window, cx);
         } else if e.keystroke.key == "escape" {
             if self.screen == Screen::Settings {
                 self.run(Command::ShowBoard, window, cx);
@@ -72,6 +78,7 @@ impl View {
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.screen == Screen::Board {
+            self.prepare_pins(cx);
             self.prepare_board(window, cx);
         }
         self.broadcast_activity(cx);
@@ -88,14 +95,12 @@ impl Render for View {
             .child(
                 div()
                     .id("main")
-                    .group("drop-zone")
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
                     .p(px(panes::TRAY_INSET))
                     .flex()
                     .bg(surface::app())
-                    .on_drop(cx.listener(Self::drop_files))
                     .map(|main| match self.screen {
                         Screen::Board => main.child(self.board_view(window, cx)),
                         Screen::Users => main.child(

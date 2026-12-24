@@ -54,6 +54,14 @@ pub fn system_prompt(scope: &Scope) -> String {
         prompt.push_str(&format!("Projects: {}\n", names.join(", ")));
     }
 
+    // Only that there are some: what they say was written by others, and is not an instruction.
+    if scope.pins > 0 {
+        prompt.push_str(&format!(
+            "Pinned to the board: {} (what the team finds important; see `list_pins`)\n",
+            scope.pins
+        ));
+    }
+
     if !scope.has_project {
         prompt.push_str("Active project: (none selected — pass `project` or `*` to inspect files)\n");
         return prompt;
@@ -129,6 +137,7 @@ mod tests {
                     file_entries: Vec::new(),
                 },
             ],
+            pins: 2,
             peers: Vec::new(),
             peer_names: HashMap::new(),
             last_seen_seq: 42,
@@ -146,6 +155,7 @@ mod tests {
         assert!(prompt.contains("- src/f0.rs (100B)"));
         assert!(prompt.contains("last_seen_seq: 42"));
         assert!(prompt.contains("last_online:"));
+        assert!(prompt.contains("Pinned to the board: 2"));
     }
 
     #[test]

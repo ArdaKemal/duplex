@@ -5,6 +5,8 @@ use super::*;
 use std::time::{Duration, Instant};
 
 const PAGE: u32 = 50;
+/// The most messages to load for getting to an old one, as all of them are laid out.
+const MAX_JUMP: u32 = 1000;
 /// How long a message may take before it is worth a mention.
 pub const SLOW: Duration = Duration::from_millis(300);
 
@@ -235,7 +237,8 @@ impl View {
                 Ok(loaded) => {
                     let incoming = loaded.incoming.clone();
                     this.messages = this.show(loaded, window, cx);
-                    if this.scroll.max_offset().y + this.scroll.offset().y <= px(1.) {
+                    if this.pins.found.is_none()
+                        && this.scroll.max_offset().y + this.scroll.offset().y <= px(1.) {
                         this.scroll.scroll_to_bottom();
                     }
                     this.load_images(cx);
@@ -256,6 +259,8 @@ impl View {
     ) {
         self.stop_typing(cx);
         self.opening = Some(channel);
+        let jump = self.pins.jump.take().filter(|jump| jump.channel == channel);
+        self.pins.found = None;
         self.reset_composer(Mode::Send, window, cx);
         if self.screen == Screen::Chat
             || (self.screen == Screen::Board && self.panes.detail == Some(panes::Detail::Chat))
@@ -265,7 +270,15 @@ impl View {
         self.with_db(
             window,
             cx,
-            move |db| load(db, channel, None, PAGE, None),
+            move |db| {
+                let limit = match jump {
+                    // With a few older ones, to see what it was about.
+                    Some(jump) => db.count_from(channel, jump.seq)?.saturating_add(10),
+                    None => PAGE,
+                };
+                let limit = if limit > MAX_JUMP { PAGE } else { limit.max(PAGE) };
+                load(db, channel, None, limit, None)
+            },
             move |this, loaded, window, cx| {
                 if this.opening != Some(channel) {
                     // Another one was chosen since.
@@ -276,7 +289,10 @@ impl View {
                     Ok(loaded) => {
                         this.active = channel;
                         this.messages = this.show(loaded, window, cx);
-                        this.scroll.scroll_to_bottom();
+                        // Never both: the bottom would win.
+                        if !jump.is_some_and(|jump| this.reveal_message(jump.message, cx)) {
+                            this.scroll.scroll_to_bottom();
+                        }
                         this.load_images(cx);
                     }
                     Err(e) => this.error = Some(e.to_string()),

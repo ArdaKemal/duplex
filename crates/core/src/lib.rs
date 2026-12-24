@@ -15,7 +15,7 @@ macro_rules! ids {
     )*};
 }
 
-ids!(WorkspaceId, ProjectId, ChannelId, MessageId, PeerId);
+ids!(WorkspaceId, ProjectId, ChannelId, MessageId, PeerId, PinId);
 
 #[derive(Debug, Clone)]
 pub struct Channel {

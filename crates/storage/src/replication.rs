@@ -1,5 +1,6 @@
 mod signed;
 use super::ledger::Ledger;
+use super::pins::PinRecord;
 use super::{Error, ProjectFileRecord, Result, WorkspaceStore, required};
 use duplex_core::PeerId;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -12,7 +13,7 @@ pub struct Change {
     pub revision: i64,
     #[serde(skip)]
     snapshot: Option<i64>,
-    project: Option<String>,
+    pub(crate) project: Option<String>,
     channel: String,
     default: bool,
     message: Option<Record>,
@@ -21,7 +22,7 @@ pub struct Change {
     #[serde(default)]
     project_badge: Option<String>,
     #[serde(default)]
-    project_rename_from: Option<String>,
+    pub(crate) project_rename_from: Option<String>,
     #[serde(default)]
     channel_rename_from: Option<String>,
     #[serde(default)]
@@ -30,6 +31,8 @@ pub struct Change {
     project_deleted: Option<bool>,
     #[serde(default)]
     file: Option<ProjectFileRecord>,
+    #[serde(default)]
+    pub(crate) pin: Option<PinRecord>,
     #[serde(default)]
     stamp: i64,
 }
@@ -128,6 +131,7 @@ impl WorkspaceStore {
                 let mut channel_deleted = None;
                 let mut project_deleted = None;
                 let mut file = None;
+                let mut pin = None;
                 if let (Some(kind), Some(payload)) = (kind.as_deref(), payload.as_deref()) {
                     match kind {
                         "workspace" => workspace_name = serde_json::from_str(payload).ok(),
@@ -140,6 +144,14 @@ impl WorkspaceStore {
                             file = serde_json::from_str(payload).ok();
                             if let Some(file) = file.as_mut() {
                                 ProjectFileRecord::rename_peer(file, self.peer, self.public);
+                            }
+                        }
+                        "pin" => {
+                            if let Ok(id) = Uuid::parse_str(payload) {
+                                pin = PinRecord::read(&self.db, id)?;
+                            }
+                            if let Some(pin) = pin.as_mut() {
+                                pin.rename_peer(self.peer, self.public);
                             }
                         }
                         _ => {}
@@ -159,6 +171,7 @@ impl WorkspaceStore {
                     channel_deleted,
                     project_deleted,
                     file,
+                    pin,
                     stamp: r.get::<_, Option<i64>>(7)?.unwrap_or(0),
                 })
             })
@@ -420,6 +433,10 @@ impl WorkspaceStore {
             };
             ledger.receive(peer, &record)?;
             changed = true;
+        }
+        if let Some(mut pin) = change.pin {
+            pin.rename_peer(self.public, self.peer);
+            changed |= pin.store(&tx, project)?;
         }
         tx.execute(
             "INSERT OR REPLACE INTO received VALUES(?,?)",

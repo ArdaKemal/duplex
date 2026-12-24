@@ -184,7 +184,7 @@ fn assigned_root(db: &Connection, project: ProjectId) -> Result<Option<PathBuf>>
 /// Later than the current value, which already covers every change its author has seen, so
 /// a change always wins over the ones it replaces. Concurrent ones are settled by the stamp
 /// first and the text second, the same way on every peer.
-fn next_stamp(current: i64) -> i64 {
+pub(crate) fn next_stamp(current: i64) -> i64 {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64);

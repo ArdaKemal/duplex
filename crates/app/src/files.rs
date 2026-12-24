@@ -7,6 +7,15 @@ pub enum Draft {
     Path(PathBuf),
     Pasted(Arc<Image>),
 }
+
+impl Draft {
+    pub fn label(&self) -> String {
+        match self {
+            Self::Path(path) => name(path),
+            Self::Pasted(_) => "Pasted image".to_owned(),
+        }
+    }
+}
 use duplex_files::{Hash, Store};
 use duplex_sync::Progress;
 use gpui_component::{
@@ -31,6 +40,11 @@ impl Files {
             pending: vec![],
             transfers: HashMap::new(),
         }
+    }
+
+    /// How far a download is, while there is one.
+    pub fn transfer(&self, hash: Hash) -> Option<&str> {
+        self.transfers.get(&hash).map(|(status, _)| status.as_str())
     }
 }
 
@@ -92,29 +106,8 @@ pub fn prepare(
 }
 
 impl View {
-    pub fn drop_files(
-        &mut self,
-        paths: &ExternalPaths,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let dropping_to_chat = self.screen == Screen::Board
-            && self.panes.detail == Some(panes::Detail::Chat)
-            && self.panes.active == panes::Pane::L2;
-        if self.screen == Screen::Board && !dropping_to_chat {
-            if let Some(pid) = self.sync.selected_project().map(|p| p.id) {
-                let files: Vec<PathBuf> = paths
-                    .paths()
-                    .iter()
-                    .filter(|p| p.is_file())
-                    .cloned()
-                    .collect();
-                if !files.is_empty() {
-                    self.import_dropped_project_files(pid, files, window, cx);
-                }
-            }
-            return;
-        }
+    /// Attaches what was dropped on the conversation.
+    pub fn drop_files(&mut self, paths: &ExternalPaths, _: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.mode, Mode::Send | Mode::Reply(_)) {
             return;
         }
@@ -179,10 +172,7 @@ impl View {
 
     pub fn pending_files(&self, cx: &Context<Self>) -> Div {
         let chips = self.files.pending.iter().enumerate().map(|(i, draft)| {
-            let label = match draft {
-                Draft::Path(path) => name(path),
-                Draft::Pasted(_) => "Pasted image".to_owned(),
-            };
+            let label = draft.label();
             let preview = match draft {
                 Draft::Path(path) if images::format(path).is_some() => img(path.clone())
                     .size(px(32.))
@@ -389,7 +379,7 @@ impl View {
     }
 
     /// Saves the attachment, or pauses it when it is already on its way.
-    fn toggle_download(
+    pub fn toggle_download(
         &mut self,
         peer: PeerId,
         hash: Hash,

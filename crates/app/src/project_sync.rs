@@ -1,8 +1,8 @@
 use crate::design::confirm_alert;
 use super::*;
 use crate::watching::ScanRequest;
-use duplex_chat::{Chat, ProjectFile};
-use duplex_core::{PeerId, Project, ProjectId};
+use duplex_chat::{Chat, Pin, ProjectFile};
+use duplex_core::{PeerId, PinId, Project, ProjectId};
 use duplex_files::{
     ApplyOutcome, Hash, IgnoreRules, Observed, ProjectWatcher, RenameOutcome, SuppressedWrites,
     WatchEvent, apply_atomic_from_store, delete_atomic, hash_file, rename_atomic, safe_join,
@@ -19,12 +19,14 @@ struct Watched {
     watcher: ProjectWatcher,
 }
 
-/// Workspace name, projects, files per project and contributors per project.
+/// Workspace name, projects, files per project, contributors per project, and what is pinned
+/// to the workspace (`None`) and to each project.
 pub type Snapshot = (
     String,
     Vec<Project>,
     HashMap<ProjectId, Vec<ProjectFile>>,
     HashMap<ProjectId, Vec<PeerId>>,
+    HashMap<Option<ProjectId>, Vec<Pin>>,
 );
 
 /// Totals of a project's current files, counted once per snapshot.
@@ -66,6 +68,7 @@ pub struct ProjectSync {
     pub selected: Option<ProjectId>,
     pub files: HashMap<ProjectId, Vec<ProjectFile>>,
     pub contributors: HashMap<ProjectId, Vec<PeerId>>,
+    pins: HashMap<Option<ProjectId>, Vec<Pin>>,
     /// Everyone who has contributed to any project.
     pub known_peers: Vec<PeerId>,
     /// Advances with every snapshot, so views can cache what they derive from one.
@@ -102,6 +105,7 @@ impl ProjectSync {
             selected: None,
             files: HashMap::new(),
             contributors: HashMap::new(),
+            pins: HashMap::new(),
             known_peers: Vec::new(),
             revision: 0,
             stats: HashMap::new(),
@@ -122,7 +126,7 @@ impl ProjectSync {
     }
 
     pub fn apply(&mut self, snapshot: Snapshot) {
-        let (workspace_name, projects, files, contributors) = snapshot;
+        let (workspace_name, projects, files, contributors, pins) = snapshot;
         // Refreshes reload the snapshot even when a chat or governance
         // update changed nothing here. Keeping the revision still lets
         // row/conflict caches skip their rebuilds.
@@ -137,6 +141,7 @@ impl ProjectSync {
             })
             && files == self.files
             && contributors == self.contributors
+            && pins == self.pins
         {
             return;
         }
@@ -144,6 +149,7 @@ impl ProjectSync {
         self.projects = projects;
         self.files = files;
         self.contributors = contributors;
+        self.pins = pins;
         self.stats = self
             .files
             .iter()
@@ -173,6 +179,15 @@ impl ProjectSync {
                 self.transfers.insert((project, to), transfer);
             }
         }
+    }
+
+    /// What is pinned to a project, or to the workspace itself, in order.
+    pub fn pins(&self, scope: Option<ProjectId>) -> &[Pin] {
+        self.pins.get(&scope).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn pin(&self, id: PinId) -> Option<&Pin> {
+        self.pins.values().flatten().find(|pin| pin.id == id)
     }
 
     pub fn file(&self, project: ProjectId, path: &str) -> Option<&ProjectFile> {
@@ -328,7 +343,11 @@ pub fn load_project_snapshot(db: &Chat) -> anyhow::Result<Snapshot> {
         files.insert(proj.id, db.project_files(proj.id)?);
         contributors.insert(proj.id, db.project_contributors(proj.id)?);
     }
-    Ok((workspace_name, projects, files, contributors))
+    let mut pins: HashMap<_, Vec<Pin>> = HashMap::new();
+    for pin in db.pins()? {
+        pins.entry(pin.project).or_default().push(pin);
+    }
+    Ok((workspace_name, projects, files, contributors, pins))
 }
 
 impl View {
@@ -830,6 +849,15 @@ impl View {
             .flatten()
             .filter(|f| !f.stored && !f.deleted)
             .map(|f| f.hash)
+            .chain(
+                self.sync
+                    .pins
+                    .values()
+                    .flatten()
+                    .filter(|pin| !pin.stored)
+                    .filter_map(|pin| pins::content(&pin.item))
+                    .map(|(hash, _)| hash),
+            )
             .collect();
         if wanted.is_empty() {
             self.sync.source_peers = peers;
@@ -851,7 +879,12 @@ impl View {
             .spawn(async move { changes.probe_sources(&hashes).await });
         self.sync.probe_task = Some(cx.spawn(async move |weak, cx| {
             task.await;
-            weak.update(cx, |_, cx| cx.notify()).ok();
+            weak.update(cx, |v, cx| {
+                // Someone may have the pictures that were missing.
+                v.pins.look_again();
+                cx.notify();
+            })
+            .ok();
         }));
     }
 

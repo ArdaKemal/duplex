@@ -139,11 +139,19 @@ impl Changes {
                     .connection(peer)
                     .is_some_and(|c| c.stable_id() == conn.stable_id())
             {
-                self.peers
+                let mut sources = self
+                    .peers
                     .sources
                     .write()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(peer, available);
+                    .unwrap_or_else(|e| e.into_inner());
+                // Chat, projects and pins ask about their own content, so an answer
+                // only replaces what was asked about.
+                let known = sources.entry(peer).or_default();
+                for hash in hashes {
+                    known.remove(hash);
+                }
+                known.extend(available);
+                drop(sources);
                 self.peers.changed.notify(usize::MAX);
             }
         }

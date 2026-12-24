@@ -23,7 +23,7 @@ pub fn format(path: &Path) -> Option<String> {
         .map(str::to_ascii_lowercase)
 }
 
-enum Preview {
+pub enum Preview {
     Loading {
         _job: Task<()>,
     },
@@ -56,6 +56,50 @@ impl Images {
             sources: None,
         }
     }
+}
+
+/// Gets a picture ready to be shown. Looking at it is the demand: it is fetched without a click,
+/// but only once some peer actually has it.
+pub fn load(
+    store: &Store,
+    changes: &duplex_sync::Changes,
+    slots: &Arc<async_lock::Semaphore>,
+    image: &ChatImage,
+    author: PeerId,
+    local: bool,
+    cx: &App,
+) -> Task<Preview> {
+    let (store, changes, slots) = (store.clone(), changes.clone(), slots.clone());
+    let (hash, image) = (image.digest(), image.clone());
+    cx.background_executor().spawn(async move {
+        let _permit = slots.acquire().await;
+        if !store.contains(hash, image.size) {
+            if local {
+                return Preview::Failed;
+            }
+            if !changes.available(author, hash) {
+                return Preview::OnDemand(author);
+            }
+            if changes
+                .fetch_available(&store, author, hash, image.size)
+                .await
+                .is_err()
+            {
+                return Preview::Failed;
+            }
+        }
+        match display_path(&store, &image) {
+            Ok(path) => {
+                let size = raster::ImageReader::open(&path)
+                    .and_then(|reader| reader.with_guessed_format())
+                    .ok()
+                    .and_then(|reader| reader.into_dimensions().ok())
+                    .map(|(width, height)| inline_size(width, height));
+                Preview::Ready(path, size)
+            }
+            Err(_) => Preview::Failed,
+        }
+    })
 }
 
 fn decode_avif(path: &Path) -> anyhow::Result<raster::DynamicImage> {
@@ -264,42 +308,9 @@ impl View {
                     Some(Preview::OnDemand(_) | Preview::Failed) | None => {}
                     Some(Preview::Loading { .. } | Preview::Ready(..)) => continue,
                 }
-                let store = store.clone();
-                let changes = self.changes.clone();
-                let image = image.clone();
-                let slots = self.images.slots.clone();
                 let local = author == self.peer;
-                let work = cx.background_executor().spawn(async move {
-                    let _permit = slots.acquire().await;
-                    if !store.contains(hash, image.size) {
-                        if local {
-                            return Preview::Failed;
-                        }
-                        // Looking at the chat is the demand: fetch without a
-                        // click, but only once some peer actually has the bytes.
-                        if !changes.available(author, hash) {
-                            return Preview::OnDemand(author);
-                        }
-                        if changes
-                            .fetch_available(&store, author, hash, image.size)
-                            .await
-                            .is_err()
-                        {
-                            return Preview::Failed;
-                        }
-                    }
-                    match display_path(&store, &image) {
-                        Ok(path) => {
-                            let size = raster::ImageReader::open(&path)
-                                .and_then(|reader| reader.with_guessed_format())
-                                .ok()
-                                .and_then(|reader| reader.into_dimensions().ok())
-                                .map(|(width, height)| inline_size(width, height));
-                            Preview::Ready(path, size)
-                        }
-                        Err(_) => Preview::Failed,
-                    }
-                });
+                let slots = &self.images.slots;
+                let work = load(&store, &self.changes, slots, image, author, local, cx);
                 let channel = self.active;
                 let job = cx.spawn(async move |weak, cx| {
                     let preview = work.await;

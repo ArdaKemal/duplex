@@ -2,6 +2,7 @@ mod governance;
 pub mod images;
 mod ledger;
 mod merge;
+mod pins;
 mod projects;
 mod reconcile;
 mod versions;
@@ -9,6 +10,7 @@ pub use governance::PendingJoinRequest;
 pub use images::ChatImage;
 pub use ledger::Moved;
 pub use merge::FileBaseRecord;
+pub use pins::{MAX_NOTE_BYTES, MAX_WHY_BYTES, Pin, PinItem, PinnedMessage};
 pub use projects::{FileConflict, ProjectFile, ProjectFileRecord};
 pub use reconcile::{Recorded, Resolution};
 pub use versions::Clock;
@@ -31,8 +33,10 @@ pub enum Error {
     NoFolder,
     #[error("The file just changed. Try again")]
     Changed,
-    #[error("The message is too large to send")]
+    #[error("The text is too long")]
     TooLarge,
+    #[error("It is no longer pinned")]
+    Unpinned,
     #[error("Another project uses this folder")]
     FolderInUse,
     #[error("{0:#}")]
@@ -109,6 +113,8 @@ pub enum BlobKind {
     ChatImage(ChannelId),
     Attachment,
     ProjectFile,
+    PinnedImage,
+    PinnedFile,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -147,7 +153,7 @@ impl WorkspaceStore {
         let (workspace, peer) = db.query_row("SELECT workspace,peer FROM local", [], |r| {
             Ok((WorkspaceId(r.get(0)?), PeerId(r.get(1)?)))
         })?;
-        Ok(Self {
+        let store = Self {
             db,
             chat_folder: path.with_extension("chat"),
             projects_folder: path.with_extension("projects"),
@@ -155,7 +161,9 @@ impl WorkspaceStore {
             workspace,
             peer,
             public: peer,
-        })
+        };
+        store.ensure_pins()?;
+        Ok(store)
     }
 
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
@@ -209,6 +217,7 @@ impl WorkspaceStore {
             peer,
             public: peer,
         };
+        store.ensure_pins()?;
         store.ensure_project_folders()?;
         Ok(store)
     }
@@ -292,6 +301,14 @@ impl WorkspaceStore {
         {
             return Ok(size);
         }
+        if let Some(size) = self
+            .db
+            .prepare_cached("SELECT size FROM pins WHERE hash=? LIMIT 1")?
+            .query_row([hash.as_bytes()], |r| r.get(0))
+            .optional()?
+        {
+            return Ok(size);
+        }
         Ok(self
             .db
             .prepare_cached(
@@ -301,10 +318,24 @@ impl WorkspaceStore {
             .query_row([hash.as_bytes()], |r| r.get(0))?)
     }
 
-    /// Lists all active content-addressed blobs referenced by chat images,
+    /// Lists all active content-addressed blobs referenced by pins, chat images,
     /// chat attachments, and non-deleted project files (newest first).
     pub fn referenced_blobs(&self) -> Result<Vec<ReferencedBlob>> {
         let mut out = Vec::new();
+        // Pinned things matter to the team by definition, so they come first.
+        for pin in self.pins()? {
+            let (kind, hash, size) = match pin.item {
+                PinItem::Image { image, .. } => (BlobKind::PinnedImage, image.hash, image.size),
+                PinItem::File { size, hash, .. } => (BlobKind::PinnedFile, hash, size),
+                _ => continue,
+            };
+            out.push(ReferencedBlob {
+                hash: blake3::Hash::from_bytes(hash),
+                size,
+                author: pin.author,
+                kind,
+            });
+        }
         {
             let mut stmt = self.db.prepare(
                 "SELECT i.hash, i.size, m.author, m.channel

@@ -24,14 +24,17 @@ pub struct MirrorStats {
 fn store_for_blob(db: &WorkspaceStore, kind: BlobKind) -> Store {
     match kind {
         BlobKind::ChatImage(channel) => db.images(channel),
-        BlobKind::Attachment | BlobKind::ProjectFile => db.files.clone(),
+        BlobKind::Attachment
+        | BlobKind::ProjectFile
+        | BlobKind::PinnedImage
+        | BlobKind::PinnedFile => db.files.clone(),
     }
 }
 
 fn kind_allowed(policy: &MirrorPolicy, kind: BlobKind) -> bool {
     match kind {
-        BlobKind::ChatImage(_) => policy.mirror_images,
-        BlobKind::Attachment => policy.mirror_attachments,
+        BlobKind::ChatImage(_) | BlobKind::PinnedImage => policy.mirror_images,
+        BlobKind::Attachment | BlobKind::PinnedFile => policy.mirror_attachments,
         BlobKind::ProjectFile => policy.mirror_files,
     }
 }
@@ -57,7 +60,7 @@ pub async fn mirror_once(
     stats.referenced = blobs.len();
 
     // Determine which blobs are eligible and which are missing locally.
-    // `referenced_blobs` returns entries newest-first, so walking in order
+    // `referenced_blobs` returns pins first, then entries newest-first, so walking in order
     // naturally prioritizes recent content when `max_cache_bytes` is set.
     let mut keep_paths: HashSet<PathBuf> = HashSet::new();
     let mut budget_used: u64 = 0;

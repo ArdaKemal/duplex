@@ -13,6 +13,7 @@ mod images;
 mod inspector;
 mod jobs;
 mod panes;
+mod pins;
 mod project_sync;
 use commands::{Command, Mode};
 use creation::{Creation, Kind};
@@ -67,6 +68,7 @@ struct View {
     agent_chat: agent_chat::AgentChatUi,
     creation: Option<Creation>,
     images: images::Images,
+    pins: pins::PinsUi,
     inspector: Option<inspector::Inspector>,
     conflicts: conflicts::Conflicts,
     files: files::Files,
@@ -229,6 +231,7 @@ impl View {
             panes: panes::PaneState::default(),
             agent_chat,
             images: images::Images::new(channels[0].id),
+            pins: Default::default(),
             inspector: None,
             conflicts: Default::default(),
             changes,

@@ -24,11 +24,12 @@ const WHEEL_MAX_STEPS: f32 = 3.;
 const WHEEL_PAN_PER_LINE: f32 = 32.;
 
 /// What the last render put on the canvas. Pointer handlers work from this.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Frame {
     width: f32,
     height: f32,
-    layout: Layout,
+    tree: Rc<Tree>,
+    layout: Rc<Layout>,
     camera: Camera,
 }
 
@@ -47,14 +48,16 @@ pub struct GraphUi {
 
 impl Default for GraphUi {
     fn default() -> Self {
-        let layout = Layout::choose(0, 0., 0.);
+        let tree = Tree::default();
+        let layout = Layout::choose(&tree, 0., 0.);
         Self {
             camera: None,
             frame: Frame {
                 width: 0.,
                 height: 0.,
-                layout,
                 camera: Camera::fitted(&layout, 0., 0.),
+                tree: Rc::new(tree),
+                layout: Rc::new(layout),
             },
             origin: Rc::default(),
             grab: None,
@@ -66,10 +69,16 @@ impl Default for GraphUi {
 
 impl GraphUi {
     /// Resolves arrangement and camera for the L0 pane's current dimensions.
-    pub fn prepare(&mut self, projects: usize, width: f32, height: f32) {
+    pub fn prepare(&mut self, tree: Tree, width: f32, height: f32) {
         let width = width.max(1.);
         let height = height.max(1.);
-        let layout = Layout::choose(projects, width, height);
+        let last = &self.frame;
+        let (tree, layout) = if *last.tree == tree && (last.width, last.height) == (width, height) {
+            (last.tree.clone(), last.layout.clone())
+        } else {
+            let layout = Layout::choose(&tree, width, height);
+            (Rc::new(tree), Rc::new(layout))
+        };
         let camera = match self.camera {
             Some(camera) => {
                 let camera = camera.clamped(&layout, width, height);
@@ -81,6 +90,7 @@ impl GraphUi {
         self.frame = Frame {
             width,
             height,
+            tree,
             layout,
             camera,
         };
@@ -233,16 +243,18 @@ impl View {
         let Frame {
             width,
             height,
+            tree,
             layout,
             camera,
-        } = ui.frame;
+        } = ui.frame.clone();
         let projects = &self.sync.projects;
-        let selected = self.sync.selected_project().map(|p| p.id);
+        // Only a project that is open, not the one that would be next.
+        let selected = self.sync.selected;
         let selected_index = projects.iter().position(|p| Some(p.id) == selected);
-        let on_screen = |spot: Spot| {
+        let on_screen = |x: f32, y: f32, w: f32, h: f32| {
             let z = camera.zoom;
-            let (x, y) = (camera.x + spot.x * z, camera.y + spot.y * z);
-            x < width && y < height && x + NODE_WIDTH * z > 0. && y + NODE_HEIGHT * z > 0.
+            let (x, y) = (camera.x + x * z, camera.y + y * z);
+            x < width && y < height && x + w * z > 0. && y + h * z > 0.
         };
         let origin = ui.origin.clone();
         let count = projects.len();
@@ -252,11 +264,16 @@ impl View {
             surface::pane_l0_inactive()
         };
 
-        let has_projects = count > 0;
+        let has_nodes = self.graph_has_nodes();
         let fitted = ui.camera.is_none();
         let canvas_view = cx.weak_entity();
         div()
             .id("graph")
+            .debug_selector(|| "graph".into())
+            .group("graph-drop")
+            .on_drop(cx.listener(|v, dropped: &ExternalPaths, w, cx| {
+                v.pin_files(None, dropped.paths(), w, cx);
+            }))
             .relative()
             .flex_1()
             .w_full()
@@ -298,8 +315,14 @@ impl View {
                     "New project",
                     &canvas_view,
                     |v, w, cx| v.run(Command::Open(Kind::Project), w, cx),
-                ));
-                if has_projects {
+                ))
+                .item(menu_item(ICON_NOTE, "New note", &canvas_view, |v, w, cx| {
+                    v.new_note(None, w, cx);
+                }))
+                .item(menu_item(ICON_PIN, "Pin from clipboard", &canvas_view, |v, w, cx| {
+                    v.pin_clipboard(None, w, cx);
+                }));
+                if has_nodes {
                     menu = menu
                         .separator()
                         .item(
@@ -320,7 +343,7 @@ impl View {
                                     height,
                                     layout,
                                     ..
-                                } = graph.frame;
+                                } = graph.frame.clone();
                                 graph.camera = Some(Camera::at(&layout, width, height, 1.));
                                 cx.notify();
                             },
@@ -329,13 +352,13 @@ impl View {
                 menu
             })
             .child(
-                canvas(
-                    move |bounds, _, _| origin.set(bounds.origin),
+                canvas(move |bounds, _, _| origin.set(bounds.origin), {
+                    let layout = layout.clone();
                     move |bounds, _, window, _| {
                         paint_grid(bounds, camera, window);
-                        paint_connections(bounds, camera, &layout, count, selected_index, window);
-                    },
-                )
+                        paint_connections(bounds, camera, &layout, &tree, selected_index, window);
+                    }
+                })
                 .absolute()
                 .inset_0(),
             )
@@ -348,7 +371,7 @@ impl View {
                     .iter()
                     .enumerate()
                     .map(|(i, p)| (layout.spot(i), p))
-                    .filter(|(spot, _)| on_screen(*spot))
+                    .filter(|(spot, _)| on_screen(spot.x, spot.y, NODE_WIDTH, NODE_HEIGHT))
                     .map(|(spot, p)| {
                         self.project_node(
                             p,
@@ -360,7 +383,45 @@ impl View {
                         )
                     }),
             )
+            .children(self.pin_nodes(&layout, camera, on_screen, cx))
+            .child(
+                div()
+                    .absolute()
+                    .inset_2()
+                    .flex()
+                    .items_end()
+                    .justify_center()
+                    .pb_3()
+                    .rounded(radius::NODE)
+                    .border_1()
+                    .border_dashed()
+                    .border_color(accent::base())
+                    .invisible()
+                    .group_drag_over::<ExternalPaths>("graph-drop", |s| s.visible())
+                    .child(
+                        line()
+                            .px_3()
+                            .h(px(32.))
+                            .rounded(radius::NAV)
+                            .bg(surface::popover())
+                            .shadow(floating_shadow())
+                            .type_style(Type::Button)
+                            .text_color(text::primary())
+                            .child(icon(ICON_PIN).small())
+                            .child("Pin to board"),
+                    ),
+            )
             .into_any_element()
+    }
+
+    /// Whether there is anything to look around in.
+    pub(super) fn graph_has_nodes(&self) -> bool {
+        !self.sync.projects.is_empty() || !self.sync.pins(None).is_empty()
+    }
+
+    /// A press starting on a node is a new gesture, not the end of a pan.
+    pub(super) fn release_graph(&mut self) {
+        self.board_ui.graph.panned = false;
     }
 
     fn root_node(&self, camera: Camera, layout: &Layout, cx: &Context<Self>) -> Div {
@@ -368,6 +429,7 @@ impl View {
         let s = |v: f32| px(v * z);
         let root_w = layout.root_max_width();
         let count = self.sync.projects.len();
+        let pinned = self.sync.pins(None).len();
         // The rename field sits beside the icon inside the card's padding, so
         // cap it at what the card actually has room for, however narrow it is.
         let edit_width = (root_w - 86.).min(200.).max(40.);
@@ -456,6 +518,9 @@ impl View {
                             .item(menu_item(ICON_PLUS, "New project", &view, |v, w, cx| {
                                 v.run(Command::Open(Kind::Project), w, cx);
                             }))
+                            .item(menu_item(ICON_NOTE, "New note", &view, |v, w, cx| {
+                                v.new_note(None, w, cx);
+                            }))
                             .item(menu_item(ICON_EDIT, "Rename", &view, |v, w, cx| {
                                 v.begin_edit_root(w, cx);
                             }))
@@ -504,6 +569,16 @@ impl View {
                                     .child(match count {
                                         1 => "1 project".to_owned(),
                                         n => format!("{n} projects"),
+                                    })
+                                    .when(pinned > 0, |d| {
+                                        d.child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(s(4.))
+                                                .child(icon(ICON_PIN).sized(12. * z))
+                                                .child(pinned.to_string()),
+                                        )
                                     }),
                             ),
                     )
@@ -513,7 +588,7 @@ impl View {
 
     fn first_project_node(&self, camera: Camera, layout: &Layout, cx: &Context<Self>) -> Div {
         let spot = layout.spot(0);
-        node_frame(spot, camera, false, border::connection()).child(
+        node_frame(spot, camera, layout.is_vertical(), border::connection()).child(
             control("first-project", Paint::node_ghost())
                 .role(Role::Button)
                 .size_full()
@@ -582,16 +657,21 @@ impl View {
             .selected(selected, Paint::node_selected())
             .role(Role::Button)
             .aria_label(project.name.clone())
+            .debug_selector(|| format!("node {}", project.name))
+            .group("project-node")
             .size_full()
             .rounded(radius::NODE * z)
             .shadow(node_shadow())
-            // A press starting here is a new gesture, not the end of a pan.
+            .drag_over::<ExternalPaths>(|s, _, _, _| s.border_color(accent::base()))
+            .on_drop(cx.listener(move |v, dropped: &ExternalPaths, w, cx| {
+                v.pin_files(Some(pid), dropped.paths(), w, cx);
+            }))
             // Clear the flag the canvas handler would have cleared; stopping
             // propagation would otherwise keep it set forever after one pan.
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|v, _, _, cx| {
-                    v.board_ui.graph.panned = false;
+                    v.release_graph();
                     cx.stop_propagation();
                 }),
             )
@@ -639,6 +719,7 @@ impl View {
                 .role(Role::Button)
                 .aria_label("Open chat")
                 .tip("Open chat")
+                .revealed_by("project-node")
                 .flex_none()
                 .justify_center()
                 .size(s(metric::CONTROL_SMALL))
@@ -773,7 +854,7 @@ impl View {
                             height,
                             layout,
                             ..
-                        } = graph.frame;
+                        } = graph.frame.clone();
                         graph.camera = Some(Camera::at(&layout, width, height, 1.));
                         cx.notify();
                     }))
@@ -827,6 +908,9 @@ pub(crate) fn project_menu(
         .item(menu_item(ICON_PLUS, "New file", view, move |v, w, cx| {
             v.select_board_project(project, w, cx);
             v.toggle_create_file(project, w, cx);
+        }))
+        .item(menu_item(ICON_NOTE, "New note", view, move |v, w, cx| {
+            v.new_note(Some(project), w, cx);
         }))
         .item(menu_item(ICON_EDIT, "Rename", view, move |v, w, cx| {
             v.begin_edit_project(project, w, cx);
@@ -929,7 +1013,7 @@ fn paint_connections(
     bounds: Bounds<Pixels>,
     camera: Camera,
     layout: &Layout,
-    count: usize,
+    tree: &Tree,
     selected: Option<usize>,
     window: &mut Window,
 ) {
@@ -943,15 +1027,28 @@ fn paint_connections(
     let y = |v: f32| snap(f32::from(bounds.origin.y) + camera.y + v * z);
     let vertical = layout.is_vertical();
     let spine = x(layout.spine_x());
-    let trace = |path: &mut PathBuilder, spot: Spot| {
+    let apply = |path: &mut PathBuilder, segment: Segment| match segment {
+        Segment::Line(x, y) => path.line_to(point(px(x), px(y))),
+        Segment::Curve(to, corner) => {
+            path.curve_to(point(px(to.0), px(to.1)), point(px(corner.0), px(corner.1)))
+        }
+    };
+    // Off the line at `branch`, which starts at `top`.
+    let trace_pin = |path: &mut PathBuilder, branch: f32, top: f32, slot: Slot| {
+        let to = slot.anchor(branch);
+        path.move_to(point(px(x(branch)), px(y(top))));
+        for segment in route_pin(x(branch), (x(to.0), y(to.1)), CORNER * z) {
+            apply(path, segment);
+        }
+    };
+    let trace = |path: &mut PathBuilder, index: usize| {
+        let spot = layout.spot(index);
+        let (branch, top) = spot.branch();
+        for pin in 0..tree.projects.get(index).copied().unwrap_or(0) {
+            trace_pin(path, branch, top, layout.project_pin(index, pin));
+        }
         let from = (x(0.), y(ROOT_HEIGHT));
         path.move_to(point(px(from.0), px(from.1)));
-        let apply = |path: &mut PathBuilder, segment: Segment| match segment {
-            Segment::Line(x, y) => path.line_to(point(px(x), px(y))),
-            Segment::Curve(to, corner) => {
-                path.curve_to(point(px(to.0), px(to.1)), point(px(corner.0), px(corner.1)))
-            }
-        };
         if vertical {
             let bus = y(ROOT_HEIGHT + DROP / 2.);
             let to = (x(spot.x), y(spot.y + NODE_HEIGHT / 2.));
@@ -965,10 +1062,21 @@ fn paint_connections(
             }
         }
     };
+    if tree.pins > 0 {
+        let branch = if vertical { layout.spine_x() } else { 0. };
+        let mut path = PathBuilder::stroke(px(device / scale));
+        for pin in 0..tree.pins {
+            let slot = layout.root_pin(pin);
+            trace_pin(&mut path, branch, slot.y, slot);
+        }
+        if let Ok(path) = path.build() {
+            window.paint_path(path, border::connection());
+        }
+    }
     let mut paint = |spots: &mut dyn Iterator<Item = usize>, color: Rgba| {
         let mut path = PathBuilder::stroke(px(device / scale));
         for index in spots {
-            trace(&mut path, layout.spot(index));
+            trace(&mut path, index);
         }
         if let Ok(path) = path.build() {
             window.paint_path(path, color);
@@ -976,7 +1084,7 @@ fn paint_connections(
     };
     // One path for the quiet branches, then the selected one over them.
     paint(
-        &mut (0..count.max(1)).filter(|i| Some(*i) != selected),
+        &mut (0..layout.spots().len()).filter(|i| Some(*i) != selected),
         border::connection(),
     );
     if selected.is_some() {

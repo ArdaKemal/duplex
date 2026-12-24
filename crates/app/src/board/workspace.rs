@@ -97,12 +97,21 @@ impl View {
             .child(self.file_toolbar(project, active, width, empty, bg, cx))
             .children(self.create_file_bar(project.id, cx))
             .children(self.exclusions_bar(project.id, cx))
+            .children(self.pinned_section(project.id, cx))
             .when(!empty, |d| d.child(self.category_filters(cx)))
             .child({
                 let id = project.id;
                 let view = cx.weak_entity();
                 div()
                     .id("project-body")
+                    .group("project-drop")
+                    .on_drop(cx.listener(move |v, dropped: &ExternalPaths, w, cx| {
+                        let files = dropped.paths().iter().filter(|p| p.is_file());
+                        let files: Vec<_> = files.cloned().collect();
+                        if !files.is_empty() {
+                            v.import_dropped_project_files(id, files, w, cx);
+                        }
+                    }))
                     .relative()
                     .flex_1()
                     .min_h_0()
@@ -114,7 +123,7 @@ impl View {
                         self.file_list(compact, bg, cx)
                     })
                     .child(drop_overlay(
-                        "drop-zone",
+                        "project-drop",
                         format!("Add to {}", project.name),
                     ))
                     .context_menu(move |menu, _, _| project_area_menu(menu, id, &view))
@@ -646,8 +655,9 @@ impl View {
         let fetching = self.sync.transfers.contains_key(&(id, file.path.clone()));
         let available = self.is_available(&file);
         let settling = self.sync.settling.contains(&(id, file.path.clone()));
+        let pin = self.file_pin(id, &file.path);
         row.context_menu(move |menu, _, _| {
-            file_menu(menu, id, &file, fetching, available, settling, &view)
+            file_menu(menu, id, &file, fetching, available, settling, pin, &view)
         })
             .into_any_element()
     }
@@ -784,6 +794,12 @@ fn project_area_menu(menu: PopupMenu, project: ProjectId, view: &WeakEntity<View
         .item(menu_item(ICON_PLUS, "New file", view, move |v, w, cx| {
             v.toggle_create_file(project, w, cx);
         }))
+        .item(menu_item(ICON_NOTE, "New note", view, move |v, w, cx| {
+            v.new_note(Some(project), w, cx);
+        }))
+        .item(menu_item(ICON_PIN, "Pin from clipboard", view, move |v, w, cx| {
+            v.pin_clipboard(Some(project), w, cx);
+        }))
         .separator()
         .item(menu_item(
             ICON_FOLDER,
@@ -816,6 +832,7 @@ fn file_menu(
     fetching: bool,
     available: bool,
     settling: bool,
+    pin: Option<PinId>,
     view: &WeakEntity<View>,
 ) -> PopupMenu {
     let path = file.path.clone();
@@ -870,10 +887,12 @@ fn file_menu(
             );
         }
     }
+    let pinned = duplex_chat::PinItem::ProjectFile(file.path.clone());
     let copy_path = file.path.clone();
     let rename_path = file.path.clone();
     let target = file.clone();
     menu.separator()
+        .item(crate::pins::toggle_item(pin, Some(project), pinned, view))
         .item(
             menu_item(ICON_EDIT, "Rename", view, move |v, w, cx| {
                 v.begin_edit_file(project, rename_path.clone(), w, cx);

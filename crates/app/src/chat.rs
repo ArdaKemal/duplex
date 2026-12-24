@@ -113,6 +113,8 @@ impl View {
     ) -> Div {
         div()
             .relative()
+            .group("chat-drop")
+            .on_drop(cx.listener(Self::drop_files))
             .flex_1()
             .min_w_0()
             .flex()
@@ -129,7 +131,7 @@ impl View {
                     .child(self.composer(window, cx))
                     .child(self.typing_line()),
             )
-            .child(drop_overlay("drop-zone", "Attach files"))
+            .child(drop_overlay("chat-drop", "Attach files"))
     }
 
     fn chat_header(&self, active: bool, in_l2: bool, cx: &Context<Self>) -> Div {
@@ -190,7 +192,8 @@ impl View {
         // grows afterwards (async images, a shrinking composer) would leave
         // the last message below the fold. Re-assert it every frame while
         // the view sits at the bottom; scrolling up clears the condition.
-        if self.scroll.max_offset().y + self.scroll.offset().y <= px(1.) {
+        // Not on the way to a certain message, though.
+        if self.pins.found.is_none() && self.scroll.max_offset().y + self.scroll.offset().y <= px(1.) {
             self.scroll.scroll_to_bottom();
         }
         let mut area = div()
@@ -280,6 +283,21 @@ impl View {
             area = area.child(self.message_row(m, quote, (!first).then_some(time), cx));
         }
         scroll_frame(area, self.scrollbar.clone())
+    }
+
+    /// Where a message is among the children of the history.
+    pub(super) fn row_of(&self, message: MessageId) -> Option<usize> {
+        let mut row = usize::from(self.more);
+        let mut previous = None;
+        for m in self.messages.iter().rev() {
+            row += usize::from(starts_group(previous, m.author, m.created));
+            previous = Some((m.author, m.created));
+            if m.id == message {
+                return Some(row);
+            }
+            row += 1;
+        }
+        None
     }
 
     fn author_line(&self, author: PeerId, time: String) -> Div {
@@ -376,6 +394,9 @@ impl View {
             .id(("message", key))
             .group("message")
             .relative()
+            .when(self.pins.found.as_ref().is_some_and(|(id, _)| *id == m.id), |d| {
+                d.bg(accent::selected())
+            })
             .hover(|s| s.bg(wash::hover()))
             .rounded(radius::NAV)
             .ml(px(metric::MESSAGE_INDENT - 8.))
@@ -428,6 +449,8 @@ impl View {
                 let id = m.id;
                 let own = m.author == self.peer;
                 let body = m.body.clone();
+                let pin = self.message_pin(id);
+                let scope = self.current().project;
                 move |menu, _, _| {
                     let empty = body.is_empty();
                     let copy = body.clone();
@@ -440,7 +463,13 @@ impl View {
                                 cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
                             })
                             .disabled(empty),
-                        );
+                        )
+                        .item(pins::toggle_item(
+                            pin,
+                            scope,
+                            duplex_chat::PinItem::Message(id.0),
+                            &view,
+                        ));
                     if own {
                         menu = menu
                             .item(menu_item(ICON_EDIT, "Edit", &view, move |v, w, cx| {

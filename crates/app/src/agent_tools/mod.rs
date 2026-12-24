@@ -8,6 +8,7 @@
 
 mod chat;
 mod files;
+mod pins;
 mod workspace;
 
 use super::project_sync::ProjectSync;
@@ -87,6 +88,8 @@ pub struct Scope {
     /// The active project's local folder, when it has one.
     pub root_dir: Option<String>,
     pub projects: Vec<ProjectSnapshot>,
+    /// How much is pinned to the workspace and to the active project.
+    pub pins: usize,
     pub peers: Vec<PeerSnapshot>,
     pub peer_names: HashMap<PeerId, String>,
     pub last_seen_seq: i64,
@@ -204,6 +207,8 @@ impl Scope {
             file_entries,
             root_dir: active_project.and_then(|p| p.root_dir.clone()),
             projects,
+            pins: sync.pins(None).len()
+                + active_project.map_or(0, |p| sync.pins(Some(p.id)).len()),
             peers,
             peer_names,
             last_seen_seq,
@@ -278,6 +283,7 @@ pub fn status_label(name: &str, arguments: &str) -> String {
             None => "Searching chat…".into(),
         },
         "list_attachments" => "Listing attachments…".into(),
+        "list_pins" => "Looking at the board…".into(),
         _ => format!("Running {name}…"),
     }
 }
@@ -326,6 +332,7 @@ impl<'a> Runner<'a> {
             "read_chat" => chat::read_chat(self, &args),
             "search_chat" => chat::search_chat(self, &args),
             "list_attachments" => chat::list_attachments(self, &args),
+            "list_pins" => pins::list_pins(self, &args),
             other => format!("Unknown tool: {other}"),
         };
         cap_output(out, MAX_TOOL_OUTPUT_BYTES)
@@ -407,12 +414,13 @@ pub(super) fn opt_str<'a>(args: &'a serde_json::Value, key: &str) -> Option<&'a 
         .filter(|s| !s.is_empty())
 }
 
-/// The consolidated tools offered to the model (11 total).
+/// The consolidated tools offered to the model (12 total).
 pub fn tool_specs() -> Vec<ToolSpec> {
-    let mut specs = Vec::with_capacity(11);
+    let mut specs = Vec::with_capacity(12);
     specs.extend(workspace::specs());
     specs.extend(files::specs());
     specs.extend(chat::specs());
+    specs.extend(pins::specs());
     specs
 }
 
@@ -427,7 +435,7 @@ mod tests {
     use super::*;
     use duplex_core::Uuid;
 
-    fn demo_scope(root_dir: Option<String>, db_path: Option<PathBuf>) -> Scope {
+    pub(super) fn demo_scope(root_dir: Option<String>, db_path: Option<PathBuf>) -> Scope {
         let author = PeerId(Uuid::new_v4());
         let pid = ProjectId(Uuid::new_v4());
         let mut peer_names = HashMap::new();
@@ -486,6 +494,7 @@ mod tests {
                 file_list,
                 file_entries,
             }],
+            pins: 0,
             peers: vec![PeerSnapshot {
                 name: "Alice".into(),
                 online: true,

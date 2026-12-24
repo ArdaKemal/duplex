@@ -27,6 +27,23 @@ fn slot(genesis: &[u8; 32], revision: i64, id: Uuid) -> [u8; 32] {
 }
 
 impl SignedChange {
+    /// An envelope as it was kept in the `forwarded` table.
+    pub(crate) fn stored(
+        author: PublicKey,
+        revision: i64,
+        slot_signature: Vec<u8>,
+        payload: Vec<u8>,
+        signature: Vec<u8>,
+    ) -> Self {
+        Self {
+            author,
+            revision,
+            slot_signature,
+            payload,
+            signature,
+        }
+    }
+
     pub fn sign(mut change: Change, genesis: &[u8; 32], signer: &Signer) -> Result<Self> {
         let revision = change.revision;
         // Journal entries refer to the current message row. Sign the actual
@@ -48,7 +65,7 @@ impl SignedChange {
         })
     }
 
-    fn verify(&self, genesis: &[u8; 32]) -> Result<Change> {
+    pub(crate) fn verify(&self, genesis: &[u8; 32]) -> Result<Change> {
         self.author
             .verify(
                 &digest("duplex/change/v1", genesis, &self.payload),
