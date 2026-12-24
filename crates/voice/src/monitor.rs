@@ -10,6 +10,7 @@ use ringbuf::traits::Consumer;
 use crate::audio::{InputStream, open_input_stream};
 use crate::engine::{apply_input_gain, sanitize_gain};
 use crate::resample::FRAME_DURATION_MS;
+use crate::slot::DeviceSlot;
 
 const MONITOR_TICK: Duration = Duration::from_millis(FRAME_DURATION_MS as u64);
 const CONTROL_CHANNEL_CAPACITY: usize = 16;
@@ -109,10 +110,9 @@ struct CaptureHandle {
     cons: ringbuf::HeapCons<f32>,
 }
 
-fn try_open(device_id: Option<&str>, err_tx: &Sender<String>) -> Option<CaptureHandle> {
-    open_input_stream(device_id, err_tx.clone())
-        .ok()
-        .map(|(stream, cons)| CaptureHandle { stream, cons })
+fn open(device_id: Option<&str>, err_tx: &Sender<String>) -> Result<CaptureHandle> {
+    let (stream, cons) = open_input_stream(device_id, err_tx.clone())?;
+    Ok(CaptureHandle { stream, cons })
 }
 
 fn accumulate_chunk_sq(samples: &mut [f32], gain: f32) -> f64 {
@@ -133,7 +133,7 @@ fn run_monitor(
     running: Arc<AtomicBool>,
 ) {
     let (err_tx, err_rx) = bounded::<String>(ERROR_CHANNEL_CAPACITY);
-    let mut capture = try_open(initial_device.as_deref(), &err_tx);
+    let mut capture = DeviceSlot::<CaptureHandle>::new(initial_device);
     let mut raw_buf = vec![0.0f32; 4096];
     let mut next_tick = Instant::now() + MONITOR_TICK;
 
@@ -142,7 +142,7 @@ fn run_monitor(
         while let Ok(cmd) = control_rx.try_recv() {
             match cmd {
                 MonitorCommand::SetInputDevice(id) => {
-                    capture = try_open(id.as_deref(), &err_tx);
+                    capture.select(id);
                     level.store(0.0f32.to_bits(), Ordering::Release);
                 }
                 MonitorCommand::Shutdown => {
@@ -156,15 +156,13 @@ fn run_monitor(
         }
 
         while err_rx.try_recv().is_ok() {}
-        if capture
-            .as_ref()
-            .is_some_and(|c| c.stream.error_flag.load(Ordering::Acquire))
-        {
-            capture = None;
-            level.store(0.0f32.to_bits(), Ordering::Release);
-        }
+        capture.poll(
+            Instant::now(),
+            |c| c.stream.error_flag.load(Ordering::Acquire),
+            |id| open(id, &err_tx),
+        );
 
-        if let Some(cap) = capture.as_mut() {
+        if let Some(cap) = capture.stream_mut() {
             let gain = f32::from_bits(input_gain.load(Ordering::Acquire));
             let mut sum_sq = 0.0f64;
             let mut count = 0usize;
@@ -188,7 +186,7 @@ fn run_monitor(
         if next_tick > now {
             match control_rx.recv_timeout(next_tick - now) {
                 Ok(MonitorCommand::SetInputDevice(id)) => {
-                    capture = try_open(id.as_deref(), &err_tx);
+                    capture.select(id);
                     level.store(0.0f32.to_bits(), Ordering::Release);
                 }
                 Ok(MonitorCommand::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,

@@ -15,6 +15,7 @@ use crate::codec::{DEFAULT_OPUS_BITRATE, MAX_OPUS_PACKET_BYTES, OpusEncoder};
 use crate::jitter::DEFAULT_TARGET_DELAY_FRAMES;
 use crate::mixer::{DEFAULT_SPEAKING_THRESHOLD, Mixer, SPEAKING_HOLD_TICKS, rms, soft_clip};
 use crate::resample::{FRAME_DURATION_MS, FRAME_SAMPLES, INTERNAL_SAMPLE_RATE, Resampler};
+use crate::slot::{DeviceSlot, SlotChange};
 
 /// Default linear microphone input gain (100%).
 pub const DEFAULT_INPUT_GAIN: f32 = 1.0;
@@ -304,51 +305,29 @@ struct PlaybackState {
     resampler: Resampler,
 }
 
-fn try_open_capture(
-    device_id: Option<&str>,
-    error_tx: &Sender<String>,
-    event_tx: &Sender<VoiceEvent>,
-) -> Option<CaptureState> {
-    match open_input_stream(device_id, error_tx.clone()) {
-        Ok((stream, cons)) => {
-            let resampler = Resampler::new(stream.sample_rate, INTERNAL_SAMPLE_RATE);
-            Some(CaptureState {
-                stream,
-                cons,
-                resampler,
-            })
-        }
-        Err(err) => {
-            let _ = event_tx.try_send(VoiceEvent::Error(format!("capture unavailable: {err}")));
-            None
-        }
-    }
+fn open_capture(device_id: Option<&str>, error_tx: &Sender<String>) -> Result<CaptureState> {
+    let (stream, cons) = open_input_stream(device_id, error_tx.clone())?;
+    let resampler = Resampler::new(stream.sample_rate, INTERNAL_SAMPLE_RATE);
+    Ok(CaptureState {
+        stream,
+        cons,
+        resampler,
+    })
 }
 
-fn try_open_playback(
-    device_id: Option<&str>,
-    error_tx: &Sender<String>,
-    event_tx: &Sender<VoiceEvent>,
-) -> Option<PlaybackState> {
-    match open_output_stream(device_id, error_tx.clone()) {
-        Ok((stream, prod)) => {
-            let resampler = Resampler::new(INTERNAL_SAMPLE_RATE, stream.sample_rate);
-            Some(PlaybackState {
-                stream,
-                prod,
-                resampler,
-            })
-        }
-        Err(err) => {
-            let _ = event_tx.try_send(VoiceEvent::Error(format!("playback unavailable: {err}")));
-            None
-        }
-    }
+fn open_playback(device_id: Option<&str>, error_tx: &Sender<String>) -> Result<PlaybackState> {
+    let (stream, prod) = open_output_stream(device_id, error_tx.clone())?;
+    let resampler = Resampler::new(INTERNAL_SAMPLE_RATE, stream.sample_rate);
+    Ok(PlaybackState {
+        stream,
+        prod,
+        resampler,
+    })
 }
 
 struct WorkerState {
-    capture: Option<CaptureState>,
-    playback: Option<PlaybackState>,
+    capture: DeviceSlot<CaptureState>,
+    playback: DeviceSlot<PlaybackState>,
     mixer: Mixer,
     muted: bool,
     deafened: bool,
@@ -361,6 +340,37 @@ struct WorkerState {
 }
 
 impl WorkerState {
+    /// Opens the chosen devices, and reopens any whose stream was lost.
+    fn poll_devices(&mut self) {
+        let now = Instant::now();
+        let err_tx = &self.err_tx;
+        let capture = self.capture.poll(
+            now,
+            |c| c.stream.error_flag.load(Ordering::Acquire),
+            |id| open_capture(id, err_tx),
+        );
+        if matches!(capture, SlotChange::Opened) {
+            self.in_queue.clear();
+        }
+        let playback = self.playback.poll(
+            now,
+            |p| p.stream.error_flag.load(Ordering::Acquire),
+            |id| open_playback(id, err_tx),
+        );
+        for (name, change) in [("capture", capture), ("playback", playback)] {
+            match change {
+                SlotChange::Unchanged => {}
+                SlotChange::Opened => duplex_core::log_info!("voice", "{name} opened"),
+                SlotChange::Failed(err) => {
+                    duplex_core::log_warn!("voice", "{name} unavailable: {err:#}");
+                    let _ = self
+                        .event_tx
+                        .try_send(VoiceEvent::Error(format!("{name} unavailable: {err}")));
+                }
+            }
+        }
+    }
+
     fn handle_command(&mut self, cmd: Command) -> bool {
         match cmd {
             Command::SetMuted(m) => {
@@ -389,13 +399,8 @@ impl WorkerState {
                     });
                 }
             }
-            Command::SetInputDevice(id) => {
-                self.capture = try_open_capture(id.as_deref(), &self.err_tx, &self.event_tx);
-                self.in_queue.clear();
-            }
-            Command::SetOutputDevice(id) => {
-                self.playback = try_open_playback(id.as_deref(), &self.err_tx, &self.event_tx);
-            }
+            Command::SetInputDevice(id) => self.capture.select(id),
+            Command::SetOutputDevice(id) => self.playback.select(id),
             Command::Shutdown => return true,
         }
         false
@@ -415,14 +420,11 @@ fn run_worker(
 ) {
     let (err_tx, err_rx) = bounded::<String>(ERROR_CHANNEL_CAPACITY);
 
-    let capture = try_open_capture(config.input_device.as_deref(), &err_tx, &event_tx);
-    let playback = try_open_playback(config.output_device.as_deref(), &err_tx, &event_tx);
-
     let mixer = Mixer::new(config.jitter_delay_frames);
 
     let mut state = WorkerState {
-        capture,
-        playback,
+        capture: DeviceSlot::new(config.input_device),
+        playback: DeviceSlot::new(config.output_device),
         mixer,
         muted: config.muted,
         deafened: config.deafened,
@@ -461,25 +463,11 @@ fn run_worker(
             break;
         }
 
-        // Surface async audio backend errors and drop disconnected streams gracefully.
+        // Losing a stream is not an error for the user unless it cannot be reopened.
         while let Ok(msg) = err_rx.try_recv() {
-            let _ = state.event_tx.try_send(VoiceEvent::Error(msg));
+            duplex_core::log_warn!("voice", "{msg}");
         }
-        if state
-            .capture
-            .as_ref()
-            .is_some_and(|c| c.stream.error_flag.load(Ordering::Acquire))
-        {
-            state.capture = None;
-            state.in_queue.clear();
-        }
-        if state
-            .playback
-            .as_ref()
-            .is_some_and(|p| p.stream.error_flag.load(Ordering::Acquire))
-        {
-            state.playback = None;
-        }
+        state.poll_devices();
 
         // Drain inbound network packets into the mixer.
         while let Ok(pkt) = inbound_rx.try_recv() {
@@ -491,7 +479,7 @@ fn run_worker(
         }
 
         // Capture -> resample -> VAD -> encode -> send.
-        if let Some(cap) = state.capture.as_mut() {
+        if let Some(cap) = state.capture.stream_mut() {
             loop {
                 let n = cap.cons.pop_slice(&mut in_raw_buf);
                 if n == 0 {
@@ -574,7 +562,7 @@ fn run_worker(
             });
         }
 
-        if let Some(pb) = state.playback.as_mut() {
+        if let Some(pb) = state.playback.stream_mut() {
             if state.deafened {
                 mix_buf.fill(0.0);
             }

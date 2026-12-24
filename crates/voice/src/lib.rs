@@ -5,6 +5,7 @@ pub mod jitter;
 pub mod mixer;
 pub mod monitor;
 pub mod resample;
+mod slot;
 
 pub use audio::{AudioDevice, list_input_devices, list_output_devices};
 pub use codec::{AudioCodec, AudioDecoder, DEFAULT_OPUS_BITRATE, MAX_OPUS_PACKET_BYTES, OpusCodec};
