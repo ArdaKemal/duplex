@@ -25,17 +25,17 @@ pub fn check(scene: &Scene) -> Result<()> {
     };
     ensure!(
         plan.walkable(inside),
-        "tile {} of floor row {} is where people come in, so it must be free",
-        inside.x + 1,
-        inside.y + 1
+        "tile [{}, {}] is where people come in, so it must be free",
+        inside.x,
+        inside.y
     );
     for tile in places {
         let hidden = hidden(scene, tile);
         ensure!(
             hidden <= MAX_HIDDEN,
-            "furniture hides whoever is on tile {} of floor row {}; mark it taken with '#'",
-            tile.x + 1,
-            tile.y + 1
+            "furniture hides whoever is on tile [{}, {}]; mark it taken with '#'",
+            tile.x,
+            tile.y
         );
     }
     Ok(())

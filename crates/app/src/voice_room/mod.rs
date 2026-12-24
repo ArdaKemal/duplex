@@ -4,23 +4,24 @@
 //! the Join button; nothing ever joins on its own. Once in, click a free tile to walk there,
 //! or a couch, a log or a cushion to sit; click someone else to change how loud they are.
 //!
-//! The still picture fills the pane and is painted once per size as a crisp upscaled image. Fire, stars and
-//! everything else that moves are one-color SVGs that the window animates on its own, so
-//! a crackling fire never re-renders the app.
+//! The still picture fills the pane and is painted once per size as a crisp upscaled image;
+//! see [`scenery`] for it and for everything that moves.
 
 mod background;
 mod layout;
 mod person;
 mod saved;
+mod scenery;
 
 use super::*;
 use crate::design::*;
 use duplex_creature::{Facing, Pose, talking};
-use duplex_rooms::{Kind, Motion, Plan, TILE, Tile};
-use gpui::{Easing, RenderImage, TimedTransformation, Transformation};
+use duplex_rooms::{Kind, Plan, TILE, Tile};
+use gpui::RenderImage;
 use layout::Geometry;
 use person::{PersonCard, Volumes};
 use saved::SavedFile;
+use scenery::{Pictures, upscale};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -30,8 +31,6 @@ use std::{
 
 /// How long one step of the talking loop lasts.
 const TALK_STEP: Duration = Duration::from_millis(120);
-/// Pixel art needs few frames; this keeps a lit fire cheap.
-const ANIMATION_FPS: f32 = 12.;
 
 /// Room kept free under the doormat for the Join button or the call controls.
 const CONTROLS: f32 = 56.;
@@ -62,6 +61,20 @@ struct Frame {
     /// Whoever is under the pointer and has a card to open.
     pointed: Option<PeerId>,
     talk_step: Option<usize>,
+    /// How far the room's sprites are into their loops, in milliseconds.
+    sprite_ms: u64,
+}
+
+impl Frame {
+    /// Where everyone in the call is and whether they talk, for the parts of the room that
+    /// come and go with people.
+    fn people(&self) -> Vec<(Tile, bool)> {
+        self.occupants
+            .iter()
+            .filter(|o| self.joined || !o.local)
+            .map(|o| (o.tile, o.speaking))
+            .collect()
+    }
 }
 
 /// Someone standing in the room.
@@ -78,16 +91,6 @@ struct Occupant {
     /// You turned them all the way down.
     silenced: bool,
     local: bool,
-}
-
-/// A room's still picture and furniture fronts at one size.
-struct Pictures {
-    kind: Kind,
-    art: u32,
-    view: duplex_rooms::View,
-    back: Arc<RenderImage>,
-    /// In the order of the scene's fronts.
-    fronts: Vec<Arc<RenderImage>>,
 }
 
 #[derive(Default)]
@@ -107,6 +110,7 @@ pub struct VoiceRoomUi {
     talk_step: Option<usize>,
     ticker: Option<Task<()>>,
     pictures: Rc<RefCell<Option<Pictures>>>,
+    sprites: scenery::SpriteClock,
 }
 
 impl VoiceRoomUi {
@@ -320,7 +324,9 @@ impl View {
             hover,
             pointed,
             talk_step: self.voice_room.talk_step,
+            sprite_ms: self.voice_room.sprites.now(cx),
         });
+        self.schedule_sprites(&frame, cx);
 
         let picking = self.voice_room.picking;
         let header = toolbar(surface::workspace())
@@ -385,12 +391,6 @@ impl View {
                 }
             });
 
-        let shapes = self
-            .voice_room
-            .geometry
-            .get()
-            .map(|g| moving_shapes(kind, &g))
-            .unwrap_or_default();
         let card = self
             .voice_room
             .card
@@ -428,8 +428,7 @@ impl View {
                     }
                 }),
             )
-            .child(self.stage_canvas(frame.clone()))
-            .children(shapes)
+            .children(self.voice_room.stage_layers(&frame, cx))
             .child(self.overlay_canvas(frame))
             .child(controls)
             .children(card)
@@ -443,64 +442,6 @@ impl View {
             .flex_col()
             .child(header)
             .child(stage)
-    }
-
-    /// The room and everyone in it, out to the corners of the pane.
-    fn stage_canvas(&self, frame: Rc<Frame>) -> impl IntoElement {
-        let geometry = self.voice_room.geometry.clone();
-        let cache = self.voice_room.pictures.clone();
-        let pictures = cache.clone();
-        let kind = frame.kind;
-        canvas(
-            move |bounds, window, _| {
-                let scene = duplex_rooms::scene(kind);
-                let size = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-                let g = Geometry::fit(
-                    (f32::from(bounds.origin.x), f32::from(bounds.origin.y)),
-                    size,
-                    window.scale_factor(),
-                    (scene.width, scene.height),
-                    CONTROLS,
-                );
-                if geometry.replace(Some(g)) != Some(g) {
-                    // The moving shapes are placed from the geometry: lay them out again.
-                    window.request_animation_frame();
-                }
-                let (x, y, width, height) = g.view(size);
-                let view = duplex_rooms::View {
-                    x,
-                    y,
-                    width,
-                    height,
-                };
-                let mut cache = cache.borrow_mut();
-                if cache
-                    .as_ref()
-                    .is_none_or(|p| (p.kind, p.art, p.view) != (kind, g.art, view))
-                {
-                    let back = duplex_rooms::picture(kind, view);
-                    *cache = Some(Pictures {
-                        kind,
-                        art: g.art,
-                        view,
-                        back: upscale(&back, g.art),
-                        fronts: scene
-                            .fronts
-                            .iter()
-                            .map(|f| upscale(&f.image, g.art))
-                            .collect(),
-                    });
-                }
-                g
-            },
-            move |bounds, g, window, _| {
-                if let Some(p) = pictures.borrow().as_ref() {
-                    paint_stage(&g, &frame, p, bounds, window);
-                }
-            },
-        )
-        .absolute()
-        .size_full()
     }
 
     /// Names, and the veil before you join, over the moving shapes.
@@ -521,7 +462,7 @@ impl View {
     fn load_thumbnails(&mut self, scale: f32) {
         if self.voice_room.thumbnails.is_empty() {
             self.voice_room.thumbnails = Kind::ALL
-                .map(|k| (k, upscale(&k.thumbnail(), scale.ceil() as u32)))
+                .map(|k| (k, upscale(&[k.thumbnail()], scale.ceil() as u32)))
                 .into();
         }
     }
@@ -595,91 +536,6 @@ impl View {
     }
 }
 
-/// The room's still picture scaled up by whole pixels, as BGRA.
-fn upscale(img: &duplex_rooms::Image, art: u32) -> Arc<RenderImage> {
-    let (w, h) = (img.width * art, img.height * art);
-    let mut buf = raster::RgbaImage::new(w, h);
-    for (x, y, out) in buf.enumerate_pixels_mut() {
-        let [r, g, b, a] = img.pixels[(y / art * img.width + x / art) as usize];
-        out.0 = [b, g, r, a];
-    }
-    Arc::new(RenderImage::new(vec![raster::Frame::new(buf)]))
-}
-
-/// Each room's moving shapes as SVG markup, built once.
-fn shape_svgs(kind: Kind) -> &'static [Vec<u8>] {
-    static SVGS: OnceLock<[Vec<Vec<u8>>; 2]> = OnceLock::new();
-    let all = SVGS.get_or_init(|| {
-        Kind::ALL.map(|k| {
-            duplex_rooms::scene(k)
-                .anims
-                .iter()
-                .map(|a| a.svg().into_bytes())
-                .collect()
-        })
-    });
-    &all[Kind::ALL.iter().position(|&k| k == kind).unwrap_or(0)]
-}
-
-/// Fire, stars, fireflies: SVGs the window keeps moving without rendering the app.
-fn moving_shapes(kind: Kind, g: &Geometry) -> Vec<Svg> {
-    let scene = duplex_rooms::scene(kind);
-    scene
-        .anims
-        .iter()
-        .zip(shape_svgs(kind))
-        .map(|(a, data)| {
-            let (x, y) = g.at(a.x as f32, a.y as f32);
-            svg()
-                .data(data)
-                .absolute()
-                .left(px(x - g.origin.0))
-                .top(px(y - g.origin.1))
-                .w(px(g.len(a.width as f32)))
-                .h(px(g.len(a.height as f32)))
-                .text_color(art_color(a.color))
-                .with_timed_transformation(timed(a.motion, g))
-        })
-        .collect()
-}
-
-fn timed(motion: Motion, g: &Geometry) -> TimedTransformation {
-    let ms = |period: u32| Duration::from_millis(u64::from(period));
-    let shift = |dx: i32, dy: i32| point(px(g.len(dx as f32)), px(g.len(dy as f32)));
-    let timed = match motion {
-        Motion::Pulse {
-            period_ms,
-            from,
-            to,
-        } => TimedTransformation::new(ms(period_ms))
-            .from(Transformation::alpha(from))
-            .to(Transformation::alpha(to))
-            .alternate()
-            .with_easing(Easing::EaseInOut),
-        Motion::Rise {
-            period_ms,
-            dx,
-            dy,
-            from,
-            to,
-        } => TimedTransformation::new(ms(period_ms))
-            .from(Transformation::alpha(from))
-            .to(Transformation::translate(shift(dx, dy)).with_alpha(to)),
-        Motion::Wander {
-            period_ms,
-            dx,
-            dy,
-            from,
-            to,
-        } => TimedTransformation::new(ms(period_ms))
-            .from(Transformation::alpha(from))
-            .to(Transformation::translate(shift(dx, dy)).with_alpha(to))
-            .alternate()
-            .with_easing(Easing::EaseInOut),
-    };
-    timed.with_max_fps(ANIMATION_FPS)
-}
-
 fn art_color([r, g, b, a]: duplex_rooms::Rgba) -> Rgba {
     Rgba {
         r: f32::from(r) / 255.,
@@ -701,50 +557,6 @@ fn pane_corners() -> Corners<Pixels> {
         bottom_left: radius::PANE_INNER,
         bottom_right: radius::PANE_INNER,
         ..Corners::default()
-    }
-}
-
-/// The room, then row by row from the back: furniture tops, and the people of that row.
-/// Whoever stands behind a couch is partly hidden by it; whoever sits on it is not.
-fn paint_stage(
-    g: &Geometry,
-    frame: &Frame,
-    p: &Pictures,
-    bounds: Bounds<Pixels>,
-    window: &mut Window,
-) {
-    let scene = duplex_rooms::scene(frame.kind);
-    let v = p.view;
-    let whole = art_bounds(g, v.x as f32, v.y as f32, v.width as f32, v.height as f32);
-    let _ = window.paint_image(bounds, whole, pane_corners(), p.back.clone(), 0, false);
-
-    for row in 0..scene.plan.rows {
-        for (image, f) in p.fronts.iter().zip(&scene.fronts) {
-            if f.row == row {
-                let i = &f.image;
-                let b = art_bounds(g, i.x as f32, i.y as f32, i.width as f32, i.height as f32);
-                let _ = window.paint_image(b, b, Corners::default(), image.clone(), 0, false);
-            }
-        }
-        // Your bot shows where a click would take you.
-        if let Some((me, tile)) = frame.hover.filter(|(_, tile)| tile.y == row) {
-            let bot = bot_bounds(g, &scene.plan, tile);
-            let facing = facing(&scene.plan, tile);
-            paint_bot(
-                me,
-                facing,
-                Pose::Idle,
-                BotFrame::Full,
-                BotLook::Ghost,
-                bot,
-                window,
-            );
-        }
-        for o in &frame.occupants {
-            if o.tile.y == row {
-                paint_person(g, scene, o, frame.talk_step, window);
-            }
-        }
     }
 }
 

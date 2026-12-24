@@ -12,12 +12,14 @@ mod builtin;
 mod pack;
 mod paint;
 mod plan;
+mod when;
 
-pub use anim::{Anim, Motion, Run};
+pub use anim::{Anim, Motion, Pose, Run};
 pub use builtin::room;
 pub use pack::{EXTENSION, MAX_PACK_BYTES, pack};
 pub use paint::{CLEAR, Image, Rgba, rgb, rgba};
 pub use plan::{Facing, MAX_COLS, MAX_ROWS, Plan, TILE, Tile};
+pub use when::{State, When};
 
 use pack::Beyond;
 
@@ -75,8 +77,8 @@ pub struct Front {
     pub row: u8,
 }
 
-/// A picture that changes a few times a second. It is not in the still picture: paint it
-/// with the fronts of its row.
+/// A picture that changes a few times a second, or comes and goes. It is not in the still
+/// picture: paint it with the fronts of its row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sprite {
     /// All the same size and in the same place.
@@ -84,13 +86,34 @@ pub struct Sprite {
     pub fps: u32,
     /// Like [`Front::row`]; zero is behind everyone.
     pub row: u8,
+    /// Always shows without one.
+    pub when: Option<When>,
 }
 
 impl Sprite {
-    /// The frame to show `ms` into the loop.
-    pub fn at(&self, ms: u64) -> &Image {
-        let step = ms * u64::from(self.fps) / 1000;
-        &self.frames[(step % self.frames.len() as u64) as usize]
+    /// Which frame to show `ms` into the loop.
+    pub fn frame(&self, ms: u64) -> usize {
+        (self.step(ms) % self.frames.len() as u64) as usize
+    }
+
+    fn step(&self, ms: u64) -> u64 {
+        ms * u64::from(self.fps) / 1000
+    }
+
+    /// How long after `ms` it looks different: a frame like the one before it changes nothing.
+    fn next_change(&self, ms: u64) -> Option<u64> {
+        let now = &self.frames[self.frame(ms)];
+        let ahead = (1..self.frames.len()).find(|ahead| {
+            let next = (self.frame(ms) + ahead) % self.frames.len();
+            self.frames[next] != *now
+        })?;
+        let due = (self.step(ms) + ahead as u64) * 1000;
+        Some(due.div_ceil(self.fps.into()) - ms)
+    }
+
+    /// Whether it shows for `people`; see [`When::holds`].
+    pub fn shows(&self, people: &[(Tile, bool)]) -> bool {
+        self.when.as_ref().is_none_or(|w| w.holds(people))
     }
 }
 
@@ -104,10 +127,48 @@ pub struct Scene {
     pub fronts: Vec<Front>,
     /// Sorted by row, back to front.
     pub sprites: Vec<Sprite>,
-    /// Flames, glows, stars and everything else that fades or drifts, in painting order.
+    /// Flames, glows, stars and other shapes that move, in painting order within their row.
     pub anims: Vec<Anim>,
     /// The soft shadow under each bot.
     pub shadow: Rgba,
+}
+
+impl Scene {
+    /// How long after `ms` the next sprite that shows changes its picture, if any ever does.
+    pub fn next_frame(&self, ms: u64, people: &[(Tile, bool)]) -> Option<u64> {
+        self.sprites
+            .iter()
+            .filter(|s| s.frames.len() > 1 && s.shows(people))
+            .filter_map(|s| s.next_change(ms))
+            .min()
+    }
+
+    /// Draws what stands and moves in one floor row into a still picture; the people of
+    /// that row go on top. For previews.
+    pub fn stamp_row(&self, img: &mut Image, row: u8, ms: u64, people: &[(Tile, bool)]) {
+        for front in self.fronts.iter().filter(|f| f.row == row) {
+            img.blit(&front.image);
+        }
+        for sprite in &self.sprites {
+            if sprite.row == row && sprite.shows(people) {
+                img.blit(&sprite.frames[sprite.frame(ms)]);
+            }
+        }
+        self.stamp_effects(img, Some(row), ms, people);
+    }
+
+    /// Draws the effects that are over everyone into a still picture. For previews.
+    pub fn stamp_over(&self, img: &mut Image, ms: u64, people: &[(Tile, bool)]) {
+        self.stamp_effects(img, None, ms, people);
+    }
+
+    fn stamp_effects(&self, img: &mut Image, row: Option<u8>, ms: u64, people: &[(Tile, bool)]) {
+        for anim in &self.anims {
+            if anim.row == row && anim.shows(people) {
+                anim.stamp(img, ms);
+            }
+        }
+    }
 }
 
 /// Everything about a room, read from its pack.
@@ -146,7 +207,7 @@ impl Room {
         image
     }
 
-    /// A small picture of the room as it looks a moment in, for picking a background.
+    /// A small picture of the empty room as it looks a moment in, for picking a background.
     pub fn thumbnail(&self) -> Image {
         const MOMENT: u64 = 350;
         let (width, height) = (160, 100);
@@ -159,12 +220,10 @@ impl Room {
             width,
             height,
         });
-        for sprite in &self.scene.sprites {
-            image.blit(sprite.at(MOMENT));
+        for row in 0..self.scene.plan.rows {
+            self.scene.stamp_row(&mut image, row, MOMENT, &[]);
         }
-        for anim in &self.scene.anims {
-            anim.stamp(&mut image, MOMENT);
-        }
+        self.scene.stamp_over(&mut image, MOMENT, &[]);
         image
     }
 }

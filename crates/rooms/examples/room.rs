@@ -1,34 +1,47 @@
 //! For people who make rooms:
 //!
-//! - `room preview <folder or .duplexroom> out.png [scale] [width] [height]` draws a room with
-//!   bots on the seats and behind the furniture. Width and height are the view in art pixels;
-//!   the room is centred in it.
+//! - `room preview <folder or .duplexroom> out.png [empty | talking] [scale] [width] [height]
+//!   [ms]` draws a room with bots on the seats and behind the furniture, or with nobody, or
+//!   with everyone talking. Width and height are the view in art pixels, with the room centred
+//!   in it, and `ms` is how far into its loops to look.
 //! - `room pack <folder> out.duplexroom` checks a room and packs it into one file.
 //!
 //! Run it with `cargo run -p duplex-rooms --example room -- preview ...`.
 
 use anyhow::{Context, Result, bail};
 use duplex_creature::{Creature, Facing as Look, Pose, Theme};
-use duplex_rooms::{Facing, Image, Room, Tile, View, pack, rgba};
+use duplex_rooms::{Facing, Image, Room, Scene, Tile, View, pack, rgba};
 use std::path::Path;
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args[..] {
-        ["preview", from, to, ref view @ ..] => {
+        ["preview", from, to, ref rest @ ..] => {
             let from = Path::new(from);
             let room = if from.is_dir() {
                 Room::from_folder(from)?
             } else {
                 Room::from_pack(&std::fs::read(from)?)?
             };
-            let number = |i: usize, default: u32| match view.get(i) {
+            let (crowd, numbers) = match rest {
+                ["empty", numbers @ ..] => (Crowd::Nobody, numbers),
+                ["talking", numbers @ ..] => (Crowd::Talking, numbers),
+                numbers => (Crowd::Quiet, numbers),
+            };
+            let number = |i: usize, default: u32| match numbers.get(i) {
                 Some(n) => n.parse().with_context(|| format!("{n} is not a number")),
                 None => Ok(default),
             };
-            let (scale, width, height) = (number(0, 3)?, number(1, 298)?, number(2, 210)?);
-            save(&frame(&room, width, height), scale.max(1), Path::new(to))?;
+            let (scale, moment) = (number(0, 3)?.max(1), number(3, 350)?);
+            let image = frame(
+                &room,
+                crowd,
+                moment.into(),
+                number(1, 298)?,
+                number(2, 210)?,
+            );
+            save(&image, scale, Path::new(to))?;
             println!("{}: wrote {to}", room.name);
         }
         ["pack", from, to] => {
@@ -36,9 +49,10 @@ fn main() -> Result<()> {
             std::fs::write(to, &bytes)?;
             println!("wrote {to}, {} KB", bytes.len().div_ceil(1024));
         }
-        _ => {
-            bail!("use: preview <room> <out.png> [scale] [width] [height], or pack <folder> <out>")
-        }
+        _ => bail!(
+            "use: preview <room> <out.png> [empty | talking] [scale] [width] [height] [ms], \
+             or pack <folder> <out>"
+        ),
     }
     Ok(())
 }
@@ -58,9 +72,16 @@ fn save(image: &Image, scale: u32, to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Who is in the picture.
+#[derive(Clone, Copy, PartialEq)]
+enum Crowd {
+    Nobody,
+    Quiet,
+    Talking,
+}
+
 /// One moment of a room, layered like the app does it.
-fn frame(room: &Room, width: u32, height: u32) -> Image {
-    const MOMENT: u64 = 350;
+fn frame(room: &Room, crowd: Crowd, moment: u64, width: u32, height: u32) -> Image {
     let s = &room.scene;
     let mut img = room.picture(View {
         x: -(width.saturating_sub(s.width) as i32) / 2,
@@ -68,48 +89,41 @@ fn frame(room: &Room, width: u32, height: u32) -> Image {
         width,
         height,
     });
+    let tiles = (0..=s.plan.rows).flat_map(|y| (0..s.plan.cols).map(move |x| Tile { x, y }));
+    let people: Vec<(Tile, bool)> = tiles
+        .filter(|&tile| {
+            let standing = s.plan.walkable(tile) && (tile.x + tile.y) % 5 == 0;
+            s.plan.lift(tile) > 0 || standing || tile == s.plan.door
+        })
+        .filter(|_| crowd != Crowd::Nobody)
+        .map(|tile| (tile, crowd == Crowd::Talking))
+        .collect();
     for row in 0..=s.plan.rows {
-        for f in s.fronts.iter().filter(|f| f.row == row) {
-            img.blit(&f.image);
-        }
-        for sprite in s.sprites.iter().filter(|s| s.row == row) {
-            img.blit(sprite.at(MOMENT));
-        }
-        for x in 0..s.plan.cols {
-            let tile = Tile { x, y: row };
-            let lift = i32::from(s.plan.lift(tile));
-            let standing = s.plan.walkable(tile) && (x + row) % 5 == 0;
-            if lift > 0 || standing || tile == s.plan.door {
-                bot(
-                    &mut img,
-                    tile,
-                    s.plan.origin(tile),
-                    lift,
-                    s.plan.facing(tile),
-                );
-            }
+        s.stamp_row(&mut img, row, moment, &people);
+        for &(tile, talks) in people.iter().filter(|(tile, _)| tile.y == row) {
+            bot(&mut img, s, tile, talks);
         }
     }
-    for a in &s.anims {
-        a.stamp(&mut img, MOMENT);
-    }
+    s.stamp_over(&mut img, moment, &people);
     img
 }
 
 /// A different bot for every tile.
-fn bot(img: &mut Image, tile: Tile, (x, y): (u32, u32), lift: i32, facing: Facing) {
-    let (x, y) = (x as i32, y as i32 - lift);
+fn bot(img: &mut Image, s: &Scene, tile: Tile, talks: bool) {
+    let (x, y) = s.plan.origin(tile);
+    let (x, y) = (x as i32, y as i32 - i32::from(s.plan.lift(tile)));
     img.hline(x + 4, y + 13, 8, rgba(0, 90));
     img.hline(x + 3, y + 14, 10, rgba(0, 90));
     img.hline(x + 4, y + 15, 8, rgba(0, 90));
     let creature = Creature::from_identity(blake3::hash(&[tile.x, tile.y]).as_bytes());
     let colors = creature.colors(Theme::Dark);
-    let look = match facing {
+    let pose = if talks { Pose::Talk } else { Pose::Idle };
+    let look = match s.plan.facing(tile) {
         Facing::Front => Look::Front,
         Facing::Left => Look::Left,
         Facing::Right => Look::Right,
     };
-    for (px, py, pixel) in creature.sprite(look, Pose::Idle).pixels() {
+    for (px, py, pixel) in creature.sprite(look, pose).pixels() {
         if let Some(c) = colors.get(pixel) {
             img.put(x + px as i32, y + py as i32, [c.r, c.g, c.b, 255]);
         }

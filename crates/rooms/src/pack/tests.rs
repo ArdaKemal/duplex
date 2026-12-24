@@ -159,9 +159,19 @@ fn sprites_split_into_frames_and_loop() {
     let sprite = &room.scene.sprites[0];
     // On the wall, so behind everyone.
     assert_eq!((sprite.row, sprite.frames.len()), (0, 2));
-    assert_eq!(sprite.at(0).get(10, 10), rgb(0xff0000));
-    assert_eq!(sprite.at(250).get(10, 10), CLEAR);
-    assert_eq!(sprite.at(500), sprite.at(0));
+    assert_eq!(sprite.frames[sprite.frame(0)].get(10, 10), rgb(0xff0000));
+    assert_eq!(sprite.frames[sprite.frame(250)].get(10, 10), CLEAR);
+    assert_eq!(sprite.frame(500), 0);
+    assert_eq!(room.scene.next_frame(0, &[]), Some(250));
+    assert_eq!(room.scene.next_frame(260, &[]), Some(240));
+    // Two frames that look the same count as one.
+    let mut wide = solid(16, 4, CLEAR);
+    wide.rect(0, 0, 8, 4, rgb(0xff0000));
+    let held = read(&toml(4), &[("s.png", wide)]).unwrap();
+    assert_eq!(held.scene.next_frame(0, &[]), Some(500));
+    assert_eq!(held.scene.next_frame(600, &[]), Some(400));
+    let still = read(&toml(1), &files).unwrap();
+    assert_eq!(still.scene.next_frame(0, &[]), None);
     assert!(error(&toml(3), &files).contains("do not divide"));
     assert!(error(&toml(0), &files).contains("1 to 16 frames"));
 }
@@ -190,7 +200,7 @@ fn mistakes_say_what_is_wrong() {
         (with("name", "nmae"), "nmae"),
         (with("\"Test\"", "\" \""), "name"),
         (with("...s", "...x"), "which is not in [seats]"),
-        (with("...s", ".s"), "floor row 3 has 15 tiles"),
+        (with("...s", ".s"), "floor row 2 has 15 tiles"),
         (with(&format!("  \"{row}\",\n"), ""), "the floor has 5 rows"),
         (with("lift = 4", "lift = 0"), "lift"),
         (with("[10, 20]", "[21, 20]"), "does not fit"),
@@ -249,6 +259,18 @@ fn effects_cannot_strobe_or_take_unknown_keys() {
         ),
         ("kind = \"spin\", period_ms = 900, from = 0, to = 1", "spin"),
         (
+            "kind = \"swing\", period_ms = 900, degrees = 400",
+            "degrees",
+        ),
+        (
+            "kind = \"grow\", period_ms = 900, size_from = [1, 1], size_to = [1, 9]",
+            "sizes",
+        ),
+        (
+            "kind = \"pulse\", period_ms = 900, from = 0, to = 1 }\npivot = [10, 20] #",
+            "pivot",
+        ),
+        (
             "kind = \"rise\", period_ms = 900, dy = -2147483648, from = 0, to = 1",
             "dx and dy",
         ),
@@ -287,4 +309,131 @@ fn many_big_parts_are_refused() {
     }
     let error = error(&toml, &[("p.png", solid(300, 200, rgb(0)))]);
     assert!(error.contains("pixels together"), "{error}");
+}
+
+#[test]
+fn parts_come_and_go_with_people_and_keep_their_row() {
+    let toml = |part: &str| {
+        format!(
+            "{ROOM}
+            [[sprite]]
+            image = \"m.png\"
+            at = [20, 30]
+            when = \"occupied\"
+            tiles = [[3, 2]]
+            [[effect]]
+            mask = \"m.png\"
+            at = [20, 100]
+            color = \"#ffffff\"
+            motion = {{ kind = \"swing\", period_ms = 900, degrees = 20 }}
+            pivot = [21, 90]
+            {part}"
+        )
+    };
+    let files = [("m.png", solid(3, 4, rgb(0xffffff)))];
+    let room = read(&toml("row = 2\nwhen = \"talking\""), &files).unwrap();
+    let (sprite, effect) = (&room.scene.sprites[0], &room.scene.anims[0]);
+    let (seat, elsewhere) = (Tile { x: 3, y: 2 }, Tile { x: 5, y: 5 });
+    assert!(sprite.shows(&[(seat, false)]) && !sprite.shows(&[(elsewhere, true)]));
+    assert_eq!(effect.row, Some(2));
+    assert!(effect.shows(&[(elsewhere, true)]) && !effect.shows(&[(seat, false)]));
+    // It turns around the middle of room pixel 11, 70.
+    let middle = |at: i32, len: u32| at as f32 + len as f32 / 2.;
+    assert_eq!(middle(effect.x, effect.width), 11.5);
+    assert_eq!(middle(effect.y, effect.height), 70.5);
+    for (part, says) in [
+        ("row = 6", "row must be"),
+        ("tiles = [[1, 1]]", "need a when"),
+        ("when = \"empty\"\ntiles = [[17, 0]]", "not on the floor"),
+        ("when = \"loud\"", "loud"),
+    ] {
+        let error = error(&toml(part), &files);
+        assert!(error.contains(says), "{says:?} is not in {error:?}");
+    }
+    let far = toml("").replace("[21, 90]", "[9000, 90]");
+    assert!(error(&far, &files).contains("outside"));
+}
+
+/// The built-in rooms are the examples people start from, so between them they use
+/// everything a room can do.
+#[test]
+fn built_in_rooms_show_every_feature() {
+    use super::manifest::{Beyond, Manifest};
+    use crate::{Facing, Motion, State};
+    use std::collections::BTreeSet;
+
+    let mut used = BTreeSet::new();
+    for files in [LOUNGE, CAMPFIRE] {
+        let text = std::str::from_utf8(files[0].1).unwrap();
+        let m = Manifest::parse(text).unwrap();
+        used.insert(match m.beyond {
+            Beyond::Mirror => "beyond mirror",
+            Beyond::Color(_) => "beyond color",
+        });
+        used.extend(m.thumbnail.map(|_| "thumbnail"));
+        used.extend(m.seats.values().map(|s| match s.facing {
+            Facing::Front => "seat front",
+            Facing::Left => "seat left",
+            Facing::Right => "seat right",
+        }));
+        for p in &m.props {
+            used.insert("prop");
+            used.extend(p.row.map(|_| "prop row"));
+        }
+        let mut when = |state: Option<State>, tiles: &[(u8, u8)]| {
+            used.extend(state.map(|s| match s {
+                State::Talking => "talking",
+                State::Quiet => "quiet",
+                State::Occupied => "occupied",
+                State::Empty => "empty",
+            }));
+            used.extend((!tiles.is_empty()).then_some("tiles"));
+        };
+        for s in &m.sprites {
+            when(s.when, &s.tiles);
+        }
+        for e in &m.effects {
+            when(e.when, &e.tiles);
+        }
+        for s in &m.sprites {
+            used.insert(if s.frames > 1 { "frames" } else { "one frame" });
+        }
+        for e in &m.effects {
+            used.extend(e.row.map(|_| "effect row"));
+            used.extend(e.pivot.map(|_| "pivot"));
+            used.insert(match e.motion {
+                Motion::Pulse { .. } => "pulse",
+                Motion::Rise { .. } => "rise",
+                Motion::Wander { .. } => "wander",
+                Motion::Swing { .. } => "swing",
+                Motion::Grow { .. } => "grow",
+            });
+        }
+    }
+    let all = [
+        "beyond mirror",
+        "beyond color",
+        "thumbnail",
+        "seat front",
+        "seat left",
+        "seat right",
+        "prop",
+        "prop row",
+        "talking",
+        "quiet",
+        "occupied",
+        "empty",
+        "tiles",
+        "frames",
+        "one frame",
+        "effect row",
+        "pivot",
+        "pulse",
+        "rise",
+        "wander",
+        "swing",
+        "grow",
+    ];
+    let missing: Vec<_> = all.iter().filter(|f| !used.contains(**f)).collect();
+    assert!(missing.is_empty(), "no built-in room uses {missing:?}");
 }

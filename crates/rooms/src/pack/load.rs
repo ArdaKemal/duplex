@@ -11,6 +11,7 @@ use crate::{
     anim::{Anim, Motion},
     paint::Image,
     plan::{Plan, TILE, Tile},
+    when::{State, When},
 };
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -31,6 +32,9 @@ const MAX_SPRITES: usize = 32;
 const MAX_EFFECTS: usize = 128;
 const MAX_FRAMES: u32 = 16;
 const MAX_FPS: u32 = 12;
+const MAX_TURN: f32 = 180.;
+/// Shapes are only sharp near the size they are drawn in.
+const MAX_GROWTH: f32 = 2.;
 /// How high a seat can hold someone: they still belong to their tile.
 const MAX_LIFT: u8 = 12;
 
@@ -150,7 +154,25 @@ fn build(m: Manifest, files: &mut Files) -> Result<Room> {
         let mut anim = Anim::from_mask(&mask, e.color.0, e.motion)
             .with_context(|| format!("{} is empty", e.mask))?;
         (anim.x, anim.y) = at;
-        pixels += mask.pixels.len();
+        if let Some(row) = e.row {
+            ensure!(row < ROWS, "{}: row must be 0 to {}", e.mask, ROWS - 1);
+        }
+        anim.row = e.row;
+        anim.when = when(e.when, &e.tiles).with_context(|| e.mask.clone())?;
+        if matches!(e.motion, Motion::Swing { .. } | Motion::Grow { .. }) {
+            let pivot = match e.pivot {
+                Some(at) => Some(place(at, &Image::new(0, 0, 1, 1), "a pivot")?),
+                None => None,
+            };
+            anim.fit_around(pivot);
+        } else {
+            ensure!(
+                e.pivot.is_none(),
+                "{}: only swing and grow have a pivot",
+                e.mask
+            );
+        }
+        pixels += anim.width as usize * anim.height as usize;
         runs += anim.runs.len();
         anims.push(anim);
     }
@@ -213,8 +235,7 @@ fn plan(floor: &[String], seats: &BTreeMap<char, Seat>) -> Result<Plan> {
         let count = row.chars().count();
         ensure!(
             count == usize::from(COLS),
-            "floor row {} has {count} tiles, it needs {COLS}",
-            y + 1
+            "floor row {y} has {count} tiles, it needs {COLS}"
         );
         for (x, c) in (0..COLS).zip(row.chars()) {
             match c {
@@ -222,7 +243,7 @@ fn plan(floor: &[String], seats: &BTreeMap<char, Seat>) -> Result<Plan> {
                 '#' => plan.block(Tile { x, y }),
                 c => {
                     let seat = seats.get(&c).with_context(|| {
-                        format!("floor row {} has {c:?}, which is not in [seats]", y + 1)
+                        format!("floor row {y} has {c:?}, which is not in [seats]")
                     })?;
                     plan.seat(Tile { x, y }, seat.lift, seat.facing);
                 }
@@ -281,43 +302,48 @@ fn sprite(s: &super::manifest::Sprite, strip: &Image, (x, y): (i32, i32)) -> Res
     Ok(Sprite {
         frames,
         fps: s.fps,
+        when: when(s.when, &s.tiles)?,
         row: row.clamp(0, i32::from(ROWS) - 1) as u8,
     })
 }
 
+fn when(state: Option<State>, tiles: &[(u8, u8)]) -> Result<Option<When>> {
+    let Some(state) = state else {
+        ensure!(tiles.is_empty(), "tiles need a when");
+        return Ok(None);
+    };
+    for &(x, y) in tiles {
+        ensure!(x < COLS && y < ROWS, "tile [{x}, {y}] is not on the floor");
+    }
+    let tiles = tiles.iter().map(|&(x, y)| Tile { x, y }).collect();
+    Ok(Some(When { state, tiles }))
+}
+
 fn check_motion(motion: &Motion) -> Result<()> {
-    let (Motion::Pulse {
-        period_ms,
-        from,
-        to,
-    }
-    | Motion::Rise {
-        period_ms,
-        from,
-        to,
-        ..
-    }
-    | Motion::Wander {
-        period_ms,
-        from,
-        to,
-        ..
-    }) = *motion;
     // Faster than this is a strobe light.
     ensure!(
-        (300..=60_000).contains(&period_ms),
+        (300..=60_000).contains(&motion.period_ms()),
         "period_ms must be 300 to 60000"
     );
-    ensure!(
-        (0. ..=1.).contains(&from) && (0. ..=1.).contains(&to),
-        "from and to must be 0 to 1"
-    );
-    if let Motion::Rise { dx, dy, .. } | Motion::Wander { dx, dy, .. } = *motion {
-        let far = WIDTH as i32;
+    let (from, to, _) = motion.ends();
+    for pose in [from, to] {
         ensure!(
-            (-far..=far).contains(&dx) && (-far..=far).contains(&dy),
-            "dx and dy must be {} to {far}",
-            -far
+            (0. ..=1.).contains(&pose.alpha),
+            "from and to must be 0 to 1"
+        );
+        let far = WIDTH as f32;
+        ensure!(
+            pose.dx.abs() <= far && pose.dy.abs() <= far,
+            "dx and dy must be -{far} to {far}"
+        );
+        ensure!(
+            pose.turn.abs() <= MAX_TURN,
+            "degrees must be -{MAX_TURN} to {MAX_TURN}"
+        );
+        let sizes = 0. ..=MAX_GROWTH;
+        ensure!(
+            sizes.contains(&pose.scale.0) && sizes.contains(&pose.scale.1),
+            "sizes must be 0 to {MAX_GROWTH}"
         );
     }
     Ok(())

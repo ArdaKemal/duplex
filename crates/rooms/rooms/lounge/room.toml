@@ -2,7 +2,7 @@ format = 1
 name = "Living room"
 back = "back.png"
 room = [248, 192]
-beyond = "mirror"
+beyond = "#2a1a17"
 thumbnail = [304, 200]
 shadow = "#120a0e5a"
 
@@ -45,6 +45,20 @@ at = [375, 314]
 [[prop]]
 image = "fern.png"
 at = [506, 321]
+
+[[sprite]]
+image = "record.png"
+at = [443, 237]
+frames = 4
+fps = 4
+when = "occupied"
+
+[[sprite]]
+image = "cat-awake.png"
+at = [294, 331]
+frames = 4
+fps = 2
+when = "talking"
 
 [[effect]]
 mask = "star.png"
@@ -173,16 +187,11 @@ color = "#ff9a4022"
 motion = { kind = "pulse", period_ms = 1700, from = 0.6, to = 1.0 }
 
 [[effect]]
-mask = "pendulum-a.png"
-at = [414, 230]
+mask = "pendulum.png"
+at = [415, 230]
+pivot = [416, 230]
 color = "#d9a441"
-motion = { kind = "pulse", period_ms = 2000, from = 1.0, to = 0.0 }
-
-[[effect]]
-mask = "pendulum-b.png"
-at = [416, 230]
-color = "#d9a441"
-motion = { kind = "pulse", period_ms = 2000, from = 0.0, to = 1.0 }
+motion = { kind = "swing", period_ms = 2000, degrees = 5.0 }
 
 [[effect]]
 mask = "lamplight-wide.png"
@@ -207,24 +216,32 @@ mask = "note.png"
 at = [448, 226]
 color = "#f4e7c8dc"
 motion = { kind = "rise", period_ms = 3100, dx = 3, dy = -22, from = 0.9, to = 0.0 }
+when = "occupied"
 
 [[effect]]
 mask = "note.png"
 at = [454, 226]
 color = "#f4e7c8dc"
 motion = { kind = "rise", period_ms = 4000, dx = -3, dy = -22, from = 0.9, to = 0.0 }
+when = "occupied"
 
 [[effect]]
 mask = "steam.png"
 at = [378, 311]
 color = "#ffffff96"
 motion = { kind = "rise", period_ms = 2300, dx = 1, dy = -10, from = 0.8, to = 0.0 }
+row = 4
+when = "occupied"
+tiles = [[5, 3], [6, 4]]
 
 [[effect]]
 mask = "steam.png"
 at = [388, 311]
 color = "#ffffff96"
 motion = { kind = "rise", period_ms = 2900, dx = -1, dy = -10, from = 0.8, to = 0.0 }
+row = 4
+when = "occupied"
+tiles = [[11, 3], [10, 4]]
 
 [[effect]]
 mask = "cat-tail.png"
@@ -237,9 +254,11 @@ mask = "snore.png"
 at = [295, 329]
 color = "#dfe4ffe6"
 motion = { kind = "rise", period_ms = 3400, dx = -4, dy = -14, from = 0.9, to = 0.0 }
+when = "quiet"
 
 [[effect]]
 mask = "snore.png"
 at = [297, 329]
 color = "#dfe4ffe6"
 motion = { kind = "rise", period_ms = 4100, dx = -2, dy = -14, from = 0.9, to = 0.0 }
+when = "quiet"

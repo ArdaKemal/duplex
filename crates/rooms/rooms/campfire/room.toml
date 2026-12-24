@@ -30,12 +30,42 @@ image = "lantern.png"
 at = [430, 256]
 
 [[prop]]
+image = "string-lights.png"
+at = [289, 243]
+row = 1
+
+[[prop]]
 image = "pine-left.png"
 at = [248, 307]
 
 [[prop]]
 image = "pine-right.png"
 at = [504, 307]
+
+[[sprite]]
+image = "fish.png"
+at = [461, 261]
+frames = 16
+fps = 5
+
+[[sprite]]
+image = "marshmallow-left.png"
+at = [328, 290]
+when = "occupied"
+tiles = [[4, 2]]
+
+[[sprite]]
+image = "marshmallow-right.png"
+at = [402, 290]
+when = "occupied"
+tiles = [[12, 2]]
+
+[[sprite]]
+image = "rabbit.png"
+at = [472, 307]
+frames = 4
+fps = 2
+when = "empty"
 
 [[effect]]
 mask = "star.png"
@@ -116,34 +146,94 @@ color = "#ffd08024"
 motion = { kind = "pulse", period_ms = 2900, from = 1.0, to = 0.6 }
 
 [[effect]]
+mask = "bulbs-blue.png"
+at = [320, 252]
+color = "#8ad0ff"
+motion = { kind = "pulse", period_ms = 3300, from = 1.0, to = 0.35 }
+row = 1
+
+[[effect]]
+mask = "bulbs-coral.png"
+at = [309, 249]
+color = "#ff8a6a"
+motion = { kind = "pulse", period_ms = 2700, from = 1.0, to = 0.35 }
+row = 1
+
+[[effect]]
+mask = "bulbs-amber.png"
+at = [298, 247]
+color = "#ffd080"
+motion = { kind = "pulse", period_ms = 2100, from = 1.0, to = 0.35 }
+row = 1
+
+[[effect]]
+mask = "lantern-frame.png"
+at = [436, 257]
+pivot = [438, 256]
+color = "#2a2a30"
+motion = { kind = "swing", period_ms = 2600, degrees = 12.0 }
+row = 1
+
+[[effect]]
+mask = "lantern-light.png"
+at = [437, 261]
+pivot = [438, 256]
+color = "#ffd080"
+motion = { kind = "swing", period_ms = 2600, degrees = 12.0 }
+row = 1
+
+[[effect]]
 mask = "flame-red.png"
 at = [378, 281]
 color = "#e0502a"
 motion = { kind = "pulse", period_ms = 950, from = 1.0, to = 0.6 }
+row = 2
 
 [[effect]]
 mask = "flame-orange-a.png"
 at = [379, 277]
 color = "#ff8c2a"
 motion = { kind = "pulse", period_ms = 690, from = 1.0, to = 0.15 }
+row = 2
 
 [[effect]]
 mask = "flame-orange-b.png"
 at = [378, 275]
 color = "#ff8c2a"
 motion = { kind = "pulse", period_ms = 810, from = 0.15, to = 1.0 }
+row = 2
+
+[[effect]]
+mask = "flare-orange.png"
+at = [378, 266]
+pivot = [384, 298]
+color = "#ff8c2a"
+motion = { kind = "grow", period_ms = 620, size_from = [1.0, 0.75], size_to = [0.9, 1.1], from = 0.95, to = 0.7 }
+row = 2
+when = "talking"
 
 [[effect]]
 mask = "flame-yellow.png"
 at = [381, 287]
 color = "#ffd25a"
 motion = { kind = "pulse", period_ms = 540, from = 1.0, to = 0.3 }
+row = 2
+
+[[effect]]
+mask = "flare-yellow.png"
+at = [380, 275]
+pivot = [384, 298]
+color = "#ffd25a"
+motion = { kind = "grow", period_ms = 470, size_from = [0.9, 1.1], size_to = [1.0, 0.7] }
+row = 2
+when = "talking"
 
 [[effect]]
 mask = "flame-white.png"
 at = [383, 291]
 color = "#fff3c8"
 motion = { kind = "pulse", period_ms = 1130, from = 0.1, to = 0.9 }
+row = 2
 
 [[effect]]
 mask = "spark.png"

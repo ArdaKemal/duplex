@@ -1,7 +1,7 @@
 //! `room.toml`. Every position is a pixel of the back picture, so it can be read straight
 //! off a drawing program; unknown keys are errors, so a typo never goes unnoticed.
 
-use crate::{anim::Motion, paint::Rgba, plan::Facing};
+use crate::{anim::Motion, paint::Rgba, plan::Facing, when::State};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -129,18 +129,32 @@ pub struct Prop {
     pub row: Option<u8>,
 }
 
-/// A picture that changes: `frames` pictures side by side in one image.
+/// A picture that changes or comes and goes: `frames` pictures side by side in one image.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Sprite {
     pub image: String,
     pub at: (i32, i32),
+    #[serde(default = "frames")]
     pub frames: u32,
+    #[serde(default = "fps")]
     pub fps: u32,
     pub row: Option<u8>,
+    /// When it shows, looking at the floor `tiles` or else the whole room.
+    pub when: Option<State>,
+    #[serde(default)]
+    pub tiles: Vec<(u8, u8)>,
 }
 
-/// A shape of one color that fades or drifts over everything: light, sparks, fireflies.
+fn frames() -> u32 {
+    1
+}
+
+fn fps() -> u32 {
+    6
+}
+
+/// A shape of one color that fades, drifts, swings or grows: light, sparks, fireflies.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Effect {
@@ -149,4 +163,11 @@ pub struct Effect {
     pub at: (i32, i32),
     pub color: Color,
     pub motion: Motion,
+    /// What `swing` and `grow` turn and grow around, when that is not the shape's middle.
+    pub pivot: Option<(i32, i32)>,
+    /// The floor row it belongs to, when it is not over everyone.
+    pub row: Option<u8>,
+    pub when: Option<State>,
+    #[serde(default)]
+    pub tiles: Vec<(u8, u8)>,
 }
