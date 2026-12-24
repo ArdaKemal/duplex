@@ -72,6 +72,7 @@ impl Render for View {
         if self.screen == Screen::Board {
             self.prepare_board(window, cx);
         }
+        self.broadcast_activity(cx);
         div()
             .relative()
             .size_full()

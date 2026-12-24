@@ -62,6 +62,8 @@ impl Drop for Online<'_> {
         if map.contains_key(&self.peer) {
             return;
         }
+        // Under the lock, so a reconnecting peer's new activity is not cleared.
+        self.node.changes.clear_activity(self.peer);
         drop(map);
         self.node.schedule_peers();
         self.node
@@ -72,7 +74,6 @@ impl Drop for Online<'_> {
             .unwrap_or_else(|e| e.into_inner())
             .remove(&self.peer);
         self.node.changes.clear_typing(self.peer);
-        self.node.changes.clear_activity(self.peer);
         (self.node.received)(Update::Presence);
     }
 }

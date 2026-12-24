@@ -79,7 +79,6 @@ impl View {
                 self.stop_voice_meter(cx);
                 self.panes.active = panes::Pane::L0;
                 self.sync_project_chat_detail(window, cx);
-                self.broadcast_activity(cx);
             }
             Command::ShowUsers => {
                 if self.screen == Screen::Settings {
@@ -88,7 +87,6 @@ impl View {
                 self.stop_typing(cx);
                 self.screen = Screen::Users;
                 self.stop_voice_meter(cx);
-                self.broadcast_activity(cx);
             }
             Command::ShowVoice => {
                 self.voice_room.hover = None;
@@ -99,7 +97,6 @@ impl View {
                 self.stop_typing(cx);
                 self.screen = Screen::Voice;
                 self.stop_voice_meter(cx);
-                self.broadcast_activity(cx);
                 self.sync_voice_room_ticker(cx);
             }
             Command::Open(kind) => self.open_creation(kind, window, cx),
@@ -281,7 +278,6 @@ impl View {
                         this.messages = this.show(loaded, window, cx);
                         this.scroll.scroll_to_bottom();
                         this.load_images(cx);
-                        this.broadcast_activity(cx);
                     }
                     Err(e) => this.error = Some(e.to_string()),
                 }
@@ -457,8 +453,6 @@ impl View {
                         // Nobody's draft moves to another channel.
                         if this.opening.is_none() && this.is_composer_empty(cx) {
                             this.open_channel(channel, window, cx);
-                        } else {
-                            this.broadcast_activity(cx);
                         }
                     }
                     Err(e) => {

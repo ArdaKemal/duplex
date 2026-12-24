@@ -619,7 +619,6 @@ impl View {
                 this.screen = Screen::Board;
                 this.panes.detail = None;
                 this.panes.active = panes::Pane::L0;
-                this.broadcast_activity(cx);
                 this.run(Command::Refresh, window, cx);
             },
         );

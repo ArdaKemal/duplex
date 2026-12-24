@@ -38,25 +38,25 @@ impl BoardUi {
 }
 
 impl View {
+    /// The one project the local user is in, by what is on screen. An editor
+    /// kept open behind something else does not count.
+    pub fn visible_project(&self) -> Option<&Project> {
+        let id = match self.screen {
+            Screen::Board => match (self.panes.detail, &self.editor) {
+                (Some(Detail::File), Some(editor)) => Some(editor.project_id),
+                (Some(Detail::Chat), _) => self.sync.selected.or(self.current().project),
+                _ => self.sync.selected,
+            },
+            Screen::Chat => self.current().project,
+            Screen::Users | Screen::Settings | Screen::Voice => None,
+        };
+        self.sync.project(id?)
+    }
+
     /// People working in `project` right now, with the local user first.
     fn working_peers(&self, project: &Project) -> Vec<PeerId> {
         let mut peers = Vec::new();
-        let local_here = self
-            .editor
-            .as_ref()
-            .is_some_and(|e| e.project_id == project.id)
-            || match self.screen {
-                Screen::Board => {
-                    self.sync
-                        .selected_project()
-                        .is_some_and(|p| p.id == project.id)
-                        || (self.panes.detail == Some(Detail::Chat)
-                            && self.current().project == Some(project.id))
-                }
-                Screen::Users | Screen::Settings | Screen::Voice => false,
-                Screen::Chat => self.current().project == Some(project.id),
-            };
-        if local_here {
+        if self.visible_project().is_some_and(|p| p.id == project.id) {
             peers.push(self.peer);
         }
         for peer in self.changes.project_peers(&project.name) {
@@ -485,9 +485,6 @@ impl View {
         }
         self.panes.active = Pane::L1;
         self.sync_project_chat_detail(window, cx);
-        if changed {
-            self.broadcast_activity(cx);
-        }
         cx.notify();
     }
 
@@ -511,7 +508,6 @@ impl View {
             }
         }
         self.panes.active = Pane::L0;
-        self.broadcast_activity(cx);
         cx.notify();
     }
 
@@ -525,7 +521,6 @@ impl View {
         } else {
             Pane::L0
         };
-        self.broadcast_activity(cx);
         cx.notify();
     }
 
@@ -940,22 +935,20 @@ impl View {
     }
 }
 
+/// Lists each person once, however many devices they use, active ones first.
 fn members(
     active: Vec<PeerId>,
     known: &[PeerId],
     member: impl Fn(PeerId, bool) -> Member,
 ) -> Vec<Member> {
-    let here = active.len();
-    let mut members: Vec<Member> = active
+    let mut seen = std::collections::HashSet::new();
+    active
         .into_iter()
-        .map(|peer| member(peer, true))
-        .collect();
-    for &peer in known {
-        if !members[..here].iter().any(|m| m.peer == peer) {
-            members.push(member(peer, false));
-        }
-    }
-    members
+        .map(|peer| (peer, true))
+        .chain(known.iter().map(|&peer| (peer, false)))
+        .map(|(peer, active)| member(peer, active))
+        .filter(|m| seen.insert(m.identity))
+        .collect()
 }
 
 #[cfg(test)]
@@ -972,5 +965,12 @@ mod tests {
             [(b, true), (a, false), (c, false)]
         );
         assert!(members(vec![], &[], anonymous).is_empty());
+        // `a` and `b` are two devices of one person, who is active on one.
+        let shared = |peer, active| Member::new(peer, if peer == b { a } else { peer }, active, None);
+        let list = members(vec![b], &[a, c], shared);
+        assert_eq!(
+            list.iter().map(|m| (m.peer, m.active)).collect::<Vec<_>>(),
+            [(b, true), (c, false)]
+        );
     }
 }

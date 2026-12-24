@@ -14,6 +14,17 @@ pub struct PeerActivity {
     pub open_file: Option<(String, String)>,
 }
 
+/// An activity as sent. Each one travels on its own stream and streams overtake
+/// each other, so the count tells the receiver which is newest. Peers from
+/// before it existed send none, which reads as 0.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct ActivityFrame {
+    #[serde(flatten)]
+    activity: PeerActivity,
+    #[serde(default)]
+    revision: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LiveEdit {
     pub project: String,
@@ -31,9 +42,24 @@ pub struct IncomingEdit {
 
 #[derive(Default)]
 pub(super) struct LiveState {
-    local: RwLock<PeerActivity>,
-    peers: RwLock<HashMap<PeerId, PeerActivity>>,
+    local: RwLock<ActivityFrame>,
+    peers: RwLock<HashMap<PeerId, ActivityFrame>>,
     inbox: Mutex<VecDeque<IncomingEdit>>,
+}
+
+impl LiveState {
+    /// Keeps what `peer` sent unless something newer arrived first. Returns
+    /// whether it changed what the peer is doing.
+    fn receive(&self, peer: PeerId, frame: ActivityFrame) -> bool {
+        let mut peers = self.peers.write().unwrap_or_else(|e| e.into_inner());
+        let known = peers.entry(peer).or_default();
+        if frame.revision != 0 && frame.revision < known.revision {
+            return false;
+        }
+        let changed = known.activity != frame.activity;
+        *known = frame;
+        changed
+    }
 }
 
 pub(super) type SharedLive = Arc<LiveState>;
@@ -56,17 +82,39 @@ impl Changes {
             .local
             .read()
             .unwrap_or_else(|e| e.into_inner())
+            .activity
             .clone()
     }
 
-    pub async fn set_activity(&self, activity: PeerActivity) {
-        {
+    /// Whether this is already the local activity, without building one to ask.
+    pub fn is_activity(&self, project: Option<&str>, open_file: Option<(&str, &str)>) -> bool {
+        let local = self.live.local.read().unwrap_or_else(|e| e.into_inner());
+        let file = local.activity.open_file.as_ref();
+        local.activity.project.as_deref() == project
+            && file.map(|(project, path)| (project.as_str(), path.as_str())) == open_file
+    }
+
+    /// Takes effect in the order of the calls; the returned future only tells the peers.
+    pub fn set_activity(&self, activity: PeerActivity) -> impl Future<Output = ()> + Send + use<> {
+        let frame = {
             let mut local = self.live.local.write().unwrap_or_else(|e| e.into_inner());
-            if *local == activity {
-                return;
+            (local.activity != activity).then(|| {
+                *local = ActivityFrame {
+                    activity,
+                    revision: local.revision + 1,
+                };
+                local.clone()
+            })
+        };
+        let changes = self.clone();
+        async move {
+            if let Some(frame) = frame {
+                changes.send_activity(&frame).await;
             }
-            *local = activity.clone();
         }
+    }
+
+    async fn send_activity(&self, frame: &ActivityFrame) {
         let peers: Vec<Connection> = self
             .peers
             .connections
@@ -75,25 +123,28 @@ impl Changes {
             .values()
             .filter_map(|list| list.last().cloned())
             .collect();
-        for conn in peers {
-            let _ = send_tagged_json(&conn, channel::ACTIVITY, &activity).await;
-        }
+        // Send concurrently so one stalled peer cannot delay the rest.
+        crate::wire::join_all(
+            peers
+                .iter()
+                .map(|conn| send_tagged_json(conn, channel::ACTIVITY, frame))
+                .collect(),
+        )
+        .await;
     }
 
-    /// Connected peers currently working in `project` (viewing it or editing a file in it).
+    /// Connected peers currently in `project`. A file they merely left open in
+    /// the background does not count, see [`Self::file_peers`].
     pub fn project_peers(&self, project: &str) -> Vec<PeerId> {
         let map = self.live.peers.read().unwrap_or_else(|e| e.into_inner());
         map.iter()
-            .filter_map(|(&peer, act)| {
-                let in_proj = act
+            .filter_map(|(&peer, frame)| {
+                frame
+                    .activity
                     .project
                     .as_deref()
-                    .is_some_and(|p| p.eq_ignore_ascii_case(project));
-                let in_file = act
-                    .open_file
-                    .as_ref()
-                    .is_some_and(|(p, _)| p.eq_ignore_ascii_case(project));
-                (in_proj || in_file).then_some(peer)
+                    .is_some_and(|p| p.eq_ignore_ascii_case(project))
+                    .then_some(peer)
             })
             .collect()
     }
@@ -102,8 +153,10 @@ impl Changes {
     pub fn file_peers(&self, project: &str, path: &str) -> Vec<PeerId> {
         let map = self.live.peers.read().unwrap_or_else(|e| e.into_inner());
         map.iter()
-            .filter_map(|(&peer, act)| {
-                act.open_file
+            .filter_map(|(&peer, frame)| {
+                frame
+                    .activity
+                    .open_file
                     .as_ref()
                     .is_some_and(|(p, f)| p.eq_ignore_ascii_case(project) && f == path)
                     .then_some(peer)
@@ -170,9 +223,15 @@ impl Changes {
 
 impl Node {
     pub(super) async fn send_initial_activity(&self, c: &Connection) {
-        let activity = self.changes.local_activity();
-        if activity.project.is_some() || activity.open_file.is_some() {
-            let _ = send_tagged_json(c, channel::ACTIVITY, &activity).await;
+        let frame = self
+            .changes
+            .live
+            .local
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if frame.revision > 0 {
+            let _ = send_tagged_json(c, channel::ACTIVITY, &frame).await;
         }
     }
 
@@ -202,24 +261,10 @@ impl Node {
                     let Some(buf) = crate::wire::read_frame(&mut recv, 64 * 1024).await.ok() else {
                         continue;
                     };
-                    if let Ok(activity) = serde_json::from_slice::<PeerActivity>(&buf) {
-                        let changed = {
-                            let mut peers = self
-                                .changes
-                                .live
-                                .peers
-                                .write()
-                                .unwrap_or_else(|e| e.into_inner());
-                            if peers.get(&peer) == Some(&activity) {
-                                false
-                            } else {
-                                peers.insert(peer, activity);
-                                true
-                            }
-                        };
-                        if changed {
-                            (self.received)(Update::Presence);
-                        }
+                    if let Ok(frame) = serde_json::from_slice::<ActivityFrame>(&buf)
+                        && self.changes.live.receive(peer, frame)
+                    {
+                        (self.received)(Update::Presence);
                     }
                 }
                 channel::LIVE_EDIT => {
@@ -265,5 +310,58 @@ impl Node {
                 _ => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(project: &str, revision: u64) -> ActivityFrame {
+        ActivityFrame {
+            activity: PeerActivity {
+                project: Some(project.into()),
+                open_file: None,
+            },
+            revision,
+        }
+    }
+
+    #[test]
+    fn an_overtaken_activity_never_replaces_a_newer_one() {
+        let live = LiveState::default();
+        let peer = PeerId::generate();
+        let project = || live.peers.read().unwrap()[&peer].activity.project.clone();
+        assert!(live.receive(peer, frame("New", 2)));
+        assert!(!live.receive(peer, frame("Old", 1)));
+        assert_eq!(project().as_deref(), Some("New"));
+        assert!(!live.receive(peer, frame("New", 3)));
+        // Peers without revisions are taken at their word.
+        let old: ActivityFrame =
+            serde_json::from_str(r#"{"project":"Legacy","open_file":null}"#).unwrap();
+        assert!(live.receive(peer, old));
+        assert_eq!(project().as_deref(), Some("Legacy"));
+    }
+
+    #[test]
+    fn a_file_left_open_does_not_put_a_peer_in_its_project() {
+        let changes = Changes::default();
+        let peer = PeerId::generate();
+        let mut frame = frame("Shown", 1);
+        frame.activity.open_file = Some(("Hidden".into(), "main.rs".into()));
+        changes.live.receive(peer, frame);
+        assert_eq!(changes.project_peers("shown"), [peer]);
+        assert!(changes.project_peers("Hidden").is_empty());
+        assert_eq!(changes.file_peers("Hidden", "main.rs"), [peer]);
+    }
+
+    #[test]
+    fn activity_applies_in_call_order_even_if_never_sent() {
+        let changes = Changes::default();
+        let set = |name: &str| changes.set_activity(frame(name, 0).activity);
+        let (first, second) = (set("A"), set("B"));
+        drop((second, first));
+        assert!(changes.is_activity(Some("B"), None));
+        assert!(!changes.is_activity(Some("A"), None));
     }
 }

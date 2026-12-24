@@ -269,7 +269,6 @@ impl View {
         view.start_scanner(scan_rx, window, cx);
         view.load_images(cx);
         view.merge_cached_conflicts(window, cx);
-        view.broadcast_activity(cx);
         if cx.has_global::<update::AppUpdater>() {
             let updater = cx.global::<update::AppUpdater>().0.clone();
             if let update::UpdateStatus::Available(release) = &updater.read(cx).status {

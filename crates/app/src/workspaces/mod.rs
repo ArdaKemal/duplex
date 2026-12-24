@@ -321,6 +321,7 @@ impl Workspaces {
                 prev.view.update(cx, |v, cx| {
                     v.leave_voice(cx);
                     v.stop_voice_meter(cx);
+                    v.announce_away(cx);
                 });
             }
             let id = session.id;
@@ -332,7 +333,6 @@ impl Workspaces {
                         v.open_settings(false, window, cx);
                     }
                 }
-                v.broadcast_activity(cx);
                 cx.notify();
             });
             let path = self.root.join(storage::LAST);

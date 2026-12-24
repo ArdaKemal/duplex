@@ -151,6 +151,18 @@ impl View {
         self.sync_new_editor_peers(cx);
     }
 
+    /// Opens `text` without a file behind it, whose watcher would run on its own thread.
+    #[cfg(test)]
+    pub(crate) fn open_text(&mut self, project: ProjectId, path: &str, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.sync.project(project).unwrap().name.clone();
+        let loaded = Loaded {
+            text: text.to_owned(),
+            hash: hash_bytes(text.as_bytes()),
+            document: LiveDocument::new(text).unwrap(),
+        };
+        self.install_editor(project, name, path.to_owned(), loaded, window, cx);
+    }
+
     fn show_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.screen = Screen::Board;
         self.panes.detail = Some(panes::Detail::File);
@@ -159,7 +171,6 @@ impl View {
         if let Some(editor) = &self.editor {
             window.focus(&editor.state.focus_handle(cx), cx);
         }
-        self.broadcast_activity(cx);
         cx.notify();
     }
 
@@ -328,12 +339,14 @@ impl View {
     pub fn follow_open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.editor.as_mut() else { return };
         let project = editor.project_id;
+        if let Some(current) = self.sync.project(project) && current.name != editor.project_name {
+            editor.project_name = current.name.clone();
+        }
         if let Some(path) = self.sync.renamed(project, &editor.path) {
             editor.path = path.to_owned();
             editor.peers.clear();
             editor.cursors.clear();
             editor.decorations.clear(cx);
-            self.broadcast_activity(cx);
         }
         let editor = self.editor.as_ref().unwrap();
         let Some(file) = self.sync.file(project, &editor.path).filter(|f| !f.deleted).cloned() else { return };

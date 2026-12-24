@@ -483,3 +483,68 @@ fn toasts_keep_clear_of_the_toolbar_and_the_window_edge(app: &mut TestAppContext
     assert!(bounds.left() > px(inset));
     assert!(bounds.bottom() < px(height), "{bounds:?}");
 }
+
+#[gpui::test]
+fn a_file_left_open_does_not_keep_you_in_its_project(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    app.update(|cx| {
+        gpui_component::init(cx);
+        design::apply_theme(None, dir.path(), None, None, cx);
+    });
+    let (folder, id) = storage::create(dir.path(), "Atria Sense", "Kemal").unwrap();
+    let mut db = Chat::open(folder.join(DATABASE)).unwrap();
+    db.create_project("Alpha").unwrap();
+    db.create_project("Beta").unwrap();
+    let find = |db: &Chat, name: &str| {
+        let projects = db.projects().unwrap();
+        projects.iter().find(|p| p.name == name).unwrap().id
+    };
+    let (alpha, beta) = (find(&db, "Alpha"), find(&db, "Beta"));
+    drop(db);
+    let data = storage::load(&folder, Some(id), app.background_executor.clone())
+        .unwrap()
+        .unwrap();
+    let mut view = None;
+    let (_, window) = app.add_window_view(|window, cx| {
+        let host = cx.new(|cx| {
+            let mut host = Workspaces::new(dir.path().to_owned(), Default::default(), cx);
+            let index = host.attach(data, window, cx);
+            host.active = Some(index);
+            view = Some(host.sessions[index].view.clone());
+            host
+        });
+        Root::new(host, window, cx)
+    });
+    let view = view.unwrap();
+    // The project announced to peers, and the ones whose card shows the local user.
+    let mut go = |act: &dyn Fn(&mut View, &mut Window, &mut Context<View>)| {
+        window.update(|window, cx| view.update(cx, |v, cx| act(v, window, cx)));
+        window.run_until_parked();
+        window.read(|cx| {
+            let v = view.read(cx);
+            let shown = v
+                .sync
+                .projects
+                .iter()
+                .filter(|p| v.project_members(p).iter().any(|m| m.active))
+                .map(|p| p.name.clone())
+                .collect::<Vec<_>>();
+            let announced = v.changes.local_activity();
+            assert_eq!(shown, Vec::from_iter(announced.project.clone()));
+            assert_eq!(announced.open_file.is_some(), v.editor.is_some());
+            (announced.project, v.editor.is_some())
+        })
+    };
+    let alpha_open = (Some("Alpha".to_owned()), true);
+    assert_eq!(go(&|v, w, cx| v.select_board_project(alpha, w, cx)).0, alpha_open.0);
+    let open = |v: &mut View, w: &mut Window, cx: &mut Context<View>| {
+        v.open_text(alpha, "main.rs", "fn main() {}", w, cx)
+    };
+    assert_eq!(go(&open), alpha_open);
+    // The editor stays open behind each of these.
+    let beta_shown = (Some("Beta".to_owned()), true);
+    assert_eq!(go(&|v, w, cx| v.select_board_project(beta, w, cx)), beta_shown);
+    assert_eq!(go(&|v, w, cx| v.run(Command::ShowUsers, w, cx)), (None, true));
+    assert_eq!(go(&open), alpha_open);
+    assert_eq!(go(&|v, _, cx| v.close_project_pane(cx)), (None, true));
+}

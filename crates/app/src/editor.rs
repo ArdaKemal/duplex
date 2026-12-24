@@ -82,41 +82,32 @@ fn language_for_path(path: &str) -> &'static str {
 }
 
 impl View {
+    /// Tells peers which project is on screen and which file is open for live
+    /// editing. Called on every render, so no way of getting around the app can
+    /// forget it.
     pub fn broadcast_activity(&self, cx: &Context<Self>) {
-        let project = if let Some(ed) = self.editor.as_ref() {
-            Some(ed.project_name.clone())
-        } else {
-            match self.screen {
-                Screen::Board => {
-                    if self.panes.detail == Some(panes::Detail::Chat) {
-                        self.current()
-                            .project
-                            .and_then(|pid| self.sync.project(pid))
-                            .map(|p| p.name.clone())
-                            .or_else(|| self.sync.selected_project().map(|p| p.name.clone()))
-                    } else {
-                        self.sync.selected_project().map(|p| p.name.clone())
-                    }
-                }
-                Screen::Users | Screen::Settings | Screen::Voice => None,
-                Screen::Chat => self
-                    .current()
-                    .project
-                    .and_then(|pid| self.sync.project(pid))
-                    .map(|p| p.name.clone()),
-            }
-        };
+        self.announce(self.visible_project().map(|p| p.name.as_str()), cx);
+    }
+
+    /// Leaves whatever project is shown, for when another workspace takes over.
+    /// An open file stays live.
+    pub fn announce_away(&self, cx: &Context<Self>) {
+        self.announce(None, cx);
+    }
+
+    fn announce(&self, project: Option<&str>, cx: &Context<Self>) {
         let open_file = self
             .editor
             .as_ref()
-            .map(|ed| (ed.project_name.clone(), ed.path.clone()));
-        let activity = PeerActivity { project, open_file };
-        let changes = self.changes.clone();
-        cx.background_executor()
-            .spawn(async move {
-                changes.set_activity(activity).await;
-            })
-            .detach();
+            .map(|ed| (ed.project_name.as_str(), ed.path.as_str()));
+        if self.changes.is_activity(project, open_file) {
+            return;
+        }
+        let send = self.changes.set_activity(PeerActivity {
+            project: project.map(str::to_owned),
+            open_file: open_file.map(|(project, path)| (project.to_owned(), path.to_owned())),
+        });
+        cx.background_executor().spawn(send).detach();
     }
 
     /// Renders the open file as it reads now, unsaved edits included.

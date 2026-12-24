@@ -572,7 +572,6 @@ impl View {
         }
         self.sync_voice_meter(cx);
         self.stop_typing(cx);
-        self.broadcast_activity(cx);
         cx.notify();
     }
 
