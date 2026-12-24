@@ -18,7 +18,11 @@ pub fn typing_topic(project: Option<&str>, channel: &str) -> ChannelId {
     h.update(project.as_bytes());
     h.update(channel.to_ascii_lowercase().as_bytes());
     ChannelId(Uuid::from_bytes(
-        h.finalize().as_bytes()[..16].try_into().unwrap(),
+        h.finalize()
+            .as_bytes()
+            .first_chunk::<16>()
+            .copied()
+            .expect("hash is 32 bytes"),
     ))
 }
 
@@ -27,7 +31,7 @@ impl Changes {
         let now = Instant::now();
         self.typing
             .read()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .iter()
             .filter_map(|(&(ch, peer), &at)| {
                 (ch == channel && now.saturating_duration_since(at) < TYPING_TTL).then_some(peer)
@@ -41,7 +45,7 @@ impl Changes {
         let now = Instant::now();
         self.typing
             .read()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .iter()
             .filter(|&(&(ch, _), &at)| {
                 ch == channel && now.saturating_duration_since(at) < TYPING_TTL
@@ -55,7 +59,7 @@ impl Changes {
             .peers
             .connections
             .read()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .values()
             .filter_map(|list| list.last().cloned())
             .collect();
@@ -79,7 +83,10 @@ impl Changes {
     }
 
     pub(super) fn clear_typing(&self, peer: PeerId) {
-        self.typing.write().unwrap().retain(|&(_, p), _| p != peer);
+        self.typing
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|&(_, p), _| p != peer);
     }
 }
 
@@ -101,7 +108,11 @@ impl Node {
         // only transitions change what the UI shows, so only they notify.
         let now = Instant::now();
         let changed = {
-            let mut map = self.changes.typing.write().unwrap();
+            let mut map = self
+                .changes
+                .typing
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
             if active {
                 let fresh = map
                     .get(&(channel, peer))

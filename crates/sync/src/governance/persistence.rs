@@ -2,9 +2,18 @@ use super::*;
 
 impl Node {
     pub(super) fn commit_actions(&self, actions: impl IntoIterator<Item = Action>) -> Result<()> {
-        let _commit = self.gov.commit_lock.lock().unwrap();
+        let _commit = self
+            .gov
+            .commit_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let mut db = WorkspaceStore::open_existing(&self.path)?;
-        let mut ledger = self.gov.ledger.read().unwrap().clone();
+        let mut ledger = self
+            .gov
+            .ledger
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let events = ledger.sign_checked(self.identity.signer(), actions)?;
         for ev in &events {
             if let Action::AcceptMember {
@@ -29,7 +38,7 @@ impl Node {
             }
         }
         self.persist(&mut ledger, &mut db, events)?;
-        *self.gov.ledger.write().unwrap() = ledger;
+        *self.gov.ledger.write().unwrap_or_else(|e| e.into_inner()) = ledger;
         Ok(())
     }
 
@@ -45,7 +54,7 @@ impl Node {
                 self.gov
                     .pending
                     .read()
-                    .unwrap()
+                    .unwrap_or_else(|e| e.into_inner())
                     .keys()
                     .filter(|k| state.route_key(&k.pin()).is_some())
                     .copied(),
@@ -54,8 +63,18 @@ impl Node {
             Ok(())
         })?;
         for key in resolved {
-            self.gov.pending.write().unwrap().remove(&key);
-            if let Some(waiter) = self.gov.waiters.lock().unwrap().remove(&key) {
+            self.gov
+                .pending
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&key);
+            if let Some(waiter) = self
+                .gov
+                .waiters
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&key)
+            {
                 let _ = waiter.try_send(JoinDecision::Accepted);
             }
         }
@@ -69,15 +88,24 @@ impl Node {
         db: &mut WorkspaceStore,
     ) -> Result<()> {
         let changed = {
-            let _commit = self.gov.commit_lock.lock().unwrap();
-            let mut ledger = self.gov.ledger.read().unwrap().clone();
+            let _commit = self
+                .gov
+                .commit_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let mut ledger = self
+                .gov
+                .ledger
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
             ensure!(
                 self.gov.authorized(ledger.state(), &pin) && ledger.state().is_active_pin(&pin),
                 "Unauthorized governance sender"
             );
             let changed = self.persist(&mut ledger, db, events)?;
             if changed {
-                *self.gov.ledger.write().unwrap() = ledger;
+                *self.gov.ledger.write().unwrap_or_else(|e| e.into_inner()) = ledger;
             }
             changed
         };
@@ -88,7 +116,7 @@ impl Node {
             .gov
             .ledger
             .read()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .state()
             .is_active_pin(&self.identity.fingerprint())
         {
@@ -102,7 +130,7 @@ impl Node {
 
     pub(super) fn disconnect_inactive(&self) {
         let inactive = {
-            let ledger = self.gov.ledger.read().unwrap();
+            let ledger = self.gov.ledger.read().unwrap_or_else(|e| e.into_inner());
             let state = ledger.state();
             let mut active: HashSet<_> = state.active_device_pins().iter().map(peer_id).collect();
             if !state.is_active_pin(&self.identity.fingerprint()) {

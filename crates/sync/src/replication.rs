@@ -36,7 +36,7 @@ impl Node {
             .peers
             .connections
             .read()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .keys()
             .copied()
             .collect();
@@ -51,14 +51,24 @@ impl Node {
             "Invalid author frontier"
         );
         let author_count = u32::from_be_bytes(payload[1..5].try_into()?) as usize;
-        let authors_end = 5 + author_count * 24;
+        let Some(authors_end) = author_count
+            .checked_mul(24)
+            .and_then(|n| n.checked_add(5))
+            .and_then(|end| end.checked_add(4).map(|_| end))
+        else {
+            anyhow::bail!("Invalid author frontier");
+        };
         ensure!(payload.len() >= authors_end + 4, "Invalid author frontier");
         let peer_count =
             u32::from_be_bytes(payload[authors_end..authors_end + 4].try_into()?) as usize;
-        ensure!(
-            payload.len() == authors_end + 4 + peer_count * 16,
-            "Invalid author frontier"
-        );
+        let Some(expected_len) = peer_count.checked_mul(16).and_then(|n| {
+            authors_end
+                .checked_add(4)
+                .and_then(|start| start.checked_add(n))
+        }) else {
+            anyhow::bail!("Invalid author frontier");
+        };
+        ensure!(payload.len() == expected_len, "Invalid author frontier");
         let mut received = HashMap::new();
         for entry in payload[5..authors_end].chunks(24) {
             let id = PeerId(Uuid::from_bytes(entry[..16].try_into()?));
@@ -73,7 +83,12 @@ impl Node {
             let id = PeerId(Uuid::from_bytes(entry.try_into()?));
             ensure!(peers.insert(id), "Invalid author frontier");
         }
-        let root = self.gov.ledger.read().unwrap().events()[0].hash;
+        let ledger = self.gov.ledger.read().unwrap_or_else(|e| e.into_inner());
+        let root = ledger
+            .events()
+            .first()
+            .context("Empty governance ledger")?
+            .hash;
         Ok(Frontier {
             root,
             received,
@@ -173,7 +188,7 @@ impl Node {
                         .gov
                         .ledger
                         .read()
-                        .unwrap()
+                        .unwrap_or_else(|e| e.into_inner())
                         .state()
                         .member_by_peer(peer)
                         .is_none()
@@ -186,7 +201,7 @@ impl Node {
                         .gov
                         .ledger
                         .read()
-                        .unwrap()
+                        .unwrap_or_else(|e| e.into_inner())
                         .state()
                         .device_for_peer(author.peer_id())
                         .is_none()
@@ -216,7 +231,7 @@ impl Node {
                         .gov
                         .ledger
                         .read()
-                        .unwrap()
+                        .unwrap_or_else(|e| e.into_inner())
                         .state()
                         .is_replicant_device(&author)
                     {
@@ -256,6 +271,11 @@ impl Node {
 
     /// Any device present in the governance history, active or revoked.
     pub(super) fn known_author(&self, id: PeerId) -> Option<PublicKey> {
-        self.gov.ledger.read().unwrap().state().device_for_peer(id)
+        self.gov
+            .ledger
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .state()
+            .device_for_peer(id)
     }
 }

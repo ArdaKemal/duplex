@@ -69,14 +69,18 @@ impl Paths {
         tag: Tag,
     ) -> (Registration<'_>, async_channel::Receiver<Check>) {
         let (checks, incoming) = async_channel::bounded(32);
-        self.table.write().unwrap().sessions.insert(
-            tag,
-            Session {
-                virtual_addr,
-                checks,
-                remote: None,
-            },
-        );
+        self.table
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .sessions
+            .insert(
+                tag,
+                Session {
+                    virtual_addr,
+                    checks,
+                    remote: None,
+                },
+            );
         (
             Registration {
                 paths: self,
@@ -90,7 +94,7 @@ impl Paths {
     pub fn direct(&self, pin: Pin) -> Option<SocketAddr> {
         self.table
             .read()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .routes
             .get(&pin)
             .map(|route| route.destination)
@@ -99,7 +103,14 @@ impl Paths {
     // While a path is selected, keep all packets on it. Quinn handles
     // transient drops and the ICE agent switches routes on loss of liveness.
     pub fn try_direct(&self, pin: Pin, packet: &Transmit) -> bool {
-        let Some(route) = self.table.read().unwrap().routes.get(&pin).copied() else {
+        let Some(route) = self
+            .table
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .routes
+            .get(&pin)
+            .copied()
+        else {
             return false;
         };
         let size = packet.segment_size.unwrap_or(packet.contents.len()).max(1);
@@ -125,6 +136,7 @@ impl Paths {
     /// Remove discovery and check packets from a receive batch without dropping
     /// unrelated QUIC packets that arrived in the same system call.
     pub fn filter(&self, bufs: &mut [IoSliceMut<'_>], meta: &mut [RecvMeta], n: usize) -> usize {
+        let n = n.min(bufs.len()).min(meta.len());
         let mut kept = 0;
         for i in 0..n {
             let source = meta[i];
@@ -135,7 +147,7 @@ impl Paths {
             // per-packet header and preserve the shorter final segment.
             let mut written = 0;
             for offset in (0..source.len).step_by(source.stride) {
-                let end = (offset + source.stride).min(source.len);
+                let end = offset.saturating_add(source.stride).min(source.len);
                 let mut segment = RecvMeta {
                     len: end - offset,
                     stride: end - offset,
@@ -161,6 +173,9 @@ impl Paths {
             meta[i].len = written;
             if kept != i {
                 let (left, right) = bufs.split_at_mut(i);
+                if left[kept].len() < meta[i].len {
+                    continue;
+                }
                 left[kept][..meta[i].len].copy_from_slice(&right[0][..meta[i].len]);
                 meta[kept] = meta[i];
             }
@@ -182,8 +197,8 @@ impl Paths {
         if packet.len() <= HEADER {
             return None;
         }
-        let tag: Tag = packet[4..HEADER].try_into().unwrap();
-        let table = self.table.read().unwrap();
+        let tag: Tag = packet.get(4..HEADER)?.try_into().ok()?;
+        let table = self.table.read().unwrap_or_else(|e| e.into_inner());
         let session = table.sessions.get(&tag)?;
         if check {
             if packet.len() <= HEADER + MAX_CHECK && !session.checks.is_full() {
@@ -197,7 +212,7 @@ impl Paths {
             return None;
         }
         meta.addr = session.virtual_addr;
-        meta.len -= HEADER;
+        meta.len = meta.len.checked_sub(HEADER)?;
         meta.stride = meta.len;
         meta.dst_ip = None;
         meta.ecn = None;
@@ -215,7 +230,7 @@ struct Registration<'a> {
 
 impl Registration<'_> {
     fn select(&self, remote: Option<SocketAddr>) {
-        let mut table = self.paths.table.write().unwrap();
+        let mut table = self.paths.table.write().unwrap_or_else(|e| e.into_inner());
         if let Some(session) = table.sessions.get_mut(&self.tag) {
             session.remote = remote;
         }
@@ -240,7 +255,12 @@ impl Registration<'_> {
 impl Drop for Registration<'_> {
     fn drop(&mut self) {
         self.select(None);
-        self.paths.table.write().unwrap().sessions.remove(&self.tag);
+        self.paths
+            .table
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .sessions
+            .remove(&self.tag);
     }
 }
 

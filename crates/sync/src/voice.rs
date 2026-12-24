@@ -23,7 +23,11 @@ pub fn voice_call_id(project: Option<&str>, channel: &str) -> [u8; 16] {
     h.update(&(project.len() as u64).to_be_bytes());
     h.update(project.as_bytes());
     h.update(channel.to_ascii_lowercase().as_bytes());
-    h.finalize().as_bytes()[..16].try_into().unwrap()
+    h.finalize()
+        .as_bytes()
+        .first_chunk::<16>()
+        .copied()
+        .expect("hash is 32 bytes")
 }
 
 /// The call identifier of a workspace voice room. Voice rooms are separate from chat
@@ -32,7 +36,11 @@ pub fn voice_call_id(project: Option<&str>, channel: &str) -> [u8; 16] {
 pub fn voice_room_id(name: &str) -> [u8; 16] {
     let mut h = blake3::Hasher::new_derive_key("duplex/voice/room/v1");
     h.update(name.to_ascii_lowercase().as_bytes());
-    h.finalize().as_bytes()[..16].try_into().unwrap()
+    h.finalize()
+        .as_bytes()
+        .first_chunk::<16>()
+        .copied()
+        .expect("hash is 32 bytes")
 }
 
 /// Reliable, ordered call control, postcard-encoded on a uni stream.
@@ -40,15 +48,33 @@ pub fn voice_room_id(name: &str) -> [u8; 16] {
 /// them and drop the message instead of misreading it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum VoiceControl {
-    Join { call: [u8; 16] },
-    Leave { call: [u8; 16] },
-    Mute { call: [u8; 16], on: bool },
-    Deafen { call: [u8; 16], on: bool },
+    Join {
+        call: [u8; 16],
+    },
+    Leave {
+        call: [u8; 16],
+    },
+    Mute {
+        call: [u8; 16],
+        on: bool,
+    },
+    Deafen {
+        call: [u8; 16],
+        on: bool,
+    },
     /// Where the sender stands in the room, in floor tiles.
-    Move { call: [u8; 16], x: u8, y: u8 },
+    Move {
+        call: [u8; 16],
+        x: u8,
+        y: u8,
+    },
     /// The room's background, shared by everyone. `at` is when it was picked, in
     /// milliseconds since the Unix epoch: the latest pick wins, on every peer.
-    Background { call: [u8; 16], scene: u8, at: u64 },
+    Background {
+        call: [u8; 16],
+        scene: u8,
+        at: u64,
+    },
 }
 
 /// One received call control event, attributed to the sending peer.
@@ -85,7 +111,11 @@ impl Changes {
         &self,
         sink: Option<Arc<dyn Fn(IncomingVoiceFrame) + Send + Sync>>,
     ) {
-        *self.voice.frame_sink.write().unwrap() = sink;
+        *self
+            .voice
+            .frame_sink
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = sink;
     }
 
     /// Routes an incoming audio frame to the registered sink, or buffers it in
@@ -104,12 +134,17 @@ impl Changes {
             seq,
             payload,
         };
-        let sink = self.voice.frame_sink.read().unwrap().clone();
+        let sink = self
+            .voice
+            .frame_sink
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         if let Some(sink) = sink {
             sink(frame);
             return false;
         }
-        let mut frames = self.voice.frames.lock().unwrap();
+        let mut frames = self.voice.frames.lock().unwrap_or_else(|e| e.into_inner());
         if frames.len() >= MAX_INBOX {
             frames.pop_front();
         }
@@ -118,7 +153,11 @@ impl Changes {
     }
 
     pub(super) fn push_voice_control(&self, peer: PeerId, control: VoiceControl) {
-        let mut controls = self.voice.controls.lock().unwrap();
+        let mut controls = self
+            .voice
+            .controls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if controls.len() >= MAX_INBOX {
             controls.pop_front();
         }
@@ -127,17 +166,28 @@ impl Changes {
 
     /// Drains received call control events, oldest first.
     pub fn take_voice_controls(&self) -> Vec<IncomingVoiceControl> {
-        self.voice.controls.lock().unwrap().drain(..).collect()
+        self.voice
+            .controls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain(..)
+            .collect()
     }
 
     /// Drains fallback-buffered audio frames, oldest first.
     pub fn take_voice_frames(&self) -> Vec<IncomingVoiceFrame> {
-        self.voice.frames.lock().unwrap().drain(..).collect()
+        self.voice
+            .frames
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain(..)
+            .collect()
     }
 
     /// True when the peer is connected and its transport accepts datagrams.
     pub fn voice_ready(&self, peer: PeerId) -> bool {
-        self.connection(peer).is_some_and(|c| c.max_datagram_size().is_some())
+        self.connection(peer)
+            .is_some_and(|c| c.max_datagram_size().is_some())
     }
 
     /// Returns all currently connected peers whose transport accepts datagrams.
@@ -145,7 +195,7 @@ impl Changes {
         self.peers
             .connections
             .read()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .iter()
             .filter_map(|(&peer, conns)| {
                 conns
@@ -224,14 +274,27 @@ mod tests {
     fn controls_round_trip_and_new_ones_append_to_the_wire_format() {
         let call = voice_room_id("Lounge");
         // Existing variants keep their tags, so older peers still read them.
-        assert_eq!(postcard::to_allocvec(&VoiceControl::Join { call }).unwrap()[0], 0);
+        assert_eq!(
+            postcard::to_allocvec(&VoiceControl::Join { call }).unwrap()[0],
+            0
+        );
         for (tag, control) in [
             (4, VoiceControl::Move { call, x: 3, y: 4 }),
-            (5, VoiceControl::Background { call, scene: 1, at: 1 << 41 }),
+            (
+                5,
+                VoiceControl::Background {
+                    call,
+                    scene: 1,
+                    at: 1 << 41,
+                },
+            ),
         ] {
             let bytes = postcard::to_allocvec(&control).unwrap();
             assert_eq!(bytes[0], tag);
-            assert_eq!(postcard::from_bytes::<VoiceControl>(&bytes).unwrap(), control);
+            assert_eq!(
+                postcard::from_bytes::<VoiceControl>(&bytes).unwrap(),
+                control
+            );
         }
     }
 }

@@ -27,16 +27,17 @@ impl Paths {
         if host.ip().is_unspecified() {
             host.set_ip(interface);
         }
-        *self.local.write().unwrap() = Some(Candidates { host, mapped: None });
+        *self.local.write().unwrap_or_else(|e| e.into_inner()) =
+            Some(Candidates { host, mapped: None });
         loop {
             let query = Binding::request();
-            *self.binding.lock().unwrap() = Some(Pending {
+            *self.binding.lock().unwrap_or_else(|e| e.into_inner()) = Some(Pending {
                 server,
                 binding: query,
             });
             for delay in [150, 300, 500, 800, 1200] {
                 {
-                    let pending = self.binding.lock().unwrap();
+                    let pending = self.binding.lock().unwrap_or_else(|e| e.into_inner());
                     let Some(pending) = pending.as_ref() else {
                         break;
                     };
@@ -47,10 +48,16 @@ impl Paths {
                 }
                 Timer::after(Duration::from_millis(delay)).await;
             }
-            let failed = self.binding.lock().unwrap().take().is_some();
+            let failed = self
+                .binding
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+                .is_some();
             if failed {
                 duplex_core::log_warn!("stun", "STUN discovery failed via {server} (host={host})");
-                *self.local.write().unwrap() = Some(Candidates { host, mapped: None });
+                *self.local.write().unwrap_or_else(|e| e.into_inner()) =
+                    Some(Candidates { host, mapped: None });
             }
             let wait = if failed { 5 } else { 20 };
             Timer::after(Duration::from_secs(wait)).await;
@@ -58,17 +65,25 @@ impl Paths {
     }
 
     pub(super) fn binding_response(&self, source: SocketAddr, packet: &[u8]) {
-        let mut slot = self.binding.lock().unwrap();
+        let mut slot = self.binding.lock().unwrap_or_else(|e| e.into_inner());
         let Some(pending) = slot.as_ref() else { return };
         if pending.server != source {
             return;
         }
         if let Some(mapped) = pending.binding.mapped(packet)
-            && let Some(local) = self.local.write().unwrap().as_mut()
+            && let Some(local) = self
+                .local
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_mut()
         {
             let next = usable(local.host, mapped).then_some(mapped);
             if local.mapped != next {
-                duplex_core::log_info!("stun", "Mapped address changed: host={} mapped={next:?}", local.host);
+                duplex_core::log_info!(
+                    "stun",
+                    "Mapped address changed: host={} mapped={next:?}",
+                    local.host
+                );
                 local.mapped = next;
             }
             *slot = None;

@@ -10,7 +10,9 @@ fn checkpoints(ledger: &Ledger, end: usize) -> Vec<Checkpoint> {
     let mut n = end;
     let mut step = 1usize;
     while n > 0 {
-        result.push((n, ledger.checkpoint(n).unwrap()));
+        if let Some(checkpoint) = ledger.checkpoint(n) {
+            result.push((n, checkpoint));
+        }
         if n == 1 {
             break;
         }
@@ -69,18 +71,18 @@ impl Node {
     pub(super) async fn send_accepted(&self, send: &mut SendStream) -> Result<()> {
         crate::wire::write_json_frame(send, &JoinWireReply::Accepted, MAX_JOIN_FRAME).await?;
         let (count, root) = {
-            let ledger = self.gov.ledger.read().unwrap();
+            let ledger = self.gov.ledger.read().unwrap_or_else(|e| e.into_inner());
             let n = ledger.events().len();
             (n, ledger.checkpoint(n))
         };
         for offset in (0..count).step_by(BATCH) {
             let chunk = {
-                let ledger = self.gov.ledger.read().unwrap();
+                let ledger = self.gov.ledger.read().unwrap_or_else(|e| e.into_inner());
                 ensure!(
                     ledger.checkpoint(count) == root,
                     "History reordered during join"
                 );
-                ledger.events()[offset..(offset + BATCH).min(count)].to_vec()
+                ledger.events()[offset..offset.saturating_add(BATCH).min(count)].to_vec()
             };
             send_batch(send, &chunk).await?;
         }
@@ -94,14 +96,14 @@ impl Node {
         pin: Pin,
     ) -> Result<Vec<Checkpoint>> {
         let ours = {
-            let ledger = self.gov.ledger.read().unwrap();
+            let ledger = self.gov.ledger.read().unwrap_or_else(|e| e.into_inner());
             checkpoints(&ledger, ledger.events().len())
         };
         crate::wire::write_json_frame(send, &ours, MAX_JOIN_FRAME).await?;
         let theirs: Vec<Checkpoint> = crate::wire::read_json_frame(recv, MAX_JOIN_FRAME).await?;
         ensure!(theirs.len() <= 66, "Invalid checkpoint list");
         let matched = {
-            let ledger = self.gov.ledger.read().unwrap();
+            let ledger = self.gov.ledger.read().unwrap_or_else(|e| e.into_inner());
             ensure!(
                 ledger.state().is_active_pin(&pin),
                 "Peer is not an active member"
@@ -120,7 +122,7 @@ impl Node {
             .iter()
             .find(|(n, _)| *n == confirmed)
             .context("Unadvertised checkpoint")?;
-        let ledger = self.gov.ledger.read().unwrap();
+        let ledger = self.gov.ledger.read().unwrap_or_else(|e| e.into_inner());
         let cursor = common(&ledger, &theirs).max(common(&ledger, std::slice::from_ref(confirmed)));
         ensure!(cursor > 0, "Governance genesis changed");
         Ok(checkpoints(&ledger, cursor))
@@ -137,11 +139,11 @@ impl Node {
             loop {
                 let wake = self.gov.changed.listen();
                 let (authorized, chunk) = {
-                    let ledger = self.gov.ledger.read().unwrap();
+                    let ledger = self.gov.ledger.read().unwrap_or_else(|e| e.into_inner());
                     let authorized = self.gov.authorized(ledger.state(), &pin);
                     let cursor = common(&ledger, &sent);
                     ensure!(cursor > 0, "Governance genesis changed");
-                    let end = (cursor + BATCH).min(ledger.events().len());
+                    let end = cursor.saturating_add(BATCH).min(ledger.events().len());
                     let chunk = ledger.events()[cursor..end].to_vec();
                     sent = checkpoints(&ledger, end);
                     (authorized, chunk)

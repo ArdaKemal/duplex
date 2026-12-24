@@ -37,9 +37,9 @@ impl Keys {
                 .ok()?;
             let mut pass = String::with_capacity(64);
             for byte in secret {
-                write!(pass, "{byte:02x}").unwrap();
+                write!(pass, "{byte:02x}").ok()?;
             }
-            let ufrag = pass.split_off(48);
+            let ufrag = pass.split_off(pass.len().saturating_sub(16));
             Some(IceCreds { ufrag, pass })
         };
         Some(Self {
@@ -287,7 +287,7 @@ impl Node {
         loop {
             let now = Instant::now();
             if now >= next_offer {
-                let current = *paths.local.read().unwrap();
+                let current = *paths.local.read().unwrap_or_else(|e| e.into_inner());
                 if local != current {
                     local = current;
                     retry_at = now;
@@ -341,7 +341,10 @@ impl Node {
                 registration.select(route);
                 match route {
                     Some(addr) => {
-                        duplex_core::log_info!("punch", "Route -> Direct ({addr}) for {virtual_addr}");
+                        duplex_core::log_info!(
+                            "punch",
+                            "Route -> Direct ({addr}) for {virtual_addr}"
+                        );
                         let _ = ready.try_send(());
                     }
                     None => {

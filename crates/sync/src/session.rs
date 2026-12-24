@@ -18,7 +18,7 @@ impl Changes {
         self.peers
             .connections
             .read()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .get(&peer)?
             .last()
             .cloned()
@@ -32,7 +32,7 @@ impl Changes {
         self.peers
             .connections
             .read()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .keys()
             .copied()
             .collect()
@@ -46,7 +46,13 @@ pub(super) struct Online<'a> {
 }
 impl Drop for Online<'_> {
     fn drop(&mut self) {
-        let mut map = self.node.changes.peers.connections.write().unwrap();
+        let mut map = self
+            .node
+            .changes
+            .peers
+            .connections
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
         if let Some(entries) = map.get_mut(&self.peer) {
             entries.retain(|c| c.stable_id() != self.session);
             if entries.is_empty() {
@@ -63,7 +69,7 @@ impl Drop for Online<'_> {
             .peers
             .sources
             .write()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .remove(&self.peer);
         self.node.changes.clear_typing(self.peer);
         self.node.changes.clear_activity(self.peer);
@@ -73,7 +79,12 @@ impl Drop for Online<'_> {
 
 impl Node {
     fn register(&self, peer: PeerId, c: &Connection, managed: bool) -> Result<Online<'_>> {
-        let mut connections = self.changes.peers.connections.write().unwrap();
+        let mut connections = self
+            .changes
+            .peers
+            .connections
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
         if managed {
             ensure!(
                 connections.len() < mesh::MAX_SESSIONS,

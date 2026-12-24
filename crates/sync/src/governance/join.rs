@@ -159,7 +159,11 @@ impl Node {
 
     fn begin_join_attempt(self: &Arc<Self>, relay: String, workspace_id: Uuid) -> Result<()> {
         self.set_relay_url(relay.clone())?;
-        *self.gov.join_status.write().unwrap() = JoinStatus::Requesting {
+        *self
+            .gov
+            .join_status
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = JoinStatus::Requesting {
             relay,
             workspace_id,
         };
@@ -168,7 +172,11 @@ impl Node {
     }
 
     fn fail_unreachable(&self) {
-        *self.gov.join_status.write().unwrap() = JoinStatus::Failed(
+        *self
+            .gov
+            .join_status
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = JoinStatus::Failed(
             "No peer responded. Check the code and make sure an approver is online.".into(),
         );
         (self.received)(Update::Governance);
@@ -222,7 +230,11 @@ impl Node {
             } else {
                 consecutive_failures += 1;
                 let was_pending = matches!(
-                    *self.gov.join_status.read().unwrap(),
+                    *self
+                        .gov
+                        .join_status
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner()),
                     JoinStatus::PendingApproval { .. }
                 );
                 let max_attempts = if was_pending { 5 } else { 1 };
@@ -326,7 +338,11 @@ impl Node {
 
             match reply {
                 JoinWireReply::Pending => {
-                    *self.gov.join_status.write().unwrap() = JoinStatus::PendingApproval {
+                    *self
+                        .gov
+                        .join_status
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner()) = JoinStatus::PendingApproval {
                         relay: relay.to_owned(),
                         workspace_id,
                     };
@@ -357,15 +373,31 @@ impl Node {
                     }
                     let ws_name = ledger.state().workspace_name.clone();
                     {
-                        let _commit = self.gov.commit_lock.lock().unwrap();
+                        let _commit = self
+                            .gov
+                            .commit_lock
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
                         WorkspaceStore::open_existing(&self.path)?
                             .adopt_workspace(&ledger, relay)?;
-                        *self.gov.ledger.write().unwrap() = ledger;
+                        *self.gov.ledger.write().unwrap_or_else(|e| e.into_inner()) = ledger;
                     }
                     self.disconnect_inactive();
-                    self.gov.pending.write().unwrap().clear();
-                    self.gov.pending_links.write().unwrap().clear();
-                    *self.gov.join_status.write().unwrap() = JoinStatus::Accepted {
+                    self.gov
+                        .pending
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clear();
+                    self.gov
+                        .pending_links
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clear();
+                    *self
+                        .gov
+                        .join_status
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner()) = JoinStatus::Accepted {
                         workspace_name: ws_name,
                     };
                     self.router.refresh_routes();
@@ -376,13 +408,21 @@ impl Node {
                     return Ok(true);
                 }
                 JoinWireReply::Declined => {
-                    *self.gov.join_status.write().unwrap() = JoinStatus::Declined;
+                    *self
+                        .gov
+                        .join_status
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner()) = JoinStatus::Declined;
                     (self.received)(Update::Governance);
                     connection.close(0u8.into(), b"declined");
                     return Ok(true);
                 }
                 JoinWireReply::Rejected(reason) => {
-                    *self.gov.join_status.write().unwrap() = JoinStatus::Failed(reason);
+                    *self
+                        .gov
+                        .join_status
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner()) = JoinStatus::Failed(reason);
                     (self.received)(Update::Governance);
                     connection.close(0u8.into(), b"rejected");
                     return Ok(true);
@@ -402,7 +442,7 @@ impl Node {
         let req: JoinWireRequest = crate::wire::read_json_frame(&mut recv, MAX_JOIN_FRAME).await?;
 
         let check = {
-            let ledger = self.gov.ledger.read().unwrap();
+            let ledger = self.gov.ledger.read().unwrap_or_else(|e| e.into_inner());
             let state = ledger.state();
             if state.workspace_id != req.workspace_id {
                 PendingAdmission::Reject("Wrong workspace", true)
@@ -442,7 +482,7 @@ impl Node {
         let req: LinkWireRequest = crate::wire::read_json_frame(&mut recv, MAX_JOIN_FRAME).await?;
 
         let check = {
-            let ledger = self.gov.ledger.read().unwrap();
+            let ledger = self.gov.ledger.read().unwrap_or_else(|e| e.into_inner());
             let state = ledger.state();
             let my_uid = state.user_for_device(&self.identity.public_key());
             if state.workspace_id != req.workspace_id {
@@ -524,8 +564,16 @@ impl Node {
                     replicant,
                 };
                 WorkspaceStore::open_existing(&self.path)?.upsert_pending_join_request(&pending)?;
-                self.gov.waiters.lock().unwrap().insert(pubkey, tx);
-                self.gov.pending.write().unwrap().insert(pubkey, pending);
+                self.gov
+                    .waiters
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(pubkey, tx);
+                self.gov
+                    .pending
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(pubkey, pending);
             }
             PendingAdmission::Link => {
                 let pending = PendingLinkRequest {
@@ -537,11 +585,17 @@ impl Node {
                 self.gov
                     .pending_links
                     .write()
-                    .unwrap()
+                    .unwrap_or_else(|e| e.into_inner())
                     .insert(pubkey, pending);
-                self.gov.link_waiters.lock().unwrap().insert(pubkey, tx);
+                self.gov
+                    .link_waiters
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(pubkey, tx);
             }
-            PendingAdmission::Already | PendingAdmission::Reject(..) => unreachable!(),
+            PendingAdmission::Already | PendingAdmission::Reject(..) => {
+                anyhow::bail!("Invalid pending admission state")
+            }
         }
         (self.received)(Update::Governance);
 

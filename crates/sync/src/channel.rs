@@ -58,12 +58,14 @@ impl Node {
                     return;
                 };
                 if bytes.first() == Some(&VOICE) {
-                    if bytes.len() >= 21 {
-                        let call: [u8; 16] = bytes[1..17].try_into().unwrap();
-                        let seq = u32::from_be_bytes(bytes[17..21].try_into().unwrap());
-                        if changes.push_voice_frame(peer, call, seq, bytes.slice(21..)) {
-                            received(Update::Voice);
-                        }
+                    if let Some(call) = bytes.get(1..17).and_then(|s| <[u8; 16]>::try_from(s).ok())
+                        && let Some(seq) = bytes
+                            .get(17..21)
+                            .and_then(|s| <[u8; 4]>::try_from(s).ok())
+                            .map(u32::from_be_bytes)
+                        && changes.push_voice_frame(peer, call, seq, bytes.slice(21..))
+                    {
+                        received(Update::Voice);
                     }
                 } else if bytes.len() <= 96
                     && let Some(offers) = &offers

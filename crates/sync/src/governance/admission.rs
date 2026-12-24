@@ -55,7 +55,7 @@ impl Node {
         ensure!(self.gov.check_rate_limit(pin), "Rate limited");
         let allowed = match bytes[0] {
             1 => {
-                let ledger = self.gov.ledger.read().unwrap();
+                let ledger = self.gov.ledger.read().unwrap_or_else(|e| e.into_inner());
                 let state = ledger.state();
                 state.can_accept_device(&self.identity.public_key())
                     && state.validate_invite_token(&token, unix_now()).is_some()

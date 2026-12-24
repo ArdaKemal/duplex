@@ -21,8 +21,8 @@ fn pair(seed: &[u8; 32]) -> Result<Ed25519KeyPair> {
     Ed25519KeyPair::from_seed_unchecked(seed).map_err(|_| anyhow!("Invalid route key"))
 }
 
-fn public(pair: &Ed25519KeyPair) -> Route {
-    pair.public_key().as_ref().try_into().unwrap()
+fn public(pair: &Ed25519KeyPair) -> Result<Route> {
+    Ok(pair.public_key().as_ref().try_into()?)
 }
 
 fn derive(secret: &[u8; 32], pin: Pin, epoch: i64) -> Result<Ed25519KeyPair> {
@@ -192,26 +192,26 @@ impl Routes {
         let mut next = Routes::default();
         let mut proofs = Vec::new();
         let msg = auth_message(challenge);
-        let mut publish = |key: Ed25519KeyPair| {
-            let route = public(&key);
-            proofs.push((route, key.sign(&msg).as_ref().try_into().unwrap()));
-            route
+        let mut publish = |key: Ed25519KeyPair| -> Result<Route> {
+            let route = public(&key)?;
+            proofs.push((route, key.sign(&msg).as_ref().try_into()?));
+            Ok(route)
         };
         let pin = me.pin();
-        next.anonymous = publish(derive(session, pin, epoch)?);
+        next.anonymous = publish(derive(session, pin, epoch)?)?;
         if let Some(a) = attempt {
-            let src = publish(derive(&a.seed, a.target, epoch)?);
+            let src = publish(derive(&a.seed, a.target, epoch)?)?;
             next.return_path = Some((src, a.id()));
             let dst = match self.outbound.get(&a.id()) {
                 Some((old, dst)) if *old == src => *dst,
-                _ => public(&derive(&a.secret, a.target, epoch)?),
+                _ => public(&derive(&a.secret, a.target, epoch)?)?,
             };
             next.outbound.insert(a.id(), (src, dst));
         }
 
         // Snapshot under the locks, then derive and sign outside governance.
         let (peers, mut offers, revision, active) = {
-            let ledger = gov.ledger.read().unwrap();
+            let ledger = gov.ledger.read().unwrap_or_else(|e| e.into_inner());
             let state = ledger.state();
             let mut offers = Vec::new();
             if state.can_accept_device(&me) {
@@ -241,7 +241,12 @@ impl Routes {
             )
         };
         if active {
-            for (&hash, &exp) in gov.link_tokens.lock().unwrap().iter() {
+            for (&hash, &exp) in gov
+                .link_tokens
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+            {
                 if exp >= now {
                     offers.push(hash);
                     next.expire_at(exp);
@@ -253,8 +258,8 @@ impl Routes {
                 continue;
             };
             let shared = if admissions.is_some() {
-                let src = publish(derive(&shared, pin, epoch)?);
-                let dst = public(&derive(&shared, peer, epoch)?);
+                let src = publish(derive(&shared, pin, epoch)?)?;
+                let dst = public(&derive(&shared, peer, epoch)?)?;
                 next.members.insert(dst, peer);
                 next.recovery.insert(
                     peer,
@@ -269,13 +274,13 @@ impl Routes {
             } else {
                 shared
             };
-            let src = publish(derive(&shared, pin, epoch)?);
-            let dst = public(&derive(&shared, peer, epoch)?);
+            let src = publish(derive(&shared, pin, epoch)?)?;
+            let dst = public(&derive(&shared, peer, epoch)?)?;
             next.members.insert(dst, peer);
             next.outbound.insert(peer, (src, dst));
         }
         for offer in offers {
-            next.listeners.insert(publish(derive(&offer, pin, epoch)?));
+            next.listeners.insert(publish(derive(&offer, pin, epoch)?)?);
         }
         next.replies = std::mem::take(&mut self.replies);
         *self = next;
@@ -379,7 +384,7 @@ mod tests {
             let (src, dst) = a.outgoing(bob.pin()).unwrap();
             assert_eq!(b.incoming(src, dst), Some(alice.pin()));
             assert_eq!(b.outgoing(alice.pin()), Some((dst, src)));
-            let offer = public(&derive(&invite.code_hash(), alice.pin(), time / PERIOD)?);
+            let offer = public(&derive(&invite.code_hash(), alice.pin(), time / PERIOD)?)?;
             assert!(a.listeners.contains(&offer));
             assert!(b.listeners.is_empty());
             let mut wrong = invite.clone();
@@ -388,7 +393,7 @@ mod tests {
                 &wrong.code_hash(),
                 alice.pin(),
                 time / PERIOD
-            )?)));
+            )?)?));
         }
         a.refresh(
             &gov,

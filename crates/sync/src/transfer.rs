@@ -45,9 +45,11 @@ async fn upload(path: PathBuf, mut send: SendStream, mut recv: RecvStream) -> Re
         let answers = {
             let db = WorkspaceStore::open_existing(path)?;
             hashes
-                .chunks_exact(32)
+                .as_chunks::<32>()
+                .0
+                .iter()
                 .map(|h| {
-                    let hash = Hash::from_bytes(h.try_into().unwrap());
+                    let hash = Hash::from_bytes(*h);
                     u8::from(db.open_shared_content(hash).is_ok())
                 })
                 .collect::<Vec<_>>()
@@ -87,8 +89,12 @@ pub enum Progress {
 
 impl Changes {
     pub fn available(&self, author: PeerId, hash: Hash) -> bool {
-        let online = self.peers.connections.read().unwrap();
-        let sources = self.peers.sources.read().unwrap();
+        let online = self
+            .peers
+            .connections
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        let sources = self.peers.sources.read().unwrap_or_else(|e| e.into_inner());
         online.keys().any(|peer| {
             sources
                 .get(peer)
@@ -103,7 +109,7 @@ impl Changes {
             .peers
             .connections
             .read()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .iter()
             .filter_map(|(&peer, list)| Some((peer, list.last()?.clone())))
             .collect();
@@ -133,7 +139,11 @@ impl Changes {
                     .connection(peer)
                     .is_some_and(|c| c.stable_id() == conn.stable_id())
             {
-                self.peers.sources.write().unwrap().insert(peer, available);
+                self.peers
+                    .sources
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(peer, available);
                 self.peers.changed.notify(usize::MAX);
             }
         }
@@ -185,7 +195,7 @@ impl Changes {
                 self.peers
                     .sources
                     .read()
-                    .unwrap()
+                    .unwrap_or_else(|e| e.into_inner())
                     .iter()
                     .filter_map(|(&id, set)| (id != peer && set.contains(&hash)).then_some(id)),
             );

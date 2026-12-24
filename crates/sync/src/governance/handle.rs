@@ -12,7 +12,7 @@ impl Changes {
             .peers
             .connections
             .read()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .get(&peer)?
             .last()?
             .remote_address();
@@ -56,7 +56,9 @@ impl Changes {
     }
 
     pub fn can_accept_device(&self) -> bool {
-        self.governance.node().is_some_and(|n| n.can_accept_device())
+        self.governance
+            .node()
+            .is_some_and(|n| n.can_accept_device())
     }
 
     /// Runs `f` against the live state without cloning it.
@@ -171,7 +173,8 @@ impl Changes {
     }
 
     pub fn request_join_replicant(&self, invite: InviteCode, display_name: String) -> Result<()> {
-        self.gov_node()?.request_join_replicant(invite, display_name)
+        self.gov_node()?
+            .request_join_replicant(invite, display_name)
     }
 
     pub fn request_device_link(&self, link: LinkCode, device_name: String) -> Result<()> {

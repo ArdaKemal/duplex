@@ -147,15 +147,24 @@ impl RelayRouter {
     }
 
     pub fn virtual_addr(&self, pin: Pin) -> SocketAddr {
-        self.book.write().unwrap().addr_for(pin)
+        self.book
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .addr_for(pin)
     }
 
     pub fn pin_for(&self, addr: SocketAddr) -> Option<Pin> {
-        self.book.read().unwrap().pin_for(addr)
+        self.book
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .pin_for(addr)
     }
 
     pub fn relay_url(&self) -> String {
-        self.relay_url.read().unwrap().clone()
+        self.relay_url
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn is_connected(&self) -> bool {
@@ -165,7 +174,7 @@ impl RelayRouter {
     pub fn set_relay_url(&self, url: String) {
         let trimmed = url.trim().to_owned();
         let changed = {
-            let mut cur = self.relay_url.write().unwrap();
+            let mut cur = self.relay_url.write().unwrap_or_else(|e| e.into_inner());
             if *cur == trimmed {
                 false
             } else {
@@ -190,7 +199,7 @@ impl RelayRouter {
             seed: random_seed()?,
         };
         let id = attempt.id();
-        *self.attempt.lock().unwrap() = Some(attempt);
+        *self.attempt.lock().unwrap_or_else(|e| e.into_inner()) = Some(attempt);
         self.refresh_routes();
         Ok(Bootstrap {
             router: self,
@@ -222,7 +231,11 @@ impl RelayRouter {
 
     fn push_incoming(&self, src: Pin, payload: Vec<u8>) {
         if self.in_tx.try_send((src, payload)).is_ok()
-            && let Some(w) = self.recv_waker.lock().unwrap().take()
+            && let Some(w) = self
+                .recv_waker
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
         {
             w.wake();
         }
@@ -303,10 +316,10 @@ impl RelayRouter {
         let now = unix_now();
         let epoch = now.div_euclid(PERIOD);
         let refresh = |challenge: &[u8; 32], time| {
-            let attempt = *self.attempt.lock().unwrap();
+            let attempt = *self.attempt.lock().unwrap_or_else(|e| e.into_inner());
             routes
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .refresh(gov, me, attempt, challenge, &session, time)
         };
         let challenge =
@@ -330,7 +343,11 @@ impl RelayRouter {
             loop {
                 match read_frame(&mut reader, &mut rbuf).await? {
                     Frame::Datagram { src, dst, payload } => {
-                        if let Some(peer) = routes.lock().unwrap().incoming(src, dst) {
+                        if let Some(peer) = routes
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .incoming(src, dst)
+                        {
                             self.push_incoming(peer, payload);
                         }
                     }
@@ -374,12 +391,22 @@ impl RelayRouter {
                 }
                 let frame = match next {
                     Next::Data(peer, payload) => {
-                        let Some((src, dst)) = routes.lock().unwrap().outgoing(peer) else {
+                        let Some((src, dst)) = routes
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .outgoing(peer)
+                        else {
                             continue;
                         };
                         Frame::Datagram { src, dst, payload }
                     }
-                    Next::Tick if !routes.lock().unwrap().expires.is_some_and(|t| time > t) => {
+                    Next::Tick
+                        if !routes
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .expires
+                            .is_some_and(|t| time > t) =>
+                    {
                         Frame::Ping
                     }
                     Next::Refresh | Next::Tick => refresh(&challenge, time)?,
@@ -417,12 +444,16 @@ pub(super) struct Bootstrap<'a> {
 
 impl Drop for Bootstrap<'_> {
     fn drop(&mut self) {
-        let mut current = self.router.attempt.lock().unwrap();
+        let mut current = self
+            .router
+            .attempt
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if current.is_some_and(|a| a.id() == self.id) {
             *current = None;
             self.router.refresh_routes();
         }
-        let mut book = self.router.book.write().unwrap();
+        let mut book = self.router.book.write().unwrap_or_else(|e| e.into_inner());
         book.pin_to_addr.remove(&self.id);
         book.addr_to_pin.remove(&self.addr);
     }
@@ -500,7 +531,7 @@ impl AsyncUdpSocket for MuxSocket {
                     return Ok(());
                 }
                 if let Some(seg) = packet.segment_size {
-                    for chunk in packet.contents.chunks(seg) {
+                    for chunk in packet.contents.chunks(seg.max(1)) {
                         let _ = self.router.out_tx.try_send((dst, chunk.to_vec()));
                     }
                 } else {
@@ -524,7 +555,11 @@ impl AsyncUdpSocket for MuxSocket {
                 return Poll::Ready(Ok(n));
             }
             // Arm relay waker, then re-check to prevent lost wakeup.
-            *self.router.recv_waker.lock().unwrap() = Some(cx.waker().clone());
+            *self
+                .router
+                .recv_waker
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(cx.waker().clone());
             if let Some(n) = self.try_recv_relay(bufs, meta) {
                 return Poll::Ready(Ok(n));
             }

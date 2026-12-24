@@ -37,14 +37,26 @@ impl Node {
             return;
         }
         let me = self.identity.fingerprint();
-        let devices = self.gov.ledger.read().unwrap().state().active_device_pins();
+        let devices = self
+            .gov
+            .ledger
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .state()
+            .active_device_pins();
         if !devices.contains(&me) {
             return;
         }
         let now = Instant::now();
         retry.retain(|pin, at| devices.contains(pin) && *at > now);
         let mut launch = Vec::new();
-        let mut outbound = self.changes.peers.mesh.outbound.lock().unwrap();
+        let mut outbound = self
+            .changes
+            .peers
+            .mesh
+            .outbound
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         for pin in devices {
             let peer = peer_id(&pin);
             if pin == me
@@ -65,7 +77,13 @@ impl Node {
             self.runtime.spawn(Box::pin(async move {
                 let addr = node.router.virtual_addr(pin);
                 let _ = node.connect(addr, pin).await;
-                node.changes.peers.mesh.outbound.lock().unwrap().remove(&pin);
+                node.changes
+                    .peers
+                    .mesh
+                    .outbound
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&pin);
                 node.schedule_peers();
             }));
         }

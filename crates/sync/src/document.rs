@@ -98,7 +98,7 @@ impl LiveDocument {
         let captured = edits.clone();
         text.observe("edits", move |txn, event| {
             let mut index = 0;
-            let mut edits = captured.lock().unwrap();
+            let mut edits = captured.lock().unwrap_or_else(|e| e.into_inner());
             for delta in event.delta(txn) {
                 match delta {
                     Delta::Retain(n, _) => index += *n as usize,
@@ -188,7 +188,7 @@ impl LiveDocument {
             }
             txn.encode_update_v1()
         };
-        self.edits.lock().unwrap().clear();
+        self.edits.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.pristine = false;
         Ok(Operation::Update(data))
     }
@@ -200,7 +200,7 @@ impl LiveDocument {
         let changed = if redo { self.undo.redo_blocking() } else { self.undo.undo_blocking() };
         if !changed { return None; }
         let delta = self.doc.transact().encode_diff_v1(&before);
-        let edits = std::mem::take(&mut *self.edits.lock().unwrap());
+        let edits = std::mem::take(&mut *self.edits.lock().unwrap_or_else(|e| e.into_inner()));
         Some((edits, Operation::Update(delta)))
     }
 
@@ -244,7 +244,7 @@ impl LiveDocument {
             Operation::Update(bytes) => {
                 let update = Update::decode_v1(bytes).context("Malformed live edit")?;
                 self.doc.transact_mut_with("remote").apply_update(update)?;
-                received.edits = std::mem::take(&mut *self.edits.lock().unwrap());
+                received.edits = std::mem::take(&mut *self.edits.lock().unwrap_or_else(|e| e.into_inner()));
                 self.pristine &= received.edits.is_empty();
                 let pending = self.doc.transact().store().pending_update().is_some();
                 if pending {

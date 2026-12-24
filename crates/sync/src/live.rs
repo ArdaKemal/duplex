@@ -52,12 +52,16 @@ async fn send_edit(conn: &Connection, edit: &LiveEdit) -> Result<()> {
 
 impl Changes {
     pub fn local_activity(&self) -> PeerActivity {
-        self.live.local.read().unwrap().clone()
+        self.live
+            .local
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub async fn set_activity(&self, activity: PeerActivity) {
         {
-            let mut local = self.live.local.write().unwrap();
+            let mut local = self.live.local.write().unwrap_or_else(|e| e.into_inner());
             if *local == activity {
                 return;
             }
@@ -67,7 +71,7 @@ impl Changes {
             .peers
             .connections
             .read()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .values()
             .filter_map(|list| list.last().cloned())
             .collect();
@@ -78,7 +82,7 @@ impl Changes {
 
     /// Connected peers currently working in `project` (viewing it or editing a file in it).
     pub fn project_peers(&self, project: &str) -> Vec<PeerId> {
-        let map = self.live.peers.read().unwrap();
+        let map = self.live.peers.read().unwrap_or_else(|e| e.into_inner());
         map.iter()
             .filter_map(|(&peer, act)| {
                 let in_proj = act
@@ -96,7 +100,7 @@ impl Changes {
 
     /// Connected peers who currently have `(project, path)` open in their live editor.
     pub fn file_peers(&self, project: &str, path: &str) -> Vec<PeerId> {
-        let map = self.live.peers.read().unwrap();
+        let map = self.live.peers.read().unwrap_or_else(|e| e.into_inner());
         map.iter()
             .filter_map(|(&peer, act)| {
                 act.open_file
@@ -115,7 +119,11 @@ impl Changes {
             return 0;
         }
         let conns: Vec<Connection> = {
-            let map = self.peers.connections.read().unwrap();
+            let map = self
+                .peers
+                .connections
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
             targets
                 .iter()
                 .filter_map(|peer| map.get(peer)?.last().cloned())
@@ -135,7 +143,7 @@ impl Changes {
             .peers
             .connections
             .read()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .get(&peer)
             .and_then(|v| v.last().cloned());
         let Some(conn) = conn else { return false };
@@ -143,11 +151,20 @@ impl Changes {
     }
 
     pub fn drain_live_edits(&self) -> Vec<IncomingEdit> {
-        self.live.inbox.lock().unwrap().drain(..).collect()
+        self.live
+            .inbox
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain(..)
+            .collect()
     }
 
     pub(super) fn clear_activity(&self, peer: PeerId) {
-        self.live.peers.write().unwrap().remove(&peer);
+        self.live
+            .peers
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&peer);
     }
 }
 
@@ -170,7 +187,7 @@ impl Node {
                 .gov
                 .ledger
                 .read()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .state()
                 .member_by_peer(peer)
                 .is_none()
@@ -187,7 +204,12 @@ impl Node {
                     };
                     if let Ok(activity) = serde_json::from_slice::<PeerActivity>(&buf) {
                         let changed = {
-                            let mut peers = self.changes.live.peers.write().unwrap();
+                            let mut peers = self
+                                .changes
+                                .live
+                                .peers
+                                .write()
+                                .unwrap_or_else(|e| e.into_inner());
                             if peers.get(&peer) == Some(&activity) {
                                 false
                             } else {
@@ -217,7 +239,12 @@ impl Node {
                                 project.eq_ignore_ascii_case(&edit.project) && path == edit.path
                             })
                     {
-                        let mut inbox = self.changes.live.inbox.lock().unwrap();
+                        let mut inbox = self
+                            .changes
+                            .live
+                            .inbox
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
                         if inbox.len() >= MAX_INBOX {
                             inbox.pop_front();
                         }
@@ -227,8 +254,7 @@ impl Node {
                     }
                 }
                 channel::VOICE => {
-                    let Some(buf) = crate::wire::read_frame(&mut recv, 64 * 1024).await.ok()
-                    else {
+                    let Some(buf) = crate::wire::read_frame(&mut recv, 64 * 1024).await.ok() else {
                         continue;
                     };
                     if let Ok(control) = postcard::from_bytes::<VoiceControl>(&buf) {

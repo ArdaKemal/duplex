@@ -102,7 +102,7 @@ impl GovernanceHub {
     }
 
     pub(super) fn is_trusted(&self, pin: &Pin) -> bool {
-        let ledger = self.ledger.read().unwrap();
+        let ledger = self.ledger.read().unwrap_or_else(|e| e.into_inner());
         self.authorized(ledger.state(), pin)
     }
 
@@ -111,7 +111,7 @@ impl GovernanceHub {
     }
 
     fn check_rate_limit(&self, pin: Pin) -> bool {
-        let mut map = self.rate_limit.lock().unwrap();
+        let mut map = self.rate_limit.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
         map.retain(|_, (_, since)| now.saturating_duration_since(*since) <= RATE_LIMIT_WINDOW);
         map.get(&pin)
@@ -119,7 +119,7 @@ impl GovernanceHub {
     }
 
     fn record_failed_join(&self, pin: Pin) {
-        let mut map = self.rate_limit.lock().unwrap();
+        let mut map = self.rate_limit.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
         map.retain(|_, (_, since)| now.saturating_duration_since(*since) <= RATE_LIMIT_WINDOW);
         let entry = map.entry(pin).or_insert((0, now));
@@ -128,7 +128,7 @@ impl GovernanceHub {
 
     fn validate_link_token(&self, token: &[u8; 16], now: i64) -> bool {
         let hash = hash_link_token(token);
-        let mut tokens = self.link_tokens.lock().unwrap();
+        let mut tokens = self.link_tokens.lock().unwrap_or_else(|e| e.into_inner());
         tokens.retain(|_, exp| *exp >= now);
         tokens.contains_key(&hash)
     }
@@ -140,11 +140,15 @@ pub(super) struct GovHandle(Arc<RwLock<Option<Weak<Node>>>>);
 
 impl GovHandle {
     pub(super) fn attach(&self, node: &Arc<Node>) {
-        *self.0.write().unwrap() = Some(Arc::downgrade(node));
+        *self.0.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(node));
     }
 
     pub(super) fn node(&self) -> Option<Arc<Node>> {
-        self.0.read().unwrap().as_ref()?.upgrade()
+        self.0
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()?
+            .upgrade()
     }
 }
 
@@ -157,20 +161,25 @@ impl Node {
         self.gov
             .ledger
             .read()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .state()
             .user_for_device(&self.identity.public_key())
     }
 
     pub(crate) fn workspace_state(&self) -> WorkspaceState {
-        self.gov.ledger.read().unwrap().state().clone()
+        self.gov
+            .ledger
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .state()
+            .clone()
     }
 
     /// One member lookup under a single lock, cloning only the two fields
     /// callers display. Render paths resolve names per row, so these must
     /// never clone the whole state the way [`Self::workspace_state`] does.
     pub(crate) fn member_summary(&self, peer: PeerId) -> Option<(UserId, String)> {
-        let ledger = self.gov.ledger.read().unwrap();
+        let ledger = self.gov.ledger.read().unwrap_or_else(|e| e.into_inner());
         ledger
             .state()
             .member_by_peer(peer)
@@ -178,14 +187,14 @@ impl Node {
     }
 
     pub(crate) fn local_member(&self) -> Option<(UserId, String)> {
-        let ledger = self.gov.ledger.read().unwrap();
+        let ledger = self.gov.ledger.read().unwrap_or_else(|e| e.into_inner());
         let state = ledger.state();
         let uid = state.user_for_device(&self.identity.public_key())?;
         state.member(&uid).map(|m| (uid, m.display_name.clone()))
     }
 
     pub(crate) fn local_member_info(&self) -> Option<MemberInfo> {
-        let ledger = self.gov.ledger.read().unwrap();
+        let ledger = self.gov.ledger.read().unwrap_or_else(|e| e.into_inner());
         ledger
             .state()
             .member_by_device(&self.identity.public_key())
@@ -196,7 +205,7 @@ impl Node {
         self.gov
             .ledger
             .read()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .state()
             .active_members()
             .iter()
@@ -205,7 +214,7 @@ impl Node {
     }
 
     pub(crate) fn can_accept_device(&self) -> bool {
-        let ledger = self.gov.ledger.read().unwrap();
+        let ledger = self.gov.ledger.read().unwrap_or_else(|e| e.into_inner());
         ledger
             .state()
             .can_accept_device(&self.identity.public_key())
@@ -213,24 +222,36 @@ impl Node {
 
     /// Runs `f` against the live state without cloning it. `f` must be
     /// cheap and must not call back into governance.
-    pub(crate) fn with_workspace_state<R>(
-        &self,
-        f: impl FnOnce(&WorkspaceState) -> R,
-    ) -> R {
-        let ledger = self.gov.ledger.read().unwrap();
+    pub(crate) fn with_workspace_state<R>(&self, f: impl FnOnce(&WorkspaceState) -> R) -> R {
+        let ledger = self.gov.ledger.read().unwrap_or_else(|e| e.into_inner());
         f(ledger.state())
     }
 
     pub(crate) fn pending_request_count(&self) -> usize {
-        self.gov.pending.read().unwrap().len()
+        self.gov
+            .pending
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
     }
 
     pub(crate) fn pending_link_request_count(&self) -> usize {
-        self.gov.pending_links.read().unwrap().len()
+        self.gov
+            .pending_links
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
     }
 
     pub(crate) fn pending_requests(&self) -> Vec<PendingJoinRequest> {
-        let mut list: Vec<_> = self.gov.pending.read().unwrap().values().cloned().collect();
+        let mut list: Vec<_> = self
+            .gov
+            .pending
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect();
         list.sort_by_key(|r| r.requested_at);
         list
     }
@@ -240,7 +261,7 @@ impl Node {
             .gov
             .pending_links
             .read()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .values()
             .cloned()
             .collect();
@@ -249,7 +270,11 @@ impl Node {
     }
 
     pub(crate) fn join_status(&self) -> JoinStatus {
-        self.gov.join_status.read().unwrap().clone()
+        self.gov
+            .join_status
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub(crate) fn relay_url(&self) -> String {
@@ -277,7 +302,7 @@ impl Node {
         let relay = self.router.relay_url();
         ensure!(!relay.is_empty(), "Configure a relay server address first");
         let (ws_id, owner_pin, fallbacks) = {
-            let ledger = self.gov.ledger.read().unwrap();
+            let ledger = self.gov.ledger.read().unwrap_or_else(|e| e.into_inner());
             let state = ledger.state();
             ensure!(
                 state.can_accept_device(&self.identity.public_key()),
@@ -323,7 +348,7 @@ impl Node {
             .gov
             .pending
             .read()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .get(&pubkey)
             .cloned()
             .context("Join request no longer pending")?;
@@ -359,8 +384,18 @@ impl Node {
 
     pub(crate) fn decline_join_request(self: &Arc<Self>, pubkey: PublicKey) -> Result<()> {
         WorkspaceStore::open_existing(&self.path)?.remove_pending_join_request(&pubkey)?;
-        self.gov.pending.write().unwrap().remove(&pubkey);
-        if let Some(waiter) = self.gov.waiters.lock().unwrap().remove(&pubkey) {
+        self.gov
+            .pending
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&pubkey);
+        if let Some(waiter) = self
+            .gov
+            .waiters
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&pubkey)
+        {
             let _ = waiter.try_send(JoinDecision::Declined);
         }
         (self.received)(Update::Governance);
@@ -372,7 +407,7 @@ impl Node {
         let relay = self.router.relay_url();
         ensure!(!relay.is_empty(), "Configure a relay server address first");
         let (ws_id, owner_pin, user_id) = {
-            let ledger = self.gov.ledger.read().unwrap();
+            let ledger = self.gov.ledger.read().unwrap_or_else(|e| e.into_inner());
             let state = ledger.state();
             let uid = state
                 .user_for_device(&self.identity.public_key())
@@ -387,7 +422,11 @@ impl Node {
             relay,
         )?;
         let now = unix_now();
-        let mut tokens = self.gov.link_tokens.lock().unwrap();
+        let mut tokens = self
+            .gov
+            .link_tokens
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         tokens.retain(|_, exp| *exp >= now);
         tokens.insert(link.token_hash(), now + LINK_TOKEN_TTL_SECS);
         drop(tokens);
@@ -401,7 +440,7 @@ impl Node {
             .gov
             .pending_links
             .read()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .get(&device)
             .cloned()
             .context("Device link request no longer pending")?;
@@ -420,9 +459,19 @@ impl Node {
                 key: req.route_key,
             },
         ])?;
-        self.gov.pending_links.write().unwrap().remove(&device);
+        self.gov
+            .pending_links
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&device);
 
-        if let Some(waiter) = self.gov.link_waiters.lock().unwrap().remove(&device) {
+        if let Some(waiter) = self
+            .gov
+            .link_waiters
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&device)
+        {
             let _ = waiter.try_send(JoinDecision::Accepted);
         }
         self.publish_governance(true, true);
@@ -430,8 +479,18 @@ impl Node {
     }
 
     pub(crate) fn decline_device_link(self: &Arc<Self>, device: PublicKey) -> Result<()> {
-        self.gov.pending_links.write().unwrap().remove(&device);
-        if let Some(waiter) = self.gov.link_waiters.lock().unwrap().remove(&device) {
+        self.gov
+            .pending_links
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&device);
+        if let Some(waiter) = self
+            .gov
+            .link_waiters
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&device)
+        {
             let _ = waiter.try_send(JoinDecision::Declined);
         }
         (self.received)(Update::Governance);
@@ -513,7 +572,7 @@ impl Node {
             .peers
             .connections
             .read()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .get(&peer)
             .cloned()
             .unwrap_or_default();
