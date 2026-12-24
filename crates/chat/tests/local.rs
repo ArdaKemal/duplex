@@ -396,8 +396,11 @@ fn projects_never_share_a_folder() -> anyhow::Result<()> {
             .map(|p| p.root_dir.unwrap())
             .collect();
         assert_eq!(folders.len(), names.len());
-        let distinct: std::collections::HashSet<String> =
-            folders.iter().map(|f| f.to_lowercase()).collect();
+        // The path as it is on disk, so names only count as different where they are.
+        let distinct: std::collections::HashSet<_> = folders
+            .iter()
+            .map(|f| std::fs::canonicalize(f).unwrap())
+            .collect();
         assert_eq!(distinct.len(), folders.len(), "{folders:?}");
         assert!(folders.iter().all(|f| std::path::Path::new(f).is_dir()));
     }

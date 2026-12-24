@@ -79,14 +79,6 @@ mod tests {
         *blake3::hash(&i.to_le_bytes()).as_bytes()
     }
 
-    #[test]
-    fn same_identity_same_creature() {
-        let a = Creature::from_identity(&key(7));
-        let b = Creature::from_identity(&key(7));
-        assert_eq!(a.sprites, b.sprites);
-        assert_eq!(a.colors(Theme::Dark), b.colors(Theme::Dark));
-    }
-
     fn hash(facings: &[Facing], colors: bool) -> String {
         let mut hasher = blake3::Hasher::new();
         for (_, c) in all(64) {

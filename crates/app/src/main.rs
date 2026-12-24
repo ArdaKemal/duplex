@@ -23,10 +23,18 @@ mod network;
 mod notifications;
 const DATABASE: &str = "workspace.sqlite3";
 
-// GPUI's platform notification tasks must be destroyed on the creating thread.
-// Keep the two tests that instantiate the platform from overlapping.
+/// GPUI's executors with real threads and timers, for tests that talk to the network. The real
+/// platform is not an option: macOS only allows it on the main thread, where no test runs.
 #[cfg(test)]
-static GPUI_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+fn test_executors() -> (gpui::BackgroundExecutor, gpui::ForegroundExecutor) {
+    use std::sync::{Arc, LazyLock};
+    // Its threads are never stopped, so all tests share them.
+    static DISPATCHER: LazyLock<Arc<gpui::ThreadedDispatcher>> = LazyLock::new(Default::default);
+    (
+        gpui::BackgroundExecutor::new(DISPATCHER.clone()),
+        gpui::ForegroundExecutor::new(DISPATCHER.clone()),
+    )
+}
 mod render;
 mod settings;
 mod sidebar;

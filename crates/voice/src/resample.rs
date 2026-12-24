@@ -148,8 +148,16 @@ mod tests {
             .collect()
     }
 
+    /// The tone has to come out as if it had been recorded at the other rate.
+    fn assert_tone(samples: &[f32], sample_rate: u32, freq_hz: f32) {
+        let expected = sine_wave(sample_rate, freq_hz, samples.len());
+        for (i, (a, b)) in samples.iter().zip(&expected).enumerate() {
+            assert!((a - b).abs() < 0.01, "sample {i}: {a}, expected {b}");
+        }
+    }
+
     #[test]
-    fn resampler_44k_to_48k_and_back_length() {
+    fn resampling_44k_to_48k_and_back_keeps_the_tone() {
         let mut up = Resampler::new(44_100, 48_000);
         let input = sine_wave(44_100, 440.0, 44_100);
         let mut mid = Vec::new();
@@ -162,6 +170,7 @@ mod tests {
             "expected ~48000 samples, got {}",
             mid.len()
         );
+        assert_tone(&mid, 48_000, 440.0);
 
         let mut down = Resampler::new(48_000, 44_100);
         let mut output = Vec::new();
@@ -173,6 +182,7 @@ mod tests {
             "expected ~44100 samples, got {}",
             output.len()
         );
+        assert_tone(&output, 44_100, 440.0);
     }
 
     #[test]
@@ -199,18 +209,20 @@ mod tests {
     }
 
     #[test]
-    fn resampler_16k_and_96k() {
+    fn resampling_16k_and_96k_keeps_the_tone() {
         let input_16 = sine_wave(16_000, 300.0, 16_000);
         let mut r_up = Resampler::new(16_000, 48_000);
         let mut out_48 = Vec::new();
         r_up.process(&input_16, &mut out_48);
         assert!(out_48.len().abs_diff(48_000) <= 2);
+        assert_tone(&out_48, 48_000, 300.0);
 
         let input_96 = sine_wave(96_000, 300.0, 96_000);
         let mut r_down = Resampler::new(96_000, 48_000);
         let mut out_48b = Vec::new();
         r_down.process(&input_96, &mut out_48b);
         assert!(out_48b.len().abs_diff(48_000) <= 2);
+        assert_tone(&out_48b, 48_000, 300.0);
     }
 
     #[test]

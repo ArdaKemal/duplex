@@ -211,32 +211,44 @@ mod tests {
         assert!(plc_rms > 0.01, "PLC frame should conceal ongoing tone, got rms={plc_rms}");
     }
 
+    /// The lost frame is much louder than its neighbors, so only its copy in the next
+    /// packet can bring it back. Concealing the loss would continue the quiet tone.
     #[test]
-    fn opus_fec_recovery() {
+    fn a_lost_frame_is_recovered_from_the_next_packet() {
         let mut encoder = OpusEncoder::new(DEFAULT_OPUS_BITRATE).expect("encoder");
-        let mut decoder = OpusDecoder::new().expect("decoder");
+        let mut recovering = OpusDecoder::new().expect("decoder");
+        let mut concealing = OpusDecoder::new().expect("decoder");
+        let mut packet = [0u8; MAX_OPUS_PACKET_BYTES];
+        let mut len = 0;
+        let mut out = [0.0f32; FRAME_SAMPLES];
+        const LOST: usize = 12;
 
-        let mut prev_pkt = [0u8; MAX_OPUS_PACKET_BYTES];
-        let mut prev_len = 0;
-        let mut decoded = [0.0f32; FRAME_SAMPLES];
-
-        for frame_idx in 0..6 {
+        for frame in 0..=LOST + 1 {
+            let volume = if frame == LOST { 0.5 } else { 0.02 };
             let pcm: Vec<f32> = (0..FRAME_SAMPLES)
                 .map(|i| {
-                    let t = (frame_idx * FRAME_SAMPLES + i) as f32 / INTERNAL_SAMPLE_RATE as f32;
-                    0.5 * (TAU * 320.0 * t).sin()
+                    let t = (frame * FRAME_SAMPLES + i) as f32 / INTERNAL_SAMPLE_RATE as f32;
+                    volume * (TAU * 320.0 * t).sin()
                 })
                 .collect();
-            prev_len = encoder.encode(&pcm, &mut prev_pkt).expect("encode");
-            if frame_idx < 4 {
-                decoder.decode_packet(&prev_pkt[..prev_len], &mut decoded).expect("decode");
+            len = encoder.encode(&pcm, &mut packet).expect("encode");
+            if frame < LOST {
+                for decoder in [&mut recovering, &mut concealing] {
+                    decoder.decode_packet(&packet[..len], &mut out).expect("decode");
+                }
             }
         }
 
-        // Decode frame 5 as FEC source for missing frame 4.
-        let mut fec_out = [0.0f32; FRAME_SAMPLES];
-        let n = decoder.decode_fec_frame(&prev_pkt[..prev_len], &mut fec_out).expect("fec");
+        let n = recovering.decode_fec_frame(&packet[..len], &mut out).expect("fec");
         assert_eq!(n, FRAME_SAMPLES);
-        assert!(fec_out.iter().all(|s| s.is_finite()));
+        // The decoder needs a moment to get from the quiet frame to the loud one.
+        let settled = FRAME_SAMPLES / 2;
+        let recovered = rms(&out[settled..]);
+        concealing.decode_plc_frame(&mut out).expect("plc");
+        let concealed = rms(&out[settled..]);
+        assert!(
+            (recovered - 0.5 / 2f32.sqrt()).abs() < 0.1 && concealed < 0.05,
+            "recovered {recovered}, concealed {concealed}"
+        );
     }
 }

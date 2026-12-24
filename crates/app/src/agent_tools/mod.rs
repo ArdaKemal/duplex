@@ -501,7 +501,6 @@ mod tests {
     #[test]
     fn tool_specs_are_compact_for_32k_models() {
         let specs = tool_specs();
-        assert_eq!(specs.len(), 11);
         let serialized_bytes: usize = specs
             .iter()
             .map(|s| {

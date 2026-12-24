@@ -283,6 +283,34 @@ mod tests {
         Ok(())
     }
 
+    /// macOS reports both names, but not that they belong together. Whoever records this
+    /// recognizes the files by their content.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn renames_leave_the_old_name_gone_and_the_files_under_the_new_one() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        fs::create_dir_all(root.join("docs/deep"))?;
+        fs::write(root.join("a.txt"), b"a")?;
+        fs::write(root.join("docs/deep/b.txt"), b"b")?;
+        let watch = Watch::start(root, &["*.log"])?;
+        // Changes from just before the start may still be reported.
+        watch.settle();
+
+        for (from, to, file) in [
+            ("a.txt", "b.txt", "b.txt"),
+            ("docs", "notes", "notes/deep/b.txt"),
+        ] {
+            fs::rename(root.join(from), root.join(to))?;
+            let observed = watch.settle();
+            assert!(observed.renamed.is_empty(), "{observed:?}");
+            assert!(observed.gone.iter().any(|path| path == from), "{observed:?}");
+            assert!(paths(&observed).contains(file), "{observed:?}");
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn renames_of_files_and_folders_are_one_event_each() -> Result<()> {
         let dir = tempfile::tempdir()?;

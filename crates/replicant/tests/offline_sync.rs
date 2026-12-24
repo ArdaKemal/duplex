@@ -143,6 +143,15 @@ fn offline_peer_receives_messages_and_blobs_via_replicant() -> Result<()> {
         !replicant.changes().online_peers().is_empty()
     }));
 
+    // Bob has to know the replicant before he leaves. Once Alice is gone, nobody else could
+    // tell him about it.
+    assert!(wait_until(Duration::from_secs(8), || {
+        b_node
+            .changes()
+            .workspace_state()
+            .is_some_and(|ws| ws.route_key(&rep_pk.pin()).is_some())
+    }));
+
     // 4. Bob goes completely offline before Alice sends content!
     b_node.close();
     drop(b_node);

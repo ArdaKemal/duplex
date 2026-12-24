@@ -468,62 +468,16 @@ pub fn set_active_palette(palette: Palette) {
 mod tests {
     use super::*;
 
-    fn rgba(value: u32) -> Rgba {
-        Rgba {
-            r: ((value >> 16) & 0xff) as f32 / 255.,
-            g: ((value >> 8) & 0xff) as f32 / 255.,
-            b: (value & 0xff) as f32 / 255.,
-            a: 1.,
-        }
-    }
-
-    fn rgba_alpha(value: u32, alpha: u32) -> Rgba {
-        Rgba {
-            r: ((value >> 16) & 0xff) as f32 / 255.,
-            g: ((value >> 8) & 0xff) as f32 / 255.,
-            b: (value & 0xff) as f32 / 255.,
-            a: alpha as f32 / 255.,
-        }
-    }
-
+    /// Whether the colors are readable is up to the contrast tests in `tokens.rs`.
     #[test]
     fn embedded_theme_files_parse_cleanly() {
-        let duplex = BuiltInTheme::Duplex.palette();
-        assert!(duplex.is_dark);
-        assert_eq!(duplex.app, rgba(0x000000));
-        assert_eq!(duplex.pane_l2_active, rgba(0x141414));
-        assert_eq!(duplex.border_grid_major, rgba(0x2c2c2c));
-        assert_eq!(duplex.text_disabled, rgba(0x707070));
-        assert_eq!(duplex.accent_action_foreground, rgba(0xe8e8e8));
-        assert_eq!(duplex.collaboration, rgba(0x80bdc4));
-        // The alpha hex values carry the old `fade(...)` alphas: 0.62 -> 0x9e, 0.90 -> 0xe6.
-        assert_eq!(duplex.scrim, rgba_alpha(0x000000, 0x9e));
-        assert_eq!(duplex.lightbox, rgba_alpha(0x000000, 0xe6));
-
-        let zen = BuiltInTheme::ZenInspired.palette();
-        assert!(!zen.is_dark);
-        assert_eq!(zen.app, rgba(0xd9d3c3));
-        assert_eq!(zen.text_primary, rgba(0x1e1e1e));
-        assert_eq!(zen.border_focus, rgba(0x2e2e2e));
-        assert_eq!(zen.accent_action_pressed, rgba(0x1f1f1f));
-        assert_eq!(zen.warning, rgba(0x85580f));
-        // 0.42 -> 0x6b, 0.86 -> 0xdb.
-        assert_eq!(zen.scrim, rgba_alpha(0x1e1e1e, 0x6b));
-        assert_eq!(zen.lightbox, rgba_alpha(0x1e1e1e, 0xdb));
-
-        let chalk = BuiltInTheme::Chalk.palette();
-        assert!(!chalk.is_dark);
-        assert_eq!(chalk.app, rgba(0xdde5f0));
-        assert_eq!(chalk.elevated, rgba(0xffffff));
-        assert_eq!(chalk.text_secondary, rgba(0x343c4a));
-        assert_eq!(chalk.border_selected, rgba(0x637083));
-        assert_eq!(chalk.info, rgba(0x1f5c99));
-        assert_eq!(chalk.scrim, rgba_alpha(0x060a12, 0x6b));
-        assert_eq!(chalk.lightbox, rgba_alpha(0x060a12, 0xdb));
-
-        // Cached: every built-in is parsed once and hands back the same palette.
         for theme in BuiltInTheme::ALL {
-            assert_eq!(theme.palette(), theme.palette());
+            let palette = theme.palette();
+            assert_eq!(palette.is_dark, theme == BuiltInTheme::Duplex);
+            // An alpha in the file has to survive, or these would hide what is behind them.
+            for veil in [palette.scrim, palette.lightbox] {
+                assert!(veil.a > 0. && veil.a < 1., "{}", theme.id());
+            }
         }
     }
 

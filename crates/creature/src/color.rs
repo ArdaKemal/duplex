@@ -188,10 +188,38 @@ mod tests {
         assert_eq!(oklch(0.0, 0.0, 0.0), Rgb { r: 0, g: 0, b: 0 });
     }
 
+    /// The way back, to lightness, chroma and hue.
+    fn measured(rgb: Rgb) -> (f32, f32, f32) {
+        let [r, g, b] = [rgb.r, rgb.g, rgb.b].map(|v| {
+            let v = f32::from(v) / 255.0;
+            if v <= 0.040_45 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        let l = (0.412_221_47 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
+        let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
+        let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
+        let x = 1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s;
+        let y = 0.025_904_04 * l + 0.782_771_77 * m - 0.808_675_77 * s;
+        (
+            0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s,
+            x.hypot(y),
+            wrap(y.atan2(x).to_degrees()),
+        )
+    }
+
     #[test]
     fn out_of_gamut_chroma_is_reduced_not_clipped() {
-        // Very high chroma blue cannot exist in sRGB; the result must still be a blue.
-        let c = oklch(0.6, 0.5, 265.0);
-        assert!(c.b > c.r && c.b > c.g, "{c:?}");
+        for hue in (0..360).step_by(15).map(|h| h as f32) {
+            // No hue has this much chroma in sRGB. Clipping would shift the other two.
+            let color = oklch(0.6, 0.5, hue);
+            let (l, c, h) = measured(color);
+            let off = (h - hue).abs();
+            assert!((l - 0.6).abs() < 0.01, "{hue}: {color:?} has lightness {l}");
+            assert!(off.min(360.0 - off) < 2.0, "{hue}: {color:?} has hue {h}");
+            assert!(c > 0.05 && c < 0.4, "{hue}: {color:?} has chroma {c}");
+        }
     }
 }

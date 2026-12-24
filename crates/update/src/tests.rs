@@ -180,7 +180,7 @@ fn single_binary_extraction_from_zip_and_tar_gz() {
 #[test]
 fn dev_build_detection() {
     let cap = install::detect_capability_for(
-        std::path::Path::new("C:\\repo\\target\\release\\Duplex.exe"),
+        &std::path::Path::new("repo").join("target").join("release").join("Duplex"),
         false,
     );
     assert_eq!(cap, InstallCapability::DevBuild);

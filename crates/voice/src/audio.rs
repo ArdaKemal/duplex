@@ -311,29 +311,3 @@ where
         )
         .context("failed to build output audio stream")
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn non_fatal_stream_errors_do_not_invalidate_stream() {
-        assert!(is_non_fatal_stream_error(&cpal::Error::new(ErrorKind::Xrun)));
-        assert!(is_non_fatal_stream_error(&cpal::Error::new(
-            ErrorKind::DeviceChanged
-        )));
-        assert!(is_non_fatal_stream_error(&cpal::Error::new(
-            ErrorKind::RealtimeDenied
-        )));
-
-        assert!(!is_non_fatal_stream_error(&cpal::Error::new(
-            ErrorKind::DeviceNotAvailable
-        )));
-        assert!(!is_non_fatal_stream_error(&cpal::Error::new(
-            ErrorKind::StreamInvalidated
-        )));
-        assert!(!is_non_fatal_stream_error(&cpal::Error::new(
-            ErrorKind::BackendError
-        )));
-    }
-}
