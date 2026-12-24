@@ -103,14 +103,19 @@ impl Node {
         reader: &mut WorkspaceStore,
         mut send: SendStream,
         mut recv: RecvStream,
-        peer: PeerId,
+        pin: Pin,
         mut after: i64,
         mut frontier: Frontier,
     ) -> Result<()> {
+        let peer = peer_id(&pin);
         let root = frontier.root;
         let outgoing = async move {
             loop {
                 let wake = self.changes.revisions.listen();
+                // The connection outlives a removal until the peer has read about it.
+                if !self.gov.is_trusted(&pin) {
+                    return std::future::pending().await;
+                }
                 let mut work = false;
                 // Interleave local work with bounded catch-up batches for other authors.
                 for _ in 0..32 {

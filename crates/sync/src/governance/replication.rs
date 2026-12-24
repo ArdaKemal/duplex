@@ -130,6 +130,7 @@ impl Node {
 
     pub(crate) async fn sync_governance(
         self: &Arc<Self>,
+        connection: &Connection,
         pin: Pin,
         mut sent: Vec<Checkpoint>,
         mut send: SendStream,
@@ -154,11 +155,13 @@ impl Node {
                 if !authorized {
                     if chunk.is_empty() {
                         let _ = send.finish();
+                        // Closing discards what the peer received but did not read yet,
+                        // so it is the peer that hangs up, once it knows.
                         let _ = crate::wire::with_timeout(
                             Duration::from_secs(2),
                             "Revocation flush timed out",
                             async {
-                                let _ = send.stopped().await;
+                                connection.closed().await;
                                 Ok(())
                             },
                         )
@@ -177,7 +180,13 @@ impl Node {
             loop {
                 let batch = read_batch(&mut recv).await?;
                 ensure!(!batch.is_empty(), "Empty governance delta");
-                self.receive_events(pin, batch, &mut db)?;
+                if let Err(e) = self.receive_events(pin, batch, &mut db)
+                    && self.gov.is_trusted(&pin)
+                {
+                    return Err(e);
+                }
+                // What crossed paths with a removal is refused, but the peer still has to
+                // hear of the removal.
             }
         };
         future::race(transmit, receive).await

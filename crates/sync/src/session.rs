@@ -235,7 +235,7 @@ impl Node {
         self.send_initial_activity(connection).await;
         let (cursor, output, input, frontier) = governance;
         let replication =
-            self.replicate(&mut writer, &mut reader, send, recv, peer, after, frontier);
+            self.replicate(&mut writer, &mut reader, send, recv, pin, after, frontier);
         let sync = future::race(
             future::race(
                 self.serve_files(connection),
@@ -243,7 +243,11 @@ impl Node {
             ),
             replication,
         );
-        let result = future::race(sync, self.sync_governance(pin, cursor, output, input)).await;
+        let result = future::race(
+            sync,
+            self.sync_governance(connection, pin, cursor, output, input),
+        )
+        .await;
         if !self.gov.is_trusted(&pin) {
             connection.close(403u32.into(), b"removed");
         }
