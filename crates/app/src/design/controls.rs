@@ -27,6 +27,23 @@ pub fn line() -> Div {
     div().flex().items_center().gap_2()
 }
 
+/// What follows the pointer while something is dragged to another place.
+pub fn drag_label(symbol: impl IntoElement, title: SharedString) -> Div {
+    line()
+        .max_w(px(228.))
+        .h(px(metric::ROW))
+        .px_3()
+        .rounded(radius::NAV)
+        .bg(surface::popover())
+        .border_1()
+        .border_color(border::strong())
+        .shadow(floating_shadow())
+        .type_style(Type::Label)
+        .text_color(text::primary())
+        .child(symbol)
+        .child(div().min_w_0().truncate().child(title))
+}
+
 pub fn divider_vertical() -> Div {
     div().flex_none().w(px(1.)).h(px(16.)).bg(border::default())
 }

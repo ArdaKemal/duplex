@@ -414,14 +414,14 @@ impl View {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.change_pins(window, cx, move |db| db.move_pin(id, place));
+        self.share_change(window, cx, move |db| db.move_pin(id, place));
     }
 
     /// Takes a pin down for everyone. Only a note would be lost by that, so it asks first.
     pub fn unpin(&mut self, id: PinId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pin) = self.sync.pin(id) else { return };
         if !matches!(pin.item, PinItem::Note(_)) {
-            self.change_pins(window, cx, move |db| db.remove_pin(id));
+            self.share_change(window, cx, move |db| db.remove_pin(id));
             return;
         }
         confirm_alert(
@@ -431,33 +431,7 @@ impl View {
             None,
             "Delete",
             true,
-            move |v, w, cx| v.change_pins(w, cx, move |db| db.remove_pin(id)),
-        );
-    }
-
-    fn change_pins(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        change: impl FnOnce(&mut Chat) -> duplex_chat::Result<bool> + Send + 'static,
-    ) {
-        let changes = self.changes.clone();
-        self.with_db(
-            window,
-            cx,
-            move |db| {
-                let changed = change(db)?;
-                if changed {
-                    changes.wake();
-                }
-                duplex_chat::Result::Ok(())
-            },
-            |this, changed, window, cx| {
-                if let Err(e) = changed {
-                    this.error = Some(e.to_string());
-                }
-                this.run(Command::Refresh, window, cx);
-            },
+            move |v, w, cx| v.share_change(w, cx, move |db| db.remove_pin(id)),
         );
     }
 }

@@ -2,6 +2,7 @@ mod governance;
 pub mod images;
 mod ledger;
 mod merge;
+mod order;
 mod pins;
 mod projects;
 mod reconcile;
@@ -163,6 +164,7 @@ impl WorkspaceStore {
             public: peer,
         };
         store.ensure_pins()?;
+        store.ensure_project_positions()?;
         Ok(store)
     }
 
@@ -218,6 +220,7 @@ impl WorkspaceStore {
             public: peer,
         };
         store.ensure_pins()?;
+        store.ensure_project_positions()?;
         store.ensure_project_folders()?;
         Ok(store)
     }

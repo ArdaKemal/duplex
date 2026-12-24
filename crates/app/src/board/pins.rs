@@ -18,19 +18,7 @@ struct PinDrag {
 
 impl Render for PinDrag {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        line()
-            .max_w(px(228.))
-            .h(px(32.))
-            .px_3()
-            .rounded(radius::NAV)
-            .bg(surface::popover())
-            .border_1()
-            .border_color(border::strong())
-            .shadow(floating_shadow())
-            .type_style(Type::Label)
-            .text_color(text::primary())
-            .child(icon(ICON_PIN).small().color(text::muted()))
-            .child(div().min_w_0().truncate().child(self.title.clone()))
+        drag_label(icon(ICON_PIN).small().color(text::muted()), self.title.clone())
     }
 }
 

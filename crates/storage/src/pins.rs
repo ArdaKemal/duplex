@@ -3,21 +3,18 @@
 //! A pin is replicated as a whole: the latest version of it wins, and once it was unpinned
 //! nothing brings it back. The journal only names the pin, so no outdated text is kept.
 
+use super::order::{GAP, between};
 use super::projects::next_stamp;
-use super::replication::SignedChange;
 use super::{ChatImage, Error, Result, WorkspaceStore};
 use duplex_core::{ChannelId, MessageId, PeerId, PinId, ProjectId, Uuid};
 use rusqlite::{
     Connection, OptionalExtension, Transaction, TransactionBehavior::Immediate, params,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 
 pub const MAX_NOTE_BYTES: usize = 8 * 1024;
 pub const MAX_WHY_BYTES: usize = 512;
 const MAX_NAME_BYTES: usize = 4096;
-/// Room between neighbors, so a pin can move without touching any other.
-const GAP: i64 = 1 << 32;
 /// Characters of a pinned message to load. The rest is a click away.
 const EXCERPT: i64 = 600;
 
@@ -184,17 +181,6 @@ impl PinRecord {
             ])?;
         Ok(written != 0)
     }
-}
-
-/// Where a pin goes between two neighbors, if there is room.
-fn between(before: Option<i64>, after: Option<i64>) -> Option<i64> {
-    let position = match (before, after) {
-        (None, None) => 0,
-        (None, Some(after)) => after.saturating_sub(GAP),
-        (Some(before), None) => before.saturating_add(GAP),
-        (Some(before), Some(after)) => ((before as i128 + after as i128).div_euclid(2)) as i64,
-    };
-    (before.is_none_or(|b| b < position) && after.is_none_or(|a| position < a)).then_some(position)
 }
 
 /// The pins of one scope in the order that everyone sees.
@@ -401,18 +387,18 @@ impl WorkspaceStore {
     /// Adds the table to databases from before there were pins. Versions without them kept
     /// the signed changes they could not read, so whatever was pinned meanwhile is in there.
     pub(crate) fn ensure_pins(&self) -> Result<()> {
-        let exists = |db: &Connection, table: &str| {
+        let exists = |db: &Connection| {
             db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?)",
-                [table],
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='pins')",
+                [],
                 |r| r.get::<_, bool>(0),
             )
         };
-        if exists(&self.db, "pins")? {
+        if exists(&self.db)? {
             return Ok(());
         }
         let tx = Transaction::new_unchecked(&self.db, Immediate)?;
-        if exists(&tx, "pins")? {
+        if exists(&tx)? {
             return Ok(());
         }
         tx.execute_batch(
@@ -427,71 +413,13 @@ impl WorkspaceStore {
              );
              CREATE INDEX pins_by_hash ON pins(hash) WHERE hash IS NOT NULL;",
         )?;
-        if exists(&tx, "forwarded")? {
-            self.replay_pins(&tx)?;
-        }
+        self.replay(&tx, "\"pin\":{", |change, project| {
+            match change.pin.map(|pin| pin.store(&tx, project)) {
+                Some(Err(Error::Invalid)) | Some(Ok(_)) | None => Ok(()),
+                Some(Err(e)) => Err(e),
+            }
+        })?;
         tx.commit()?;
-        Ok(())
-    }
-
-    fn replay_pins(&self, tx: &Transaction<'_>) -> Result<()> {
-        let Some(ledger) = self.stored_governance()? else {
-            return Ok(());
-        };
-        let Some(genesis) = ledger.events().first().map(|event| event.hash) else {
-            return Ok(());
-        };
-        let mut stmt = tx.prepare(
-            "SELECT peer,revision,slot_signature,payload,signature FROM forwarded
-             WHERE payload IS NOT NULL AND signature IS NOT NULL
-               AND (instr(payload,CAST('\"pin\":{' AS BLOB))
-                 OR instr(payload,CAST('\"project_rename_from\":\"' AS BLOB)))
-             ORDER BY peer,revision DESC",
-        )?;
-        let mut rows = stmt.query([])?;
-        // What a project of that name is called now, going back in time through one journal.
-        let mut names: HashMap<String, String> = HashMap::new();
-        let mut journal = None;
-        while let Some(row) = rows.next()? {
-            let peer = PeerId(row.get(0)?);
-            if journal.replace(peer) != Some(peer) {
-                names.clear();
-            }
-            let Some(author) = ledger.state().device_for_peer(peer) else {
-                continue;
-            };
-            let envelope =
-                SignedChange::stored(author, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?);
-            let Ok(mut change) = envelope.verify(&genesis) else {
-                continue;
-            };
-            let project = change.project.take().map(|name| {
-                let now = names.get(&name).unwrap_or(&name).clone();
-                if let Some(old) = change.project_rename_from.take() {
-                    names.insert(old, now.clone());
-                }
-                now
-            });
-            let Some(pin) = change.pin else { continue };
-            let project = match project {
-                Some(name) => {
-                    let found = tx
-                        .query_row("SELECT id FROM projects WHERE name=?", [name], |r| {
-                            r.get::<_, Uuid>(0)
-                        })
-                        .optional()?;
-                    if found.is_none() {
-                        continue;
-                    }
-                    found
-                }
-                None => None,
-            };
-            match pin.store(tx, project) {
-                Ok(_) | Err(Error::Invalid) => {}
-                Err(e) => return Err(e),
-            }
-        }
         Ok(())
     }
 }
@@ -508,20 +436,7 @@ impl Pin {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn positions_leave_room_or_say_there_is_none() {
-        assert_eq!(between(None, None), Some(0));
-        assert_eq!(between(None, Some(0)), Some(-GAP));
-        assert_eq!(between(Some(0), None), Some(GAP));
-        assert_eq!(between(Some(0), Some(10)), Some(5));
-        assert_eq!(between(Some(-3), Some(-1)), Some(-2));
-        assert_eq!(between(Some(4), Some(5)), None);
-        assert_eq!(between(Some(4), Some(4)), None);
-        assert_eq!(between(None, Some(i64::MIN)), None);
-        assert_eq!(between(Some(i64::MAX), None), None);
-        assert_eq!(between(Some(i64::MIN), Some(i64::MAX)), Some(-1));
-    }
+    use crate::replication::SignedChange;
 
     #[test]
     fn pins_that_an_older_version_could_not_read_are_found_after_updating() -> anyhow::Result<()> {

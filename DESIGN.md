@@ -124,6 +124,7 @@ Build hierarchy with weight and color before size.
 
 ## Workspace gallery
 
+- Projects are arranged by dragging them in the sidebar, and nowhere else. The order is shared, and the board and other lists follow it. A line marks where the row will go. New projects come last.
 - The sidebar profile pairs the display name with the current workspace below an inset divider. Settings has its own control.
 - Use two columns at standard widths and three from 1080 px. Cards show a workspace identity, account and role, project or channel preview, and counts. Use a check and “Current” for the active workspace.
 - Escape returns to the previous view. Switching preserves open editors, drafts and pane positions per workspace.

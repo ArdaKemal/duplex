@@ -326,6 +326,17 @@ pub fn floating_shadow() -> Vec<BoxShadow> {
     }
 }
 
+/// A line on the edge of a row where something dragged over it would go.
+pub fn drop_line(below: bool) -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: accent::base().into(),
+        offset: point(px(0.), px(if below { -2. } else { 2. })),
+        blur_radius: px(0.),
+        spread_radius: px(0.),
+        inset: true,
+    }]
+}
+
 fn shadow(drop: f32, blur: f32, alpha: f32) -> BoxShadow {
     BoxShadow {
         color: hsla(0., 0., 0., alpha),

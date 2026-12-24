@@ -1,7 +1,8 @@
+mod replay;
 mod signed;
 use super::ledger::Ledger;
 use super::pins::PinRecord;
-use super::{Error, ProjectFileRecord, Result, WorkspaceStore, required};
+use super::{Error, ProjectFileRecord, Result, WorkspaceStore, order, required};
 use duplex_core::PeerId;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -33,8 +34,10 @@ pub struct Change {
     file: Option<ProjectFileRecord>,
     #[serde(default)]
     pub(crate) pin: Option<PinRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) project_position: Option<i64>,
     #[serde(default)]
-    stamp: i64,
+    pub(crate) stamp: i64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -72,6 +75,22 @@ impl Record {
                 })
             })
     }
+}
+
+/// The project that was once called `old`, if none is now.
+fn renamed_project(tx: &Connection, old: &str) -> rusqlite::Result<Option<(Uuid, String)>> {
+    tx.query_row(
+        "SELECT p.id,p.name FROM meta_changes mc
+         JOIN changes x ON x.revision=mc.revision
+         JOIN channels c ON c.id=x.channel
+         JOIN projects p ON p.id=c.project
+         WHERE mc.kind='project_name' AND mc.payload=?1 COLLATE NOCASE
+           AND NOT EXISTS(SELECT 1 FROM projects WHERE name=?1)
+         ORDER BY mc.revision DESC LIMIT 1",
+        [old],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
 }
 
 impl WorkspaceStore {
@@ -132,6 +151,7 @@ impl WorkspaceStore {
                 let mut project_deleted = None;
                 let mut file = None;
                 let mut pin = None;
+                let mut project_position = None;
                 if let (Some(kind), Some(payload)) = (kind.as_deref(), payload.as_deref()) {
                     match kind {
                         "workspace" => workspace_name = serde_json::from_str(payload).ok(),
@@ -140,6 +160,7 @@ impl WorkspaceStore {
                         "channel_name" => channel_rename_from = Some(payload.to_owned()),
                         "channel_deleted" => channel_deleted = serde_json::from_str(payload).ok(),
                         "project" => project_deleted = serde_json::from_str(payload).ok(),
+                        "project_position" => project_position = payload.parse().ok(),
                         "file" => {
                             file = serde_json::from_str(payload).ok();
                             if let Some(file) = file.as_mut() {
@@ -172,6 +193,7 @@ impl WorkspaceStore {
                     project_deleted,
                     file,
                     pin,
+                    project_position,
                     stamp: r.get::<_, Option<i64>>(7)?.unwrap_or(0),
                 })
             })
@@ -186,7 +208,7 @@ impl WorkspaceStore {
     fn apply_inner(
         &mut self,
         peer: PeerId,
-        change: Change,
+        mut change: Change,
         signed: Option<&SignedChange>,
     ) -> Result<Option<bool>> {
         if peer == self.peer || peer == self.public {
@@ -219,6 +241,15 @@ impl WorkspaceStore {
             )?;
             tx.commit()?;
             return Ok(Some(false));
+        }
+        // Someone who had not heard of a rename moved the project under its old name. That
+        // must not bring the old name back as another project.
+        if change.project_position.is_some()
+            && let Some(old) = change.project.as_deref()
+            && let Some((_, now)) = renamed_project(&tx, old)?
+        {
+            change.channel.clone_from(&now);
+            change.project = Some(now);
         }
         let name = required(&change.channel)?;
         // A rename arrives under the new name, which this peer cannot resolve
@@ -437,6 +468,9 @@ impl WorkspaceStore {
         if let Some(mut pin) = change.pin {
             pin.rename_peer(self.public, self.peer);
             changed |= pin.store(&tx, project)?;
+        }
+        if let (Some(project), Some(position)) = (project, change.project_position) {
+            changed |= order::store(&tx, project, position, change.stamp)?;
         }
         tx.execute(
             "INSERT OR REPLACE INTO received VALUES(?,?)",

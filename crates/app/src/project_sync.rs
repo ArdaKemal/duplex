@@ -234,10 +234,13 @@ impl ProjectSync {
         self.projects.iter().find(|p| p.id == id)
     }
 
+    /// The open project, or else the first by name: which one that is must not depend on how
+    /// people arrange the projects.
     pub fn selected_project(&self) -> Option<&Project> {
+        let name = |p: &&Project| p.name.to_ascii_lowercase();
         self.selected
             .and_then(|id| self.project(id))
-            .or_else(|| self.projects.first())
+            .or_else(|| self.projects.iter().min_by_key(name))
     }
 
     pub fn suppressed(&self, project: ProjectId) -> Option<SuppressedWrites> {

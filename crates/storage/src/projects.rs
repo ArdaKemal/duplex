@@ -328,6 +328,7 @@ impl WorkspaceStore {
         Ok(())
     }
 
+    /// In the order that everyone sees. Projects that nobody moved yet come last, by name.
     pub fn projects(&self) -> Result<Vec<Project>> {
         let mut stmt = self.db.prepare(
             "SELECT p.id, p.name, IFNULL(m.badge, ''), s.root_dir, IFNULL(s.exclusions, '')
@@ -335,7 +336,7 @@ impl WorkspaceStore {
              LEFT JOIN project_meta m ON m.project = p.id
              LEFT JOIN project_settings s ON s.project = p.id
              WHERE IFNULL(m.deleted, 0) = 0
-             ORDER BY p.name",
+             ORDER BY m.position IS NULL, m.position, p.name",
         )?;
         let rows = stmt
             .query_map([], |r| {

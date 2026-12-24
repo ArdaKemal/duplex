@@ -6,7 +6,7 @@ use duplex_chat::PinItem;
 use std::{fs, path::Path};
 
 /// A window with the workspace that `fill` leaves behind.
-fn open<'a>(
+pub(super) fn open<'a>(
     app: &'a mut TestAppContext,
     dir: &Path,
     fill: impl FnOnce(&mut Chat),
@@ -44,7 +44,7 @@ fn note(text: &str) -> PinItem {
     PinItem::Note(text.into())
 }
 
-fn center(window: &mut VisualTestContext, selector: &'static str) -> Point<Pixels> {
+pub(super) fn center(window: &mut VisualTestContext, selector: &'static str) -> Point<Pixels> {
     let bounds = window.debug_bounds(selector);
     bounds.unwrap_or_else(|| panic!("Missing {selector}")).center()
 }

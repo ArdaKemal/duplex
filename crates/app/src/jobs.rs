@@ -19,6 +19,33 @@ impl View {
         });
     }
 
+    /// Changes something that peers should hear about, if `change` says that it did.
+    pub fn share_change(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Chat) -> duplex_chat::Result<bool> + Send + 'static,
+    ) {
+        let changes = self.changes.clone();
+        self.with_db(
+            window,
+            cx,
+            move |db| {
+                let changed = change(db)?;
+                if changed {
+                    changes.wake();
+                }
+                duplex_chat::Result::Ok(())
+            },
+            |this, changed, window, cx| {
+                if let Err(e) = changed {
+                    this.error = Some(e.to_string());
+                }
+                this.run(Command::Refresh, window, cx);
+            },
+        );
+    }
+
     /// For work that depends on what earlier jobs left behind. `job` may call `start` once.
     pub fn in_turn(
         &mut self,

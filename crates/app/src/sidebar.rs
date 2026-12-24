@@ -16,6 +16,21 @@ enum SidebarActive {
     Channel(ChannelId),
 }
 
+/// A project on its way to another place in the list.
+#[derive(Clone)]
+struct ProjectDrag {
+    id: ProjectId,
+    place: usize,
+    name: SharedString,
+}
+
+impl Render for ProjectDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let identity = project_identity(&self.name);
+        drag_label(icon(identity.icon).small().color(identity.color), self.name.clone())
+    }
+}
+
 impl View {
     fn sidebar_active(&self) -> SidebarActive {
         if self.screen == Screen::Settings {
@@ -165,8 +180,9 @@ impl View {
                     // Projects have only their default channel; any other
                     // project channel in storage is not listed.
                     .children(projects.iter().filter_map(|(place, c)| {
-                        let project = place.and_then(|i| self.sync.projects.get(i))?;
-                        Some(self.project_row(project, c, active_item, cx))
+                        let place = (*place)?;
+                        let project = self.sync.projects.get(place)?;
+                        Some(self.project_row(project, place, c, active_item, cx))
                     })),
             )
             .children(self.voice_bar(cx))
@@ -239,11 +255,17 @@ impl View {
     fn project_row(
         &self,
         project: &Project,
+        place: usize,
         channel: &Channel,
         active_item: SidebarActive,
         cx: &Context<Self>,
     ) -> AnyElement {
         let project_id = project.id;
+        let drag = ProjectDrag {
+            id: project_id,
+            place,
+            name: project.name.clone().into(),
+        };
         let view = cx.weak_entity();
         let key = project_id.0.as_u128() as u64;
         let active = active_item == SidebarActive::Project(project_id);
@@ -260,7 +282,21 @@ impl View {
                 .collect()
         };
         nav_item(("project", key), active)
+            .debug_selector(|| format!("project row {}", project.name))
             .on_click(cx.listener(move |v, _, w, cx| v.select_board_project(project_id, w, cx)))
+            .on_drag(drag, |drag, _, _, cx| {
+                let drag = drag.clone();
+                cx.new(|_| drag)
+            })
+            .can_drop(move |dragged, _, _| {
+                let drag = dragged.downcast_ref::<ProjectDrag>();
+                drag.is_some_and(|drag| drag.id != project_id)
+            })
+            .drag_over::<ProjectDrag>(move |s, drag, _, _| s.shadow(drop_line(drag.place < place)))
+            .on_drop(cx.listener(move |v, drag: &ProjectDrag, w, cx| {
+                let id = drag.id;
+                v.share_change(w, cx, move |db| db.move_project(id, project_id));
+            }))
             .child(icon(identity.icon).color(mix(identity.color, text::muted(), 0.4)))
             .child(
                 div()
