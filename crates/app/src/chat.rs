@@ -286,7 +286,9 @@ impl View {
         let (name, display) = self.member_names(author);
         let member = Member::new(author, self.member_identity(author), true, name);
         line()
-            .mt_4()
+            // Padding, not a margin: the scroll range leaves out the first
+            // child's margin, which hid the last message behind the composer.
+            .pt_4()
             .mb(px(2.))
             .gap_2()
             .child(avatar(&member, 28.))

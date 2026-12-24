@@ -340,3 +340,83 @@ fn wide_csv_table_scrolls_sideways_in_the_inspector(app: &mut TestAppContext) {
         "wide table must overflow sideways, range={range:?}"
     );
 }
+
+#[gpui::test]
+fn last_chat_message_clears_the_composer(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    app.update(|cx| {
+        gpui_component::init(cx);
+        design::apply_theme(None, dir.path(), None, None, cx);
+    });
+    let (folder, id) = storage::create(dir.path(), "Atria Sense", "Kemal").unwrap();
+    let mut db = Chat::open(folder.join(DATABASE)).unwrap();
+    let channel = db.channels().unwrap()[0].id;
+    for _ in 0..40 {
+        db.send(channel, "dağ", None, &[]).unwrap();
+    }
+    drop(db);
+    let data = storage::load(&folder, Some(id), app.background_executor.clone())
+        .unwrap()
+        .unwrap();
+    let mut view = None;
+    let (_, window) = app.add_window_view(|window, cx| {
+        let host = cx.new(|cx| {
+            let mut host = Workspaces::new(dir.path().to_owned(), Default::default(), cx);
+            let index = host.attach(data, window, cx);
+            host.active = Some(index);
+            view = Some(host.sessions[index].view.clone());
+            host
+        });
+        Root::new(host, window, cx)
+    });
+    let view = view.unwrap();
+    window.simulate_resize(size(px(900.), px(640.)));
+    // The first frame learns the scroll range, the next one scrolls to it.
+    for _ in 0..3 {
+        window.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.screen = Screen::Chat;
+                cx.notify();
+            })
+        });
+        window.run_until_parked();
+    }
+    let gap = window.read(|cx| {
+        let scroll = &view.read(cx).scroll;
+        assert!(scroll.max_offset().y > px(100.));
+        let last = scroll.bounds_for_item(scroll.children_count() - 1).unwrap();
+        scroll.bounds().bottom() - last.bottom() - scroll.offset().y
+    });
+    assert!(gap >= px(11.), "last message is cut off, gap={gap:?}");
+}
+
+#[gpui::test]
+fn toasts_keep_clear_of_the_toolbar_and_the_window_edge(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    app.update(|cx| {
+        gpui_component::init(cx);
+        design::apply_theme(None, dir.path(), None, None, cx);
+    });
+    let mut toasts = None;
+    let (_, window) = app.add_window_view(|window, cx| {
+        let host = cx.new(|cx| Workspaces::new(dir.path().to_owned(), Default::default(), cx));
+        toasts = Some(host.read(cx).toasts.clone());
+        Root::new(host, window, cx)
+    });
+    let (width, height) = MIN_WINDOW;
+    window.simulate_resize(size(px(width), px(height)));
+    window.update(|_, cx| {
+        toasts.unwrap().update(cx, |toasts, cx| {
+            for i in 0..4 {
+                toasts.show(&format!("Kemal {i}"), &"a long message ".repeat(20), cx);
+            }
+        })
+    });
+    window.run_until_parked();
+    let bounds = window.debug_bounds("toasts").unwrap();
+    let inset = panes::TRAY_INSET + 20.;
+    assert_eq!(bounds.top(), px(design::metric::TOOLBAR + inset));
+    assert_eq!(bounds.right(), px(width - inset));
+    assert!(bounds.left() > px(inset));
+    assert!(bounds.bottom() < px(height), "{bounds:?}");
+}

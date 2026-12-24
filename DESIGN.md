@@ -111,6 +111,7 @@ Build hierarchy with weight and color before size.
 - Every person is their bot. An avatar is the bot's head on a rounded tile tinted with its body color, and that body color is the person's color for cursors and selections. Bots come from the account identity, never a device, so all of a person's devices look the same. Paint bots only with `bot_sprite`, which keeps every pixel on whole device pixels; never scale them as images.
 - Members are avatars, active people first. People who are away are gray. Overflow folds into `+N`, and the tooltip lists everyone. Project cards, sidebar project rows and the project pane toolbar show only people currently inside the project.
 - Project identity colors are independent of selection and of semantic colors.
+- Toasts are 400 px wide, 20 px below the main toolbar and 20 px in from the pane edge, with Project titles and Body text.
 - Use a short contact shadow under nodes and composers. Reserve wider shadows for floating menus, dialogs and the lightbox. Keep panes and gallery cards flat.
 - Use the shared shade helper for subtle vertical lighting. Avoid glass, glow and large pills.
 

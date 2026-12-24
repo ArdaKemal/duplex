@@ -12,6 +12,10 @@ use std::time::Duration;
 
 const SYSTEM_TAG_PREFIX: &str = "duplex/";
 const MAX_VISIBLE_TOASTS: usize = 4;
+const TOAST_WIDTH: f32 = 400.;
+/// Space between a toast and the edges of the pane it floats over, the same as a
+/// toolbar's own margin so it lines up with the toolbar's last button.
+const TOAST_MARGIN: f32 = 20.;
 const MAX_SYSTEM_CALLBACKS: usize = 64;
 const TOAST_LIFETIME: Duration = Duration::from_secs(5);
 const TOAST_RESUME_GRACE: Duration = Duration::from_secs(2);
@@ -349,6 +353,12 @@ impl ToastCenter {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn show(&mut self, title: &str, body: &str, cx: &mut Context<Self>) {
+        let (title, body) = (title.to_owned(), body.to_owned());
+        self.push(title.clone(), ICON_CHAT, ToastTone::Info, title, body, None, cx);
+    }
+
     fn push(
         &mut self,
         tag: String,
@@ -451,11 +461,11 @@ impl Render for ToastCenter {
                 .border_1()
                 .border_color(border::default())
                 .shadow(floating_shadow())
-                .px_3()
-                .py(px(10.))
+                .px_4()
+                .py_3()
                 .flex()
                 .items_start()
-                .gap(px(10.))
+                .gap_3()
                 .on_hover(cx.listener(move |this, hovered, _, cx| {
                     this.set_hovered(id, *hovered, cx);
                 }))
@@ -485,7 +495,7 @@ impl Render for ToastCenter {
                 div()
                     .pt(px(2.))
                     .flex_none()
-                    .child(icon(item.glyph).small().color(item.tone.color())),
+                    .child(icon(item.glyph).color(item.tone.color())),
             )
             .child(
                 div()
@@ -496,7 +506,7 @@ impl Render for ToastCenter {
                     .gap(px(2.))
                     .child(
                         div()
-                            .type_style(Type::Nav)
+                            .type_style(Type::Project)
                             .text_color(text::primary())
                             .truncate()
                             .child(item.title.clone()),
@@ -504,7 +514,7 @@ impl Render for ToastCenter {
                     .when(has_body, |d| {
                         d.child(
                             div()
-                                .type_style(Type::Meta)
+                                .type_style(Type::Body)
                                 .text_color(text::secondary())
                                 .line_clamp(2)
                                 .overflow_hidden()
@@ -514,6 +524,8 @@ impl Render for ToastCenter {
             )
             .child(
                 icon_button_small(("duplex-toast-close", id), ICON_CLOSE, "Dismiss", Paint::quiet())
+                    // Centers the button on the title's line.
+                    .mt(px(-2.))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
@@ -527,10 +539,11 @@ impl Render for ToastCenter {
         deferred(
             div()
                 .id("duplex-toast-layer")
+                .debug_selector(|| "toasts".into())
                 .absolute()
-                .top(px(58.))
-                .right(px(16.))
-                .w(px(340.))
+                .top(px(crate::panes::TRAY_INSET + metric::TOOLBAR + TOAST_MARGIN))
+                .right(px(crate::panes::TRAY_INSET + TOAST_MARGIN))
+                .w(px(TOAST_WIDTH))
                 .flex()
                 .flex_col()
                 .gap_2()
