@@ -12,6 +12,7 @@ A black workspace with charcoal panels and graphite controls. Reserve color for 
 | [`status.rs`](crates/app/src/design/status.rs) | Sync states: icon, color and label |
 | [`identity.rs`](crates/app/src/design/identity.rs) | Project icon and color, derived from the project name |
 | [`avatar.rs`](crates/app/src/design/avatar.rs) | Avatars and overlapping member stacks |
+| [`bot.rs`](crates/app/src/design/bot.rs) | Each person's pixel bot and identity color, from `duplex-creature` |
 | [`theme.rs`](crates/app/src/design/theme.rs) | Fonts, custom TOML theme discovery, and the active palette projected onto gpui-component |
 
 ## Themes
@@ -23,7 +24,7 @@ Themes are defined in TOML using the same schema for built-in and custom palette
 - **Chalk** ([`chalk.toml`](crates/app/themes/chalk.toml)): cool blue-gray paper stage (`#F3F7FC`), bright paper sheets (`#F9FCFF`), and slate primary actions (`#101723`).
 - **Custom themes**: drop `.toml` files into the `themes` folder in Duplex's app data directory (`%LOCALAPPDATA%\Duplex` on Windows, `~/Library/Application Support/Duplex` on macOS, `$XDG_DATA_HOME/Duplex` or `~/.local/share/Duplex` on Linux). Set `base = "duplex" | "zen-inspired" | "chalk"`, optional `mode = "dark" | "light"`, and override any keys under `[surface]`, `[border]`, `[text]`, `[accent]`, or `[semantic]`.
 
-All three built-in themes follow the same stepped surface elevation, quiet ink-like primary actions (`accent::action_foreground()` on `accent::action()`), and WCAG AA (>= 4.5:1) / primary action (>= 7:1) contrast guarantees. Light themes soften shadows and darken project/avatar hues so they stay legible on paper surfaces.
+All three built-in themes follow the same stepped surface elevation, quiet ink-like primary actions (`accent::action_foreground()` on `accent::action()`), and WCAG AA (>= 4.5:1) / primary action (>= 7:1) contrast guarantees. Light themes soften shadows and darken project hues so they stay legible on paper surfaces; bots carry their own deeper colors for paper.
 
 ## Colors
 
@@ -107,6 +108,7 @@ Build hierarchy with weight and color before size.
 - Add tooltips with `.tip(…)`. On a control, the tooltip stays closed once it has been pressed, so it never covers the dialog or menu it opened.
 - Destructive context-menu items (deletes and revokes) use `destructive_menu_item` (or `destructive_menu_item_disabled` when they can be disabled, so they mute instead of staying red), always sit last after a separator, and are colored with the semantic error token so they stand apart from the rest of the menu.
 - Status is a colored icon with plain text. Settled states recede, and only states that want attention color their label. No badges behind them.
+- Every person is their bot. An avatar is the bot's head on a rounded tile tinted with its body color, and that body color is the person's color for cursors and selections. Bots come from the account identity, never a device, so all of a person's devices look the same. Paint bots only with `bot_sprite`, which keeps every pixel on whole device pixels; never scale them as images.
 - Members are avatars, active people first. People who are away are gray. Overflow folds into `+N`, and the tooltip lists everyone. Project cards, sidebar project rows and the project pane toolbar show only people currently inside the project.
 - Project identity colors are independent of selection and of semantic colors.
 - Use a short contact shadow under nodes and composers. Reserve wider shadows for floating menus, dialogs and the lightbox. Keep panes and gallery cards flat.
@@ -127,9 +129,23 @@ Build hierarchy with weight and color before size.
 ## Users
 
 - Center the directory in an 800 px column. Use flat 64 px rows with a 36 px avatar or device icon, and hairlines between rows.
-- Use the same display initials and identity color in the directory and sidebar. Group presence and device details below the name. Keep roles and actions on the right.
+- Use the same bot and identity color in the directory and sidebar. Group presence and device details below the name. Keep roles and actions on the right.
 - Hover a member avatar or device icon to see its short ID.
 - Show the current route beside online peers. Use Direct, Relayed, or Direct + relay for a member with both kinds of connections.
+
+## Voice
+
+- Voice lives in workspace voice rooms, apart from chat channels and projects. The sidebar's Voice section lists them; every workspace has the Lounge.
+- A room is a full pixel-art scene painted on whole device pixels, like the bots, out to every corner of its pane. Scenery beyond the floor fills whatever the window leaves over.
+- The scene is the room's background, not a room of its own. The picture button in the toolbar changes it for everyone, because furniture decides where people can be.
+- Scenes live in `crates/rooms` with their own palette, the same in both themes; everything around them uses the usual tokens. Preview them with `cargo run -p duplex-rooms --example preview -- out.png`.
+- One floor tile holds one bot, and furniture lines up with the tiles. Couches, logs and cushions are seats. They face you or sideways, toward the fire or each other, and whoever sits there turns the same way and is drawn on top, in full view. Nobody can stand where furniture would hide them.
+- Fire, stars, steam and fireflies loop as one-color SVGs with `with_timed_transformation` at 12 fps, so they never re-render the app and hold still under reduced motion.
+- Nothing joins on its own. Before you join, the room sits behind a veil with everyone in it, and your bot waits on the doormat above the one primary Join button.
+- Once in, click a free tile or seat to go there; a see-through copy of your bot shows where you would land.
+- Names sit under the bots, or behind the back where seats line up one behind the other. Speaking brightens the name and makes the bot talk, bob and hop, each out of step with the others; a turned-off mic or speaker shows its icon in the error color. Bots move only while they talk, and under reduced motion only open their mouths.
+- Click someone else for a card with their volume and a mute for you alone. It applies to the person on all their devices, is remembered, and is never sent to anyone. Someone you silenced has a quiet speaker mark by their name, and their bot still talks.
+- Mute, deafen and leave float under the doormat. Elsewhere, the sidebar's call bar carries them.
 
 ## Vertical panes & project graph
 
@@ -160,4 +176,4 @@ Build hierarchy with weight and color before size.
 
 ## Motion
 
-Hover 110 ms, selection 140 ms, panels 180 ms, all eased and never bouncing. Transitions go through `gpui_base`, which honors the system's reduced-motion setting. Nothing animates while idle.
+Hover 110 ms, selection 140 ms, panels 180 ms, all eased and never bouncing. Transitions go through `gpui_base`, which honors the system's reduced-motion setting. Nothing animates while idle, except the scene of the voice room on screen.

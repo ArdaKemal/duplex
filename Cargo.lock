@@ -1648,9 +1648,11 @@ dependencies = [
  "duplex-agent",
  "duplex-chat",
  "duplex-core",
+ "duplex-creature",
  "duplex-files",
  "duplex-governance",
  "duplex-relay",
+ "duplex-rooms",
  "duplex-sync",
  "duplex-update",
  "duplex-voice",
@@ -1687,6 +1689,14 @@ name = "duplex-core"
 version = "0.2.0"
 dependencies = [
  "uuid",
+]
+
+[[package]]
+name = "duplex-creature"
+version = "0.2.0"
+dependencies = [
+ "blake3",
+ "png",
 ]
 
 [[package]]
@@ -1745,6 +1755,15 @@ dependencies = [
  "duplex-sync",
  "futures-lite",
  "tempfile",
+]
+
+[[package]]
+name = "duplex-rooms"
+version = "0.2.0"
+dependencies = [
+ "blake3",
+ "duplex-creature",
+ "png",
 ]
 
 [[package]]

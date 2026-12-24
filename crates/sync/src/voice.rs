@@ -26,14 +26,29 @@ pub fn voice_call_id(project: Option<&str>, channel: &str) -> [u8; 16] {
     h.finalize().as_bytes()[..16].try_into().unwrap()
 }
 
+/// The call identifier of a workspace voice room. Voice rooms are separate from chat
+/// channels, so they derive from their own context and never collide with
+/// [`voice_call_id`].
+pub fn voice_room_id(name: &str) -> [u8; 16] {
+    let mut h = blake3::Hasher::new_derive_key("duplex/voice/room/v1");
+    h.update(name.to_ascii_lowercase().as_bytes());
+    h.finalize().as_bytes()[..16].try_into().unwrap()
+}
+
 /// Reliable, ordered call control, postcard-encoded on a uni stream.
-/// `call` identifies the room (matching a `ChannelId` UUID).
+/// `call` identifies the room. New variants go last: older peers fail to decode
+/// them and drop the message instead of misreading it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum VoiceControl {
     Join { call: [u8; 16] },
     Leave { call: [u8; 16] },
     Mute { call: [u8; 16], on: bool },
     Deafen { call: [u8; 16], on: bool },
+    /// Where the sender stands in the room, in floor tiles.
+    Move { call: [u8; 16], x: u8, y: u8 },
+    /// The room's background, shared by everyone. `at` is when it was picked, in
+    /// milliseconds since the Unix epoch: the latest pick wins, on every peer.
+    Background { call: [u8; 16], scene: u8, at: u64 },
 }
 
 /// One received call control event, attributed to the sending peer.
@@ -176,7 +191,7 @@ impl Changes {
 
 #[cfg(test)]
 mod tests {
-    use super::voice_call_id;
+    use super::{VoiceControl, voice_call_id, voice_room_id};
 
     #[test]
     fn voice_call_id_is_deterministic_and_case_insensitive() {
@@ -196,5 +211,27 @@ mod tests {
             voice_call_id(Some("Alpha"), "chat"),
             voice_call_id(Some("Beta"), "chat")
         );
+    }
+
+    #[test]
+    fn voice_rooms_never_share_ids_with_channels() {
+        assert_eq!(voice_room_id("Lounge"), voice_room_id("lounge"));
+        assert_ne!(voice_room_id("General"), voice_call_id(None, "General"));
+        assert_ne!(voice_room_id("Lounge"), voice_room_id("Studio"));
+    }
+
+    #[test]
+    fn controls_round_trip_and_new_ones_append_to_the_wire_format() {
+        let call = voice_room_id("Lounge");
+        // Existing variants keep their tags, so older peers still read them.
+        assert_eq!(postcard::to_allocvec(&VoiceControl::Join { call }).unwrap()[0], 0);
+        for (tag, control) in [
+            (4, VoiceControl::Move { call, x: 3, y: 4 }),
+            (5, VoiceControl::Background { call, scene: 1, at: 1 << 41 }),
+        ] {
+            let bytes = postcard::to_allocvec(&control).unwrap();
+            assert_eq!(bytes[0], tag);
+            assert_eq!(postcard::from_bytes::<VoiceControl>(&bytes).unwrap(), control);
+        }
     }
 }

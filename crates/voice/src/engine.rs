@@ -115,6 +115,7 @@ enum Command {
     SetMuted(bool),
     SetDeafened(bool),
     SetPeerMuted(PeerId, bool),
+    SetPeerGain(PeerId, f32),
     RemovePeer(PeerId),
     SetInputDevice(Option<String>),
     SetOutputDevice(Option<String>),
@@ -230,6 +231,11 @@ impl VoiceEngine {
 
     pub fn set_peer_muted(&self, peer: PeerId, muted: bool) {
         let _ = self.control_tx.try_send(Command::SetPeerMuted(peer, muted));
+    }
+
+    /// How loud a peer plays here, `1.0` being as sent; see [`Mixer::set_peer_gain`].
+    pub fn set_peer_gain(&self, peer: PeerId, gain: f32) {
+        let _ = self.control_tx.try_send(Command::SetPeerGain(peer, gain));
     }
 
     pub fn remove_peer(&self, peer: PeerId) {
@@ -374,6 +380,7 @@ impl WorkerState {
             }
             Command::SetDeafened(d) => self.deafened = d,
             Command::SetPeerMuted(peer, m) => self.mixer.set_peer_muted(peer, m),
+            Command::SetPeerGain(peer, gain) => self.mixer.set_peer_gain(peer, gain),
             Command::RemovePeer(peer) => {
                 if self.mixer.remove_peer(peer) == Some(true) {
                     let _ = self.event_tx.try_send(VoiceEvent::Speaking {

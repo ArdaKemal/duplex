@@ -37,6 +37,8 @@ impl View {
         } else if e.keystroke.key == "escape" {
             if self.screen == Screen::Settings {
                 self.run(Command::ShowBoard, window, cx);
+            } else if self.screen == Screen::Voice && self.voice_room.close_panels() {
+                cx.notify();
             } else if self.images.lightbox.is_some() {
                 self.images.lightbox = None;
                 cx.notify();
@@ -119,6 +121,19 @@ impl Render for View {
                                 .border_color(border::pane_active())
                                 .child(self.chat_view(true, false, window, cx))
                                 .children(self.inspector_panel(cx)),
+                        ),
+                        Screen::Voice => main.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .min_h_0()
+                                .flex()
+                                .overflow_hidden()
+                                .rounded(radius::PANE)
+                                .bg(surface::workspace())
+                                .border_1()
+                                .border_color(border::pane_active())
+                                .child(self.voice_room_view(cx)),
                         ),
                         Screen::Settings => main.child(
                             div()

@@ -11,6 +11,7 @@ enum SidebarActive {
     Board,
     Users,
     Settings,
+    Voice,
     Project(ProjectId),
     Channel(ChannelId),
 }
@@ -22,6 +23,9 @@ impl View {
         }
         if self.screen == Screen::Users {
             return SidebarActive::Users;
+        }
+        if self.screen == Screen::Voice {
+            return SidebarActive::Voice;
         }
         if self.screen == Screen::Chat {
             return SidebarActive::Channel(self.target());
@@ -152,6 +156,8 @@ impl View {
                             .iter()
                             .map(|(_, c)| self.channel_row(c, active_item, cx)),
                     )
+                    .child(section_label_plain("Voice").mt_5())
+                    .child(self.voice_room_row(active_item, cx))
                     .child(
                         section_label("Projects", add("add-project", "New project", Kind::Project))
                             .mt_5(),
@@ -210,7 +216,6 @@ impl View {
         }
         let view = cx.weak_entity();
         let unread = self.notifications.unread_count(id);
-        let voice_count = self.voice_participant_count(id);
         let row = nav_item(("channel", id.0.as_u128() as u64), active)
             .on_click(cx.listener(move |v, _, w, cx| v.run(Command::Select(id), w, cx)))
             .child(nav_icon(ICON_HASH, active))
@@ -221,7 +226,6 @@ impl View {
                     .truncate()
                     .child(channel.name.clone()),
             )
-            .when(voice_count > 0, |row| row.child(voice_indicator(voice_count)))
             .when(unread > 0, |row| row.child(unread_indicator(unread)));
         // The workspace default keeps the name peers identify it by.
         if channel.is_default {
@@ -247,8 +251,7 @@ impl View {
         // Unread messages take the trailing slot over presence, so the
         // "who is working here" avatars give way to the count.
         let unread = self.notifications.unread_count(channel.id);
-        let voice_count = self.voice_participant_count(channel.id);
-        let others: Vec<Member> = if unread > 0 || voice_count > 0 {
+        let others: Vec<Member> = if unread > 0 {
             Vec::new()
         } else {
             self.project_members(project)
@@ -266,7 +269,6 @@ impl View {
                     .truncate()
                     .child(channel.name.clone()),
             )
-            .when(voice_count > 0, |row| row.child(voice_indicator(voice_count)))
             .when(unread > 0, |row| row.child(unread_indicator(unread)))
             .when(!others.is_empty(), |row| {
                 row.child(avatar_stack(
@@ -282,25 +284,28 @@ impl View {
             .into_any_element()
     }
 
+    /// The Lounge, with how many people are in it.
+    fn voice_room_row(&self, active_item: SidebarActive, cx: &Context<Self>) -> Control {
+        let active = active_item == SidebarActive::Voice;
+        let room = voice_room::lounge();
+        let count = self.voice.participant_count(room.call);
+        nav_item("nav-voice", active)
+            .on_click(cx.listener(|v, _, w, cx| v.run(Command::ShowVoice, w, cx)))
+            .child(nav_icon(ICON_HEADPHONES, active))
+            .child(div().flex_1().min_w_0().truncate().child(room.name))
+            .when(count > 0, |row| row.child(voice_indicator(count)))
+    }
+
+    /// The call you are in, while you are somewhere other than its room.
     fn voice_bar(&self, cx: &Context<Self>) -> Option<Div> {
+        if self.screen == Screen::Voice {
+            return None;
+        }
         let active_call = self.voice.active_call?;
-        let channel_id = active_call.channel;
-        let channel_name = self
-            .channels
-            .iter()
-            .find(|c| c.id == channel_id)
-            .map(|c| c.name.clone())
-            .unwrap_or_else(|| "Voice".to_owned());
+        let room_name = voice_room::lounge().name;
 
-        let (own_name, own_identity) = self
-            .changes
-            .local_member()
-            .map(|(uid, name)| (name, uid.peer_id()))
-            .unwrap_or_else(|| ("You".to_owned(), self.peer));
-
-        let mut participants: Vec<(PeerId, String, String, bool, bool, bool)> = vec![(
-            own_identity,
-            own_name,
+        let mut participants: Vec<(PeerId, String, bool, bool, bool)> = vec![(
+            self.member_identity(self.peer),
             "You".to_owned(),
             self.voice.local_speaking,
             self.voice.muted,
@@ -311,12 +316,9 @@ impl View {
                 room.iter().map(|(&p, &s)| (p, s)).collect();
             remote.sort_by_key(|(p, _)| p.0);
             for (peer, state) in remote {
-                let (name, display) = self.member_names(peer);
-                let label = name.unwrap_or_else(|| display.clone());
                 participants.push((
-                    peer,
-                    label,
-                    display,
+                    self.member_identity(peer),
+                    self.member_display_name(peer),
                     state.speaking,
                     state.muted,
                     state.deafened,
@@ -338,7 +340,7 @@ impl View {
             .pl(px(5.))
             .gap(px(2.))
             .children(participants.into_iter().take(MAX_SHOWN).enumerate().map(
-                |(i, (identity, label, display, speaking, muted, deafened))| {
+                |(i, (identity, display, speaking, muted, deafened))| {
                     let tip = if deafened {
                         format!("{display} (deafened)")
                     } else if muted {
@@ -363,7 +365,7 @@ impl View {
                         .border_color(ring_color)
                         .tip_with(move || SharedString::from(tip.clone()))
                         .child(
-                            profile_avatar(&label, identity, true, VOICE_AVATAR)
+                            bot_avatar(identity, true, VOICE_AVATAR)
                                 .when(muted || deafened, |d| d.opacity(0.55)),
                         )
                 },
@@ -378,44 +380,7 @@ impl View {
                 )
             });
 
-        let leave_btn = icon_button_with("voice-leave", ICON_PHONE_OFF, "Leave voice", Paint::danger())
-            .on_click(cx.listener(|v, _, _, cx| v.leave_voice(cx)));
-
-        let mute_btn = icon_button_with(
-            "voice-mute",
-            if self.voice.muted {
-                ICON_MIC_OFF
-            } else {
-                ICON_MIC
-            },
-            if self.voice.muted { "Unmute" } else { "Mute" },
-            if self.voice.muted {
-                Paint::tonal_danger()
-            } else {
-                Paint::quiet()
-            },
-        )
-        .on_click(cx.listener(|v, _, _, cx| v.toggle_voice_mute(cx)));
-
-        let deafen_btn = icon_button_with(
-            "voice-deafen",
-            if self.voice.deafened {
-                ICON_HEADPHONE_OFF
-            } else {
-                ICON_HEADPHONES
-            },
-            if self.voice.deafened {
-                "Undeafen"
-            } else {
-                "Deafen"
-            },
-            if self.voice.deafened {
-                Paint::tonal_danger()
-            } else {
-                Paint::quiet()
-            },
-        )
-        .on_click(cx.listener(|v, _, _, cx| v.toggle_voice_deafen(cx)));
+        let [mute_btn, deafen_btn, leave_btn] = self.voice_call_controls(cx);
 
         Some(
             div()
@@ -441,8 +406,8 @@ impl View {
                                 .px(px(6.))
                                 .gap_2()
                                 .rounded(radius::NAV)
-                                .on_click(cx.listener(move |v, _, w, cx| {
-                                    v.run(Command::Select(channel_id), w, cx);
+                                .on_click(cx.listener(|v, _, w, cx| {
+                                    v.run(Command::ShowVoice, w, cx);
                                 }))
                                 .child(icon(ICON_HEADPHONES).color(semantic::success()))
                                 .child(
@@ -452,7 +417,7 @@ impl View {
                                         .truncate()
                                         .type_style(Type::Nav)
                                         .text_color(text::primary())
-                                        .child(channel_name),
+                                        .child(room_name),
                                 ),
                         )
                         .child(leave_btn),
@@ -503,7 +468,7 @@ impl View {
                         v.stop_typing(cx);
                         cx.emit(workspaces::Request::Browse);
                     }))
-                    .child(profile_avatar(&own_name, identity, true, 32.))
+                    .child(bot_avatar(identity, true, 32.))
                     .child(
                         div()
                             .flex_1()
@@ -631,6 +596,11 @@ fn channel_menu(menu: PopupMenu, channel: ChannelId, view: &WeakEntity<View>) ->
 }
 
 fn section_label(label: &'static str, action: Control) -> Div {
+    section_label_plain(label).child(action)
+}
+
+/// A section heading without an action.
+fn section_label_plain(label: &'static str) -> Div {
     div()
         .flex()
         .flex_none()
@@ -641,5 +611,4 @@ fn section_label(label: &'static str, action: Control) -> Div {
         .type_style(Type::Label)
         .text_color(text::muted())
         .child(div().flex_1().child(label))
-        .child(action)
 }

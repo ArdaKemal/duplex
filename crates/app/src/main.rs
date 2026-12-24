@@ -33,6 +33,7 @@ mod sidebar;
 mod update;
 mod users;
 mod voice;
+mod voice_room;
 mod watching;
 mod workspaces;
 use duplex_chat::{Chat, Message};
@@ -49,6 +50,7 @@ pub enum Screen {
     Users,
     Chat,
     Settings,
+    Voice,
 }
 
 struct View {
@@ -87,6 +89,7 @@ struct View {
     workspace_id: Uuid,
     changes: duplex_sync::Changes,
     voice: voice::VoiceState,
+    voice_room: voice_room::VoiceRoomUi,
     notifications: notifications::Notifications,
     /// When each message was sent that has not been stored yet.
     sending: std::collections::VecDeque<std::time::Instant>,
@@ -210,6 +213,7 @@ impl View {
         let mut sync = project_sync::ProjectSync::new(snapshot, watch_tx, scan_tx);
         let watch_err = sync.sync_watchers();
         let agent_chat = agent_chat::AgentChatUi::new(workspace_id, &data_dir, window, cx);
+        let voice_room = voice_room::VoiceRoomUi::load(&data_dir, workspace_id);
         let mut view = Self {
             screen: Screen::Board,
             panes: panes::PaneState::default(),
@@ -219,6 +223,7 @@ impl View {
             conflicts: Default::default(),
             changes,
             voice: voice::VoiceState::default(),
+            voice_room,
             notifications,
             sending: Default::default(),
             scroll,

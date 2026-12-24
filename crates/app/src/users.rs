@@ -37,6 +37,33 @@ impl View {
         self.changes.member_summary(peer).map(|(_, name)| name)
     }
 
+    /// The account a device peer belongs to, which its bot and color are generated from.
+    /// Falls back to the device itself when governance does not know it.
+    pub(super) fn member_identity(&self, peer: PeerId) -> PeerId {
+        let summary = if peer == self.peer {
+            self.changes.local_member()
+        } else {
+            None
+        };
+        summary
+            .or_else(|| self.changes.member_summary(peer))
+            .map_or(peer, |(uid, _)| uid.peer_id())
+    }
+
+    /// A device peer as a [`Member`], with its account identity and real name resolved in one
+    /// governance lookup.
+    pub(super) fn member(&self, peer: PeerId, active: bool) -> Member {
+        let summary = if peer == self.peer {
+            self.changes.local_member()
+        } else {
+            None
+        };
+        match summary.or_else(|| self.changes.member_summary(peer)) {
+            Some((uid, name)) => Member::new(peer, uid.peer_id(), active, Some(name)),
+            None => Member::new(peer, peer, active, None),
+        }
+    }
+
     pub(super) fn member_display_name(&self, peer: PeerId) -> String {
         self.member_names(peer).1
     }
@@ -400,12 +427,7 @@ impl View {
                             .px_3()
                             .h(px(44.))
                             .when(i > 0, |row| row.border_t_1().border_color(border::subtle()))
-                            .child(profile_avatar(
-                                &req.display_name,
-                                pk.peer_id(),
-                                true,
-                                metric::AVATAR,
-                            ))
+                            .child(bot_avatar(pk.peer_id(), true, metric::AVATAR))
                             .child(
                                 div()
                                     .flex_1()
@@ -675,7 +697,7 @@ impl View {
             .group(group)
             .debug_selector(|| format!("member-row-{index}"))
             .child(
-                profile_avatar(&member.display_name, uid.peer_id(), online, 36.)
+                bot_avatar(uid.peer_id(), online, 36.)
                     .id(("member-avatar", key))
                     .tip_with(move || format!("{name} · Member ID {}", uid.short_id()).into()),
             )

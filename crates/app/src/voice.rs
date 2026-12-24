@@ -3,6 +3,7 @@
 //! on GPUI's background executor so the UI thread never blocks.
 
 use super::*;
+use duplex_rooms::Tile;
 use duplex_sync::VoiceControl;
 use duplex_voice::{InputLevelMonitor, VoiceConfig, VoiceEngine, VoiceEvent};
 use std::{
@@ -19,11 +20,12 @@ pub struct RemoteVoicePeer {
     pub muted: bool,
     pub deafened: bool,
     pub speaking: bool,
+    /// Where they said they stand, once they have.
+    pub tile: Option<Tile>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ActiveCall {
-    pub channel: ChannelId,
     pub call: [u8; 16],
 }
 
@@ -46,6 +48,8 @@ pub struct VoiceState {
     /// Peers we have already announced `Join` to for the current call.
     notified_peers: HashSet<PeerId>,
     event_task: Option<Task<()>>,
+    /// Where you last stood in each room, so rejoining puts you back there.
+    local_tiles: HashMap<[u8; 16], Tile>,
 }
 
 impl Default for VoiceState {
@@ -65,6 +69,7 @@ impl Default for VoiceState {
             targets: Arc::new(RwLock::new(Vec::new())),
             notified_peers: HashSet::new(),
             event_task: None,
+            local_tiles: HashMap::new(),
         }
     }
 }
@@ -76,16 +81,32 @@ impl VoiceState {
         remote + usize::from(self.active_call.is_some_and(|a| a.call == call))
     }
 
-    pub fn is_in_call(&self, channel: ChannelId) -> bool {
-        self.active_call.is_some_and(|a| a.channel == channel)
+    pub fn is_in_call(&self, call: [u8; 16]) -> bool {
+        self.active_call.is_some_and(|a| a.call == call)
+    }
+
+    /// Where you stand in the call you are in.
+    pub fn local_tile(&self) -> Option<Tile> {
+        self.local_tiles.get(&self.active_call?.call).copied()
+    }
+
+    /// Everyone else in the call you are in.
+    pub fn peers_in_call(&self) -> impl Iterator<Item = PeerId> + '_ {
+        self.active_call
+            .and_then(|active| self.rooms.get(&active.call))
+            .into_iter()
+            .flat_map(|room| room.keys().copied())
+    }
+
+    /// How loud a peer plays for you, `1.0` being as sent.
+    pub fn set_peer_gain(&self, peer: PeerId, gain: f32) {
+        if let Some(engine) = &self.engine {
+            engine.set_peer_gain(peer, gain);
+        }
     }
 
     fn refresh_targets(&self) {
-        let peers = self
-            .active_call
-            .and_then(|active| self.rooms.get(&active.call))
-            .map(|room| room.keys().copied().collect())
-            .unwrap_or_default();
+        let peers = self.peers_in_call().collect();
         if let Ok(mut guard) = self.targets.write() {
             *guard = peers;
         }
@@ -107,7 +128,7 @@ impl VoiceState {
     }
 }
 
-fn broadcast_voice(
+pub(crate) fn broadcast_voice(
     changes: duplex_sync::Changes,
     peers: Vec<PeerId>,
     controls: Vec<VoiceControl>,
@@ -131,43 +152,14 @@ fn broadcast_voice(
 }
 
 impl View {
-    pub(super) fn voice_call_id(&self, id: ChannelId) -> [u8; 16] {
-        let Some(channel) = self.channels.iter().find(|c| c.id == id) else {
-            return *id.0.as_bytes();
-        };
-        let project = match channel.project {
-            Some(pid) => {
-                let Some(project) = self.sync.projects.iter().find(|p| p.id == pid) else {
-                    return *id.0.as_bytes();
-                };
-                Some(project.name.as_str())
-            }
-            None => None,
-        };
-        duplex_sync::voice_call_id(project, &channel.name)
-    }
-
-    pub(super) fn voice_participant_count(&self, channel: ChannelId) -> usize {
-        self.voice.participant_count(self.voice_call_id(channel))
-    }
-
-    pub(super) fn toggle_voice(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
-        if self.voice.is_in_call(channel) {
-            self.leave_voice(cx);
-        } else {
-            self.join_voice(channel, cx);
-        }
-    }
-
-    pub(super) fn join_voice(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
-        if self.voice.is_in_call(channel) {
+    /// Joins a voice room. Never called on its own: only the room's Join button joins.
+    pub(super) fn join_voice(&mut self, call_bytes: [u8; 16], cx: &mut Context<Self>) {
+        if self.voice.is_in_call(call_bytes) {
             return;
         }
         if self.voice.active_call.is_some() {
             self.leave_voice(cx);
         }
-
-        let call_bytes = self.voice_call_id(channel);
         let config = VoiceConfig {
             input_device: self.app_settings.voice_input_device.clone(),
             output_device: self.app_settings.voice_output_device.clone(),
@@ -218,10 +210,19 @@ impl View {
             }
         })));
 
-        self.voice.active_call = Some(ActiveCall {
-            channel,
-            call: call_bytes,
-        });
+        self.voice.active_call = Some(ActiveCall { call: call_bytes });
+        // Back to where you last stood, unless someone is there now.
+        let others: Vec<(PeerId, Option<Tile>)> = self.voice_room_peers(call_bytes);
+        let remembered = self.voice.local_tiles.get(&call_bytes).copied();
+        let mut people = others;
+        people.push((self.peer, remembered));
+        if let Some(&(_, tile)) = self.room_plan()
+            .place(&people)
+            .iter()
+            .find(|(p, _)| *p == self.peer)
+        {
+            self.voice.local_tiles.insert(call_bytes, tile);
+        }
         self.voice.local_speaking = false;
         self.voice.local_level = 0.0;
         self.voice.notified_peers.clear();
@@ -251,23 +252,12 @@ impl View {
         }));
 
         self.voice.engine = Some(engine);
+        self.apply_person_volumes();
         self.sync_voice_meter(cx);
 
         let peers = self.changes.voice_ready_peers();
         self.voice.notified_peers.extend(peers.iter().copied());
-        let mut controls = vec![VoiceControl::Join { call: call_bytes }];
-        if self.voice.muted {
-            controls.push(VoiceControl::Mute {
-                call: call_bytes,
-                on: true,
-            });
-        }
-        if self.voice.deafened {
-            controls.push(VoiceControl::Deafen {
-                call: call_bytes,
-                on: true,
-            });
-        }
+        let controls = self.voice_announcement(call_bytes);
         broadcast_voice(
             self.changes.clone(),
             peers,
@@ -290,6 +280,13 @@ impl View {
         self.voice.local_level = 0.0;
         self.voice.notified_peers.clear();
         self.voice.refresh_targets();
+        // Speaking only updates while we hear the call, so nobody is left mid-sentence.
+        for room in self.voice.rooms.values_mut() {
+            for peer in room.values_mut() {
+                peer.speaking = false;
+            }
+        }
+        self.sync_voice_room_ticker(cx);
 
         if let Some(engine) = engine {
             cx.background_executor()
@@ -623,8 +620,69 @@ impl View {
             }
         }
         if changed {
+            self.sync_voice_room_ticker(cx);
             cx.notify();
         }
+    }
+
+    /// Everything a peer needs to show you in a room: that you are in it, your mic and
+    /// speaker state, and where you stand.
+    fn voice_announcement(&self, call: [u8; 16]) -> Vec<VoiceControl> {
+        let mut controls = vec![VoiceControl::Join { call }];
+        if self.voice.muted {
+            controls.push(VoiceControl::Mute { call, on: true });
+        }
+        if self.voice.deafened {
+            controls.push(VoiceControl::Deafen { call, on: true });
+        }
+        if let Some(tile) = self.voice.local_tiles.get(&call) {
+            controls.push(VoiceControl::Move {
+                call,
+                x: tile.x,
+                y: tile.y,
+            });
+        }
+        controls
+    }
+
+    /// The remote peers in a room with where they said they stand, in a fixed order so
+    /// every peer resolves contested tiles the same way.
+    pub(super) fn voice_room_peers(&self, call: [u8; 16]) -> Vec<(PeerId, Option<Tile>)> {
+        let mut peers: Vec<(PeerId, Option<Tile>)> = self
+            .voice
+            .rooms
+            .get(&call)
+            .map(|room| room.iter().map(|(&peer, state)| (peer, state.tile)).collect())
+            .unwrap_or_default();
+        peers.sort_by_key(|(peer, _)| peer.0);
+        peers
+    }
+
+    /// Walks your bot to a free floor tile of the room you are in.
+    pub(super) fn move_in_voice_room(&mut self, tile: Tile, cx: &mut Context<Self>) {
+        let Some(active) = self.voice.active_call else {
+            return;
+        };
+        let plan = self.room_plan();
+        if !plan.walkable(tile) || self.voice.local_tile() == Some(tile) {
+            return;
+        }
+        let others = self.voice_room_peers(active.call);
+        if plan.place(&others).iter().any(|&(_, t)| t == tile) {
+            return;
+        }
+        self.voice.local_tiles.insert(active.call, tile);
+        broadcast_voice(
+            self.changes.clone(),
+            self.changes.voice_ready_peers(),
+            vec![VoiceControl::Move {
+                call: active.call,
+                x: tile.x,
+                y: tile.y,
+            }],
+            cx.background_executor().clone(),
+        );
+        cx.notify();
     }
 
     pub(super) fn drain_voice_controls(&mut self, cx: &mut Context<Self>) {
@@ -722,22 +780,36 @@ impl View {
                         targets_dirty = true;
                     }
                 }
+                VoiceControl::Background { call, scene, at } => {
+                    if call == crate::voice_room::lounge().call {
+                        self.hear_room_background(scene, at, cx);
+                    }
+                }
+                VoiceControl::Move { call, x, y } => {
+                    // Each control has its own stream, so a move can overtake the join it
+                    // follows; like mute, it puts the peer in the room.
+                    // Kept as sent: placement skips tiles this build's plan has no room on.
+                    if x < duplex_rooms::MAX_COLS && y < duplex_rooms::MAX_ROWS {
+                        let tile = Tile { x, y };
+                        self.voice
+                            .rooms
+                            .entry(call)
+                            .or_default()
+                            .entry(peer)
+                            .or_default()
+                            .tile = Some(tile);
+                    }
+                }
             }
         }
         if targets_dirty {
             self.voice.refresh_targets();
+            self.apply_person_volumes();
         }
         if !reply_peers.is_empty()
             && let Some(active) = self.voice.active_call
         {
-            let call = active.call;
-            let mut msg = vec![VoiceControl::Join { call }];
-            if self.voice.muted {
-                msg.push(VoiceControl::Mute { call, on: true });
-            }
-            if self.voice.deafened {
-                msg.push(VoiceControl::Deafen { call, on: true });
-            }
+            let msg = self.voice_announcement(active.call);
             broadcast_voice(
                 self.changes.clone(),
                 reply_peers,
@@ -749,6 +821,7 @@ impl View {
     }
 
     pub(super) fn sync_voice_presence(&mut self, cx: &mut Context<Self>) {
+        self.tell_room_background(cx);
         let mut offline_peers = HashSet::new();
         for room in self.voice.rooms.values() {
             for &peer in room.keys() {
@@ -802,14 +875,7 @@ impl View {
                 .filter(|peer| self.voice.notified_peers.insert(*peer))
                 .collect();
             if !new_peers.is_empty() {
-                let call = active.call;
-                let mut controls = vec![VoiceControl::Join { call }];
-                if self.voice.muted {
-                    controls.push(VoiceControl::Mute { call, on: true });
-                }
-                if self.voice.deafened {
-                    controls.push(VoiceControl::Deafen { call, on: true });
-                }
+                let controls = self.voice_announcement(active.call);
                 broadcast_voice(
                     self.changes.clone(),
                     new_peers,

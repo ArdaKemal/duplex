@@ -25,6 +25,7 @@ impl Mode {
 pub enum Command {
     ShowBoard,
     ShowUsers,
+    ShowVoice,
     Select(ChannelId),
     Submit,
     Open(Kind),
@@ -88,6 +89,18 @@ impl View {
                 self.screen = Screen::Users;
                 self.stop_voice_meter(cx);
                 self.broadcast_activity(cx);
+            }
+            Command::ShowVoice => {
+                self.voice_room.hover = None;
+                self.voice_room.close_panels();
+                if self.screen == Screen::Settings {
+                    self.save_settings(cx);
+                }
+                self.stop_typing(cx);
+                self.screen = Screen::Voice;
+                self.stop_voice_meter(cx);
+                self.broadcast_activity(cx);
+                self.sync_voice_room_ticker(cx);
             }
             Command::Open(kind) => self.open_creation(kind, window, cx),
             Command::Compose(mode) => {

@@ -17,6 +17,8 @@ duplex-governance = { path = "crates/governance" }
 duplex-relay = { path = "crates/relay" }
 duplex-update = { path = "crates/update" }
 duplex-voice = { path = "crates/voice" }
+duplex-creature = { path = "crates/creature" }
+duplex-rooms = { path = "crates/rooms" }
 
 [profile.dev]
 debug = "line-tables-only"

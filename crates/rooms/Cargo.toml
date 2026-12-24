@@ -1,0 +1,12 @@
+[package]
+name = "duplex-rooms"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+blake3 = "1"
+duplex-creature.workspace = true
+png = "0.18"

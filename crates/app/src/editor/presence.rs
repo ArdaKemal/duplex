@@ -5,8 +5,9 @@ use std::time::Instant;
 
 const EDIT_TINT: Duration = Duration::from_millis(1800);
 
-#[derive(Default)]
 pub(super) struct PeerCursor {
+    /// The author's account, which their color comes from.
+    pub identity: PeerId,
     pub session: u64,
     pub revision: u64,
     pub selection: Option<Anchors>,
@@ -14,6 +15,10 @@ pub(super) struct PeerCursor {
 }
 
 impl PeerCursor {
+    pub fn new(identity: PeerId) -> Self {
+        Self { identity, session: 0, revision: 0, selection: None, highlight: None }
+    }
+
     pub fn mark(&mut self, document: &LiveDocument, mut range: Selection) {
         // A run of typing reads as one brief highlight, even with another
         // participant inserting before it.
@@ -31,8 +36,8 @@ impl PeerCursor {
 impl OpenEditor {
     pub(super) fn decorate(&self, cx: &mut Context<View>) {
         let mut marks = Vec::new();
-        for (&peer, cursor) in &self.cursors {
-            let color = peer_color(peer);
+        for cursor in self.cursors.values() {
+            let color = identity_color(cursor.identity);
             let mut mark = |anchors: &Anchors, alpha: f32| {
                 if let Some(Selection { anchor, head }) = self.document.resolve(anchors) && anchor != head {
                     marks.push(RangeDecoration::new(anchor.min(head)..anchor.max(head))
@@ -83,7 +88,7 @@ impl View {
             let selection = ed.document.resolve(cursor.selection.as_ref()?)?;
             let name: String = self.member_display_name(peer).chars()
                 .filter(|c| !c.is_control()).take(28).collect();
-            Some((selection.head, peer_color(peer), SharedString::from(name)))
+            Some((selection.head, identity_color(cursor.identity), SharedString::from(name)))
         }).collect::<Vec<_>>();
         // Layout belongs to GPUI. Resolve byte offsets after the editor has
         // prepainted this frame so scrolling, folding and soft wraps all agree.

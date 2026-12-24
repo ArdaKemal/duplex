@@ -98,8 +98,7 @@ impl View {
                         self.sync.selected_project().map(|p| p.name.clone())
                     }
                 }
-                Screen::Users => None,
-                Screen::Settings => None,
+                Screen::Users | Screen::Settings | Screen::Voice => None,
                 Screen::Chat => self
                     .current()
                     .project
@@ -158,7 +157,7 @@ impl View {
             let count = live.len() + 1;
             let members = live
                 .into_iter()
-                .map(|peer| Member::new(peer, true, self.member_name(peer)))
+                .map(|peer| self.member(peer, true))
                 .collect();
             line()
                 .flex_none()

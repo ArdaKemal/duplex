@@ -18,6 +18,9 @@ pub const SPEAKING_HOLD_TICKS: u32 = 12;
 /// Default idle timeout after which silent peers are removed from the mixer.
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Loudest a listener can turn one person up: 200%.
+pub const MAX_PEER_GAIN: f32 = 2.0;
+
 /// Factory returning a fresh per-peer [`AudioDecoder`].
 pub type DecoderFactory = Box<dyn Fn() -> Result<Box<dyn AudioDecoder>> + Send>;
 
@@ -53,6 +56,8 @@ struct PeerStream {
     decoder: Box<dyn AudioDecoder>,
     jitter: JitterBuffer,
     muted: bool,
+    /// Gain the last frame ended on, so changes fade in instead of clicking.
+    gain: f32,
     speaking: bool,
     hold_ticks: u32,
     level: f32,
@@ -63,6 +68,8 @@ struct PeerStream {
 pub struct Mixer {
     streams: HashMap<PeerId, PeerStream>,
     muted_peers: HashSet<PeerId>,
+    /// How loud the listener wants each peer; anyone missing plays as sent.
+    gains: HashMap<PeerId, f32>,
     target_delay_frames: usize,
     speaking_threshold: f32,
     idle_timeout: Duration,
@@ -85,6 +92,7 @@ impl Mixer {
         Self {
             streams: HashMap::new(),
             muted_peers: HashSet::new(),
+            gains: HashMap::new(),
             target_delay_frames,
             speaking_threshold: DEFAULT_SPEAKING_THRESHOLD,
             idle_timeout: DEFAULT_IDLE_TIMEOUT,
@@ -117,12 +125,14 @@ impl Mixer {
         let mut jitter = JitterBuffer::new(self.target_delay_frames);
         jitter.push(seq, payload);
         let muted = self.muted_peers.contains(&peer);
+        let gain = self.peer_gain(peer);
         self.streams.insert(
             peer,
             PeerStream {
                 decoder,
                 jitter,
                 muted,
+                gain,
                 speaking: false,
                 hold_ticks: 0,
                 level: 0.0,
@@ -150,6 +160,19 @@ impl Mixer {
                 stream.level = 0.0;
             }
         }
+    }
+
+    /// Sets how loud a peer plays for this listener, from `0.0` to [`MAX_PEER_GAIN`]. It
+    /// changes neither [`Self::is_speaking`] nor [`Self::peer_level`], and outlives the
+    /// peer's stream, so someone who reconnects is as loud as before.
+    pub fn set_peer_gain(&mut self, peer: PeerId, gain: f32) {
+        if gain.is_finite() {
+            self.gains.insert(peer, gain.clamp(0.0, MAX_PEER_GAIN));
+        }
+    }
+
+    pub fn peer_gain(&self, peer: PeerId) -> f32 {
+        self.gains.get(&peer).copied().unwrap_or(1.0)
     }
 
     pub fn is_peer_muted(&self, peer: PeerId) -> bool {
@@ -238,10 +261,14 @@ impl Mixer {
                 speaking_changes.push((peer, stream.speaking));
             }
 
+            let from = stream.gain;
+            let to = self.gains.get(&peer).copied().unwrap_or(1.0);
+            stream.gain = to;
             if !stream.muted && decoded_len > 0 {
                 let n = decoded_len.min(frames);
-                for (dst, &src) in out[..n].iter_mut().zip(&self.scratch[..n]) {
-                    *dst += src;
+                let step = (to - from) / n as f32;
+                for (i, (dst, &src)) in out[..n].iter_mut().zip(&self.scratch[..n]).enumerate() {
+                    *dst += src * (from + step * (i + 1) as f32);
                 }
             }
         }
@@ -357,6 +384,44 @@ mod tests {
         assert_eq!(mixer.remove_peer(p2), Some(true));
         assert_eq!(mixer.remove_peer(p2), None);
         assert_eq!(mixer.peer_count(), 1);
+    }
+
+    #[test]
+    fn peer_gain_scales_one_peer_and_outlives_the_stream() {
+        let mut mixer = test_mixer();
+        let (loud, quiet) = (PeerId::generate(), PeerId::generate());
+        let mut out = vec![0.0; FRAME_SAMPLES];
+        let mut changes = Vec::new();
+        let mut play = |mixer: &mut Mixer, seq: u32| {
+            mixer.push_frame(loud, seq, const_packet(0.2)).unwrap();
+            mixer.push_frame(quiet, seq, const_packet(0.2)).unwrap();
+            mixer.mix_frame(&mut out, &mut changes);
+            (out[0], out[FRAME_SAMPLES - 1])
+        };
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+
+        // Set before the first packet: right from the start, with no fade.
+        mixer.set_peer_gain(quiet, 0.5);
+        let (first, last) = play(&mut mixer, 0);
+        assert!(near(first, 0.3) && near(last, 0.3), "{first} {last}");
+
+        // A change fades over one frame, then holds.
+        mixer.set_peer_gain(quiet, 0.0);
+        let (first, last) = play(&mut mixer, 1);
+        assert!(near(first, 0.3) && near(last, 0.2), "{first} {last}");
+        let (first, last) = play(&mut mixer, 2);
+        assert!(near(first, 0.2) && near(last, 0.2), "{first} {last}");
+        // Turned all the way down, they still show as talking.
+        assert!(mixer.is_speaking(quiet));
+
+        mixer.remove_peer(quiet);
+        let (first, _) = play(&mut mixer, 3);
+        assert!(near(first, 0.2), "{first}");
+
+        mixer.set_peer_gain(quiet, 99.0);
+        assert_eq!(mixer.peer_gain(quiet), MAX_PEER_GAIN);
+        mixer.set_peer_gain(quiet, f32::NAN);
+        assert_eq!(mixer.peer_gain(quiet), MAX_PEER_GAIN);
     }
 
     #[test]

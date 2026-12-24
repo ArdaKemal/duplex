@@ -2,6 +2,7 @@
 //! raw color, icon file or font size themselves. See `DESIGN.md` for the conventions.
 
 mod avatar;
+mod bot;
 mod controls;
 mod icons;
 mod identity;
@@ -12,6 +13,7 @@ mod tokens;
 mod typography;
 
 pub use avatar::*;
+pub use bot::*;
 pub use controls::*;
 pub use icons::*;
 pub use identity::*;

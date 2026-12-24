@@ -1,48 +1,34 @@
-use super::{controls::Tip, palette::active_palette, tokens::*};
+use super::{
+    bot::{BotFrame, bot_sprite, identity_color},
+    controls::Tip,
+    palette::active_palette,
+    tokens::*,
+};
 use duplex_core::PeerId;
+use duplex_creature::Pose;
 use gpui::{prelude::*, *};
 
 /// Someone who belongs to a project or workspace, and whether they are working in it now.
-/// `name` is their display name when governance knows them; avatars without
-/// one fall back to the legacy peer-id label.
+/// `peer` is the device; `identity` is the account their bot comes from (the device itself
+/// when governance does not know it). `name` is their display name when governance knows
+/// them; tooltips without one fall back to the legacy peer-id label.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Member {
     pub peer: PeerId,
+    pub identity: PeerId,
     pub active: bool,
     pub name: Option<SharedString>,
 }
 
 impl Member {
-    pub fn new(peer: PeerId, active: bool, name: Option<String>) -> Self {
+    pub fn new(peer: PeerId, identity: PeerId, active: bool, name: Option<String>) -> Self {
         Self {
             peer,
+            identity,
             active,
             name: name.map(SharedString::from),
         }
     }
-}
-
-/// The presence hues. Dark themes paint them on tinted dark discs; on light paper the label
-/// is pulled further toward the dark text so small initials stay readable.
-fn hues() -> [Rgba; 6] {
-    [
-        semantic::success(),
-        semantic::info(),
-        semantic::collaboration(),
-        semantic::warning(),
-        Rgba {
-            r: 1.,
-            g: 0.62,
-            b: 0.56,
-            a: 1.,
-        },
-        Rgba {
-            r: 0.839,
-            g: 0.549,
-            b: 0.376,
-            a: 1.,
-        },
-    ]
 }
 
 pub fn peer_name(peer: PeerId, local: PeerId) -> String {
@@ -53,93 +39,43 @@ pub fn peer_name(peer: PeerId, local: PeerId) -> String {
     }
 }
 
-pub fn peer_color(peer: PeerId) -> Rgba {
-    let bytes = peer.0.as_bytes();
-    hues()[(bytes[0] ^ bytes[1]) as usize % hues().len()]
-}
-
-/// The disc fill and label color for an active avatar. Both stay opaque tints of the node
-/// surface; light paper needs a deeper pull toward the text so the initials keep contrast.
-fn active_look(hue: Rgba) -> (Rgba, Rgba) {
-    if active_palette().is_dark {
-        (mix(surface::node(), hue, 0.26), mix(hue, text::primary(), 0.25))
+/// A person as their bot's head on a tile tinted with their color. Away people sit on a
+/// gray tile with a muted bot.
+pub fn bot_avatar(identity: PeerId, active: bool, size: f32) -> Div {
+    let fill = if active {
+        let tint = if active_palette().is_dark { 0.16 } else { 0.14 };
+        mix(surface::node(), identity_color(identity), tint)
     } else {
-        (mix(surface::node(), hue, 0.20), mix(hue, text::primary(), 0.45))
-    }
+        surface::pressed()
+    };
+    tile(size).bg(fill).child(bot_sprite(
+        identity,
+        Pose::Idle,
+        BotFrame::Portrait,
+        size,
+        !active,
+    ))
 }
 
-fn avatar_label(member: &Member, local: PeerId) -> String {
-    if let Some(name) = &member.name {
-        return initials(name);
-    }
-    if member.peer == local {
-        return "Y".to_owned();
-    }
-    member.peer.0.simple().to_string().to_ascii_uppercase()[..2].to_owned()
+pub fn avatar(member: &Member, size: f32) -> Div {
+    bot_avatar(member.identity, member.active, size)
 }
 
-/// A tinted disc rather than a solid one: presence is frequent, so it stays quiet.
-pub fn avatar(member: Member, local: PeerId, size: f32) -> Div {
-    let hue = if member.peer == local {
-        accent::base()
-    } else {
-        peer_color(member.peer)
-    };
-    let label = avatar_label(&member, local);
-    let (fill, label_color) = if member.active {
-        active_look(hue)
-    } else {
-        (surface::pressed(), text::secondary())
-    };
-    disc(size).bg(fill).text_color(label_color).child(label)
-}
-
-fn initials(name: &str) -> String {
-    let mut words = name.split_whitespace();
-    let Some(first) = words.next() else {
-        return "?".into();
-    };
-    [Some(first), words.next_back()]
-        .into_iter()
-        .flatten()
-        .filter_map(|word| word.chars().next())
-        .filter_map(|c| c.to_uppercase().next())
-        .collect()
-}
-
-/// Keep the same name and identity color in the account switcher and directory.
-pub fn profile_avatar(name: &str, peer: PeerId, active: bool, size: f32) -> Div {
-    let hue = if active {
-        peer_color(peer)
-    } else {
-        text::muted()
-    };
-    let (fill, label_color) = if active_palette().is_dark {
-        (mix(surface::node(), hue, 0.15), mix(hue, text::primary(), 0.22))
-    } else {
-        (mix(surface::node(), hue, 0.12), mix(hue, text::primary(), 0.45))
-    };
-    disc(size)
-        .bg(fill)
-        .text_color(label_color)
-        .text_size(px(size * 0.39))
-        .child(initials(name))
-}
-
-fn disc(size: f32) -> Div {
+fn tile(size: f32) -> Div {
     div()
         .flex()
         .items_center()
         .justify_center()
         .flex_none()
         .size(px(size))
-        .rounded_full()
+        .rounded(px((size * 0.3).round()))
+        .overflow_hidden()
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(px((size * 0.42).max(size.min(8.))))
         .line_height(px(size))
 }
 
-/// Overlapping avatars, with anyone past `max` folded into a `+N` disc. `ring` is the
+/// Overlapping avatars, with anyone past `max` folded into a `+N` tile. `ring` is the
 /// surface behind them, which separates each avatar from the one it lies over.
 pub fn avatar_stack(
     id: impl Into<ElementId>,
@@ -149,10 +85,10 @@ pub fn avatar_stack(
     size: f32,
     ring: Rgba,
 ) -> Stateful<Div> {
-    let stacked = move |disc: Div, i: usize| {
-        disc.when(i > 0, |disc| {
-            // The ring grows outward, so the visible disc keeps its size.
-            disc.size(px(size + 4.))
+    let stacked = move |tile: Div, i: usize| {
+        tile.when(i > 0, |tile| {
+            // The ring grows outward, so the visible tile keeps its size.
+            tile.size(px(size + 4.))
                 .my(px(-2.))
                 .mr(px(-2.))
                 .ml(px(-2. - size * 0.1))
@@ -171,11 +107,11 @@ pub fn avatar_stack(
                 .iter()
                 .take(max)
                 .enumerate()
-                .map(|(i, m)| stacked(avatar(m.clone(), local, size), i)),
+                .map(|(i, m)| stacked(avatar(m, size), i)),
         )
         .when(extra > 0, |row| {
             row.child(
-                stacked(disc(size), max)
+                stacked(tile(size), max)
                     .bg(surface::pressed())
                     .text_color(text::secondary())
                     .child(format!("+{extra}")),
@@ -197,29 +133,4 @@ pub fn avatar_stack(
             }
             names.into()
         })
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn profile_uses_first_and_last_initials() {
-        assert_eq!(super::initials("Kemal"), "K");
-        assert_eq!(super::initials("  özge   deniz  çalışkan "), "ÖÇ");
-        assert_eq!(super::initials("  "), "?");
-    }
-
-    #[test]
-    fn avatar_label_uses_display_name_then_legacy_fallbacks() {
-        use super::{Member, avatar_label};
-        use duplex_core::PeerId;
-        let local = PeerId::generate();
-        let named = Member::new(local, true, Some("Kemal Yilmaz".into()));
-        assert_eq!(avatar_label(&named, local), "KY");
-        let unnamed_local = Member::new(local, true, None);
-        assert_eq!(avatar_label(&unnamed_local, local), "Y");
-        let other = PeerId::generate();
-        let unnamed_other = Member::new(other, true, None);
-        let expected = other.0.simple().to_string().to_ascii_uppercase()[..2].to_owned();
-        assert_eq!(avatar_label(&unnamed_other, local), expected);
-    }
 }

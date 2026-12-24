@@ -191,7 +191,10 @@ impl View {
                 .map(|edit| Selection { anchor: edit.range.start, head: edit.range.start + edit.insert.len() });
             ed.apply_edits(received.edits, window, cx);
             modified |= changed;
-            let cursor = ed.cursors.entry(peer).or_default();
+            let cursor = ed.cursors.entry(peer).or_insert_with(|| {
+                let identity = self.changes.member_summary(peer).map_or(peer, |(uid, _)| uid.peer_id());
+                presence::PeerCursor::new(identity)
+            });
             if cursor.session != received.session || edit.revision > cursor.revision {
                 cursor.session = received.session;
                 cursor.revision = edit.revision;
