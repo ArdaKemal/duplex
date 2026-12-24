@@ -339,6 +339,69 @@ fn wide_csv_table_scrolls_sideways_in_the_inspector(app: &mut TestAppContext) {
         range > px(300.),
         "wide table must overflow sideways, range={range:?}"
     );
+    // Markdown takes the same panel, whatever the document contains.
+    let source = "# Title\n\n- [x] done\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n\
+        ![logo](https://example.com/a.png) [link](https://example.com)\n\n```rust\nfn main() {}\n```\n"
+        .repeat(40);
+    let (format, data) = crate::inspector::parse("README.md", source.as_bytes()).unwrap();
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let inspector = v.inspector.as_mut().unwrap();
+            inspector.name = "README.md".into();
+            inspector.format = format;
+            inspector.state = crate::inspector::State::Ready(data);
+            cx.notify();
+        });
+    });
+    window.run_until_parked();
+}
+
+/// Renders one agent reply and returns how far its history overflows.
+fn agent_reply_overflow(app: &mut TestAppContext, reply: &str) -> Pixels {
+    let dir = tempfile::tempdir().unwrap();
+    app.update(|cx| {
+        gpui_component::init(cx);
+        design::apply_theme(None, dir.path(), None, None, cx);
+    });
+    let (folder, id) = storage::create(dir.path(), "Atria Sense", "Kemal").unwrap();
+    let history = serde_json::json!({ "workspace": [{ "kind": "Agent", "body": reply }] });
+    fs::write(dir.path().join(format!("agent-history-{id}.json")), history.to_string()).unwrap();
+    let data = storage::load(&folder, Some(id), app.background_executor.clone())
+        .unwrap()
+        .unwrap();
+    let mut view = None;
+    let (_, window) = app.add_window_view(|window, cx| {
+        let host = cx.new(|cx| {
+            let mut host = Workspaces::new(dir.path().to_owned(), Default::default(), cx);
+            let index = host.attach(data, window, cx);
+            host.active = Some(index);
+            view = Some(host.sessions[index].view.clone());
+            host
+        });
+        Root::new(host, window, cx)
+    });
+    let view = view.unwrap();
+    window.simulate_resize(size(px(1000.), px(640.)));
+    window.update(|window, cx| view.update(cx, |v, cx| v.open_agent_chat(window, cx)));
+    window.run_until_parked();
+    window.read(|cx| {
+        let scroll = &view.read(cx).agent_chat.scroll;
+        assert!(scroll.bounds_for_item(0).unwrap().size.height > px(0.));
+        scroll.max_offset().y
+    })
+}
+
+#[gpui::test]
+fn agent_replies_render_as_markdown(app: &mut TestAppContext) {
+    // As plain text the address alone would fill many screens.
+    let link = format!("[docs](https://example.com/{})", "path/".repeat(2_000));
+    assert_eq!(agent_reply_overflow(app, &link), px(0.));
+}
+
+#[gpui::test]
+fn long_agent_replies_take_their_full_height(app: &mut TestAppContext) {
+    let reply = "## Step\n\n- **one**\n- `two`\n\n".repeat(40);
+    assert!(agent_reply_overflow(app, &reply) > px(1000.));
 }
 
 #[gpui::test]

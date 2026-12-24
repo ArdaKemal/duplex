@@ -88,7 +88,7 @@ pub struct AgentChatUi {
     /// Active request, if any; blocks further submits until done or cancelled.
     in_flight: Option<InFlightRequest>,
     next_request_id: u64,
-    scroll: ScrollHandle,
+    pub(crate) scroll: ScrollHandle,
     /// Own-entity scrollbar, so scroll notifications stay off the root view.
     scrollbar: Entity<crate::chat::ScrollbarView>,
     /// Last seen emptiness of the prompt input, for flip-only notifications.
@@ -751,7 +751,18 @@ impl View {
                         } else {
                             None
                         };
-                        let body = msg.body.clone();
+                        let body = SharedString::from(msg.body.clone());
+                        let content = if waiting {
+                            live_status
+                                .clone()
+                                .unwrap_or_else(|| "Thinking…".to_owned())
+                                .into_any_element()
+                        } else if failed {
+                            body.clone().into_any_element()
+                        } else {
+                            crate::inspector::markdown_view(("agent-markdown", i), body.clone())
+                                .into_any_element()
+                        };
                         let view = view.clone();
                         let content_col = div()
                             .flex_1()
@@ -769,13 +780,7 @@ impl View {
                                     } else {
                                         text::secondary()
                                     })
-                                    .child(if waiting {
-                                        live_status
-                                            .clone()
-                                            .unwrap_or_else(|| "Thinking…".to_owned())
-                                    } else {
-                                        body.clone()
-                                    }),
+                                    .child(content),
                             )
                             .when(!waiting && live_status.is_some(), |col| {
                                 col.child(
@@ -811,7 +816,7 @@ impl View {
                                                 &view,
                                                 move |_, _, cx| {
                                                     cx.write_to_clipboard(
-                                                        ClipboardItem::new_string(copy.clone()),
+                                                        ClipboardItem::new_string(copy.to_string()),
                                                     );
                                                 },
                                             )

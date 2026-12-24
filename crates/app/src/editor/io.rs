@@ -42,9 +42,25 @@ fn read_text(root: Option<String>, path: &str, tracked: Option<&ProjectFile>, st
 
 impl View {
     pub fn open_file_in_editor(&mut self, project: ProjectId, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.preview_on_open = false;
+        self.resume_opening(project, path, window, cx);
+    }
+
+    /// Opens a file rendered rather than as code.
+    pub fn preview_file_in_editor(&mut self, project: ProjectId, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.preview_on_open = true;
+        self.resume_opening(project, path, window, cx);
+    }
+
+    /// Opens a file the way it was last asked for, also once a fetch or the
+    /// unsaved-changes dialog that held it up is done.
+    pub(crate) fn resume_opening(&mut self, project: ProjectId, path: String, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = &self.editor {
             if editor.project_id == project && editor.path == path {
                 self.opening_file = None;
+                if self.preview_on_open {
+                    self.show_preview(cx);
+                }
                 self.show_editor(window, cx);
                 return;
             }
@@ -94,7 +110,9 @@ impl View {
     fn install_editor(&mut self, project_id: ProjectId, project_name: String, path: String,
                       loaded: Loaded, window: &mut Window, cx: &mut Context<Self>) {
         // Structured files open as their table/tree; code view is one toggle away.
-        let preview = crate::inspector::is_structured(&path)
+        // Markdown is written by hand, so it opens as code unless asked otherwise.
+        let preview = (crate::inspector::is_structured(&path)
+            && (self.preview_on_open || !crate::inspector::is_markdown(&path)))
             .then(|| structured_state(&path, &loaded.text));
         self.structured_scroll = ScrollHandle::new();
         let scroll = self.structured_scroll.clone();
@@ -249,7 +267,7 @@ impl View {
         self.editor = None;
         self.close_detail(cx);
         if let Some((project, path)) = next {
-            self.open_file_in_editor(project, path, window, cx);
+            self.resume_opening(project, path, window, cx);
         }
     }
 

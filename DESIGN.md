@@ -118,6 +118,7 @@ Build hierarchy with weight and color before size.
 ## Chat
 
 - Chat histories (channel and Agent Chat) show a themed vertical scrollbar that overlays the right edge.
+- Agent replies render as markdown under the same image and link rules as file previews. Prompts and errors stay plain text, and "Copy message" copies the source.
 - Consecutive messages from one person group under a single author line unless more than 5 minutes pass between them; a longer silence starts a new group.
 - The hovered message is highlighted across its row, and its reply/edit/delete actions are full-size (30 px) buttons in a floating pill, so the target row stays identifiable at wide widths.
 
@@ -173,6 +174,7 @@ Build hierarchy with weight and color before size.
 - Size, hash and state sit in fixed columns. A conflict replaces them with its choices.
 - Narrow project panes move actions below the title. Narrow detail panes use icon tabs with tooltips.
 - When L1 narrows below 480 px, the list drops size and hash columns to keep names and states readable.
+- CSV and JSON files open as their preview. Markdown opens as code, with Preview in its menu and toolbar. Previews never load images, and only web and mail links open.
 - Every created or synced project gets a watched local folder automatically. Avoid manual folder linking.
 
 ## Motion

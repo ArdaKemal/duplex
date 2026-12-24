@@ -21,7 +21,7 @@ pub struct OpenEditor {
     pub project_name: String,
     pub path: String,
     pub state: Entity<EditorState>,
-    /// Structured render instead of code, for JSON/CSV-like files. A snapshot
+    /// Rendered view instead of code, for JSON, CSV and markdown. A snapshot
     /// taken when preview is entered; editing happens in code view.
     pub preview: Option<crate::inspector::State>,
     pub dirty: bool,
@@ -43,7 +43,7 @@ pub struct OpenEditor {
     _subscriptions: [Subscription; 2],
 }
 
-/// Parses `text` as the structured document its path names, for preview.
+/// Parses `text` as the document its path names, for preview.
 fn structured_state(path: &str, text: &str) -> crate::inspector::State {
     use crate::inspector::State;
     if text.len() as u64 > crate::inspector::MAX_PREVIEW_BYTES {
@@ -69,7 +69,7 @@ fn language_for_path(path: &str) -> &'static str {
         Some("json" | "jsonl") => "json",
         Some("toml") => "toml",
         Some("yaml" | "yml") => "yaml",
-        Some("md") => "markdown",
+        Some("md" | "markdown") => "markdown",
         Some("sql") => "sql",
         Some("html" | "htm") => "html",
         Some("css") => "css",
@@ -117,6 +117,19 @@ impl View {
                 changes.set_activity(activity).await;
             })
             .detach();
+    }
+
+    /// Renders the open file as it reads now, unsaved edits included.
+    fn show_preview(&mut self, cx: &mut Context<Self>) {
+        let Some(ed) = self.editor.as_mut() else {
+            return;
+        };
+        let text = ed.state.read(cx).text().to_string();
+        ed.preview = Some(structured_state(&ed.path, &text));
+        self.structured_scroll = ScrollHandle::new();
+        let scroll = self.structured_scroll.clone();
+        self.structured_scrollbar
+            .update(cx, |s, _| s.set_scroll(scroll));
     }
 
     pub fn editor_pane(&self, active: bool, cx: &Context<Self>) -> Div {
@@ -179,23 +192,14 @@ impl View {
         let category = categorize_file(&ed.path);
         let name = ed.path.rsplit('/').next().unwrap_or(&ed.path).to_owned();
         let body: AnyElement = if let Some(state) = &ed.preview {
-            div()
-                .relative()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .child(
-                    div()
-                        .id("editor-structured-preview")
-                        .track_scroll(&self.structured_scroll)
-                        .size_full()
-                        .overflow_scroll()
-                        .bg(surface::canvas())
-                        .p_4()
-                        .child(crate::inspector::render_state(state)),
-                )
-                .child(self.structured_scrollbar.clone())
-                .into_any_element()
+            crate::inspector::preview_body(
+                "editor-structured-preview",
+                state,
+                &self.structured_scroll,
+                &self.structured_scrollbar,
+            )
+            .bg(surface::canvas())
+            .into_any_element()
         } else {
             div()
                 .relative()
@@ -256,24 +260,17 @@ impl View {
                                 .tip(if ed.preview.is_some() {
                                     "Show code"
                                 } else {
-                                    "Show structured view"
+                                    "Show preview"
                                 })
                                 .on_click(cx.listener(|v, _, _, cx| {
-                                    let Some(ed) = v.editor.as_mut() else {
-                                        return;
-                                    };
-                                    if ed.preview.is_some() {
+                                    if v.editor.as_ref().is_some_and(|ed| ed.preview.is_none()) {
+                                        v.show_preview(cx);
+                                    } else if let Some(ed) = v.editor.as_mut() {
                                         ed.preview = None;
-                                    } else {
-                                        let text = ed.state.read(cx).text().to_string();
-                                        ed.preview = Some(structured_state(&ed.path, &text));
-                                        v.structured_scroll = ScrollHandle::new();
-                                        let scroll = v.structured_scroll.clone();
-                                        v.structured_scrollbar.update(cx, |s, _| s.set_scroll(scroll));
                                     }
                                     cx.notify();
                                 }))
-                                .child(if ed.preview.is_some() { "Code" } else { "Structured" }),
+                                .child(if ed.preview.is_some() { "Code" } else { "Preview" }),
                         )
                     })
                     .child(self.l2_mode_switcher(cx))

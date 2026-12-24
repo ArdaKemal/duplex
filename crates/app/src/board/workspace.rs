@@ -798,6 +798,15 @@ fn file_menu(
         })
         .disabled(!file.cached && !available),
     );
+    if crate::inspector::is_markdown(&file.path) {
+        let path = file.path.clone();
+        menu = menu.item(
+            menu_item(ICON_FILE_CODE, "Preview", view, move |v, w, cx| {
+                v.preview_file_in_editor(project, path.clone(), w, cx);
+            })
+            .disabled(!file.cached && !available),
+        );
+    }
     if fetching || !file.cached {
         let target = file.clone();
         let (glyph, label) = if fetching {

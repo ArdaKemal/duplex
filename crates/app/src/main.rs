@@ -70,6 +70,8 @@ struct View {
     data_dir: std::path::PathBuf,
     editor: Option<editor::OpenEditor>,
     opening_file: Option<(ProjectId, String)>,
+    /// Whether the file being opened should show its preview, not its code.
+    preview_on_open: bool,
     /// Away while a job uses it.
     db: Option<Chat>,
     db_path: Option<std::path::PathBuf>,
@@ -242,6 +244,7 @@ impl View {
             data_dir,
             editor: None,
             opening_file: None,
+            preview_on_open: false,
             peer,
             workspace_id,
 

@@ -948,7 +948,7 @@ impl View {
                                 .as_ref()
                                 .is_some_and(|(id, path)| *id == project && *path == file.path)
                         {
-                            this.open_file_in_editor(project, file.path, window, cx);
+                            this.resume_opening(project, file.path, window, cx);
                         }
                     },
                 );

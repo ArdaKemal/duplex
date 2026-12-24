@@ -1,7 +1,7 @@
 use super::*;
 use crate::{board::categorize_file, design::*};
 use duplex_files::Hash;
-use gpui_component::scroll::ScrollbarAxis;
+use gpui_component::{scroll::ScrollbarAxis, text::TextView};
 use std::path::Path;
 
 pub(crate) const MAX_PREVIEW_BYTES: u64 = 4 * 1024 * 1024;
@@ -25,9 +25,28 @@ fn extension(name: &str) -> Option<&'static str> {
         Some("JSON")
     } else if ext.eq_ignore_ascii_case("jsonl") || ext.eq_ignore_ascii_case("ndjson") {
         Some("JSONL")
+    } else if is_markdown(name) {
+        Some("Markdown")
     } else {
         None
     }
+}
+
+pub fn is_markdown(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"))
+}
+
+/// Whether a link inside rendered markdown may leave the app. The text comes
+/// from other people and agents, so only ordinary web and mail links do.
+fn is_safe_link(url: &str) -> bool {
+    !url.bytes().any(|b| b.is_ascii_control() || b == b' ')
+        && url.split_once(':').is_some_and(|(scheme, _)| {
+            ["http", "https", "mailto"]
+                .iter()
+                .any(|safe| scheme.eq_ignore_ascii_case(safe))
+        })
 }
 
 pub struct Table {
@@ -63,6 +82,7 @@ impl Table {
 pub enum Data {
     Table(Table),
     Json(serde_json::Value),
+    Markdown(SharedString),
 }
 
 pub enum State {
@@ -271,6 +291,7 @@ pub fn parse(name: &str, bytes: &[u8]) -> anyhow::Result<(&'static str, Data)> {
                 Data::Json(serde_json::Value::Array(items))
             }
         }
+        "Markdown" => Data::Markdown(text.to_owned().into()),
         _ => anyhow::bail!("Unsupported format"),
     };
     Ok((fmt, data))
@@ -366,8 +387,39 @@ fn render_json_node(value: &serde_json::Value, depth: usize) -> AnyElement {
     }
 }
 
-/// Renders one parsed structured document (a table or a JSON tree).
-pub(crate) fn render_data(data: &Data) -> AnyElement {
+/// Selectable markdown as tall as its content, safe for text nobody here wrote.
+pub(crate) fn markdown_view(id: impl Into<ElementId>, source: SharedString) -> TextView {
+    TextView::markdown(id, source)
+        .selectable(true)
+        // Loading an image would tell its host who is reading, and an agent
+        // could be tricked into putting file contents in the address, so every
+        // image shows its alt text instead.
+        .image_source(|_| {
+            ImageSource::from(|_: &mut Window, _: &mut App| {
+                Some(Err(gpui::ImageCacheError::Asset("Image blocked".into())))
+            })
+        })
+        .on_link_click(|url, event, _, cx| {
+            if !event.is_right_click() && is_safe_link(url) {
+                cx.open_url(url);
+            }
+        })
+}
+
+/// Renders a markdown document that scrolls itself, laying out only what is
+/// in view, so its parent must have a definite height.
+fn render_markdown(source: &SharedString) -> AnyElement {
+    // Keyed by the text's address, so another document starts at its top.
+    markdown_view(("markdown-preview", source.as_ptr() as usize), source.clone())
+        .scrollable(true)
+        .p_4()
+        .type_style(Type::Message)
+        .text_color(text::primary())
+        .into_any_element()
+}
+
+/// Renders one parsed document (a table, a JSON tree or markdown).
+fn render_data(data: &Data) -> AnyElement {
     match data {
         Data::Table(t) => {
             if t.cols == 0 {
@@ -443,11 +495,12 @@ pub(crate) fn render_data(data: &Data) -> AnyElement {
             }
         }
         Data::Json(value) => render_json_node(value, 0),
+        Data::Markdown(source) => render_markdown(source),
     }
 }
 
 /// Renders an inspector state: loading, error, or the parsed document.
-pub(crate) fn render_state(state: &State) -> AnyElement {
+fn render_state(state: &State) -> AnyElement {
     match state {
         State::Loading { .. } => div()
             .type_style(Type::Meta)
@@ -461,6 +514,29 @@ pub(crate) fn render_state(state: &State) -> AnyElement {
             .into_any_element(),
         State::Ready(data) => render_data(data),
     }
+}
+
+/// The scrolling area around a previewed document, filling its flex parent.
+pub(crate) fn preview_body(
+    id: &'static str,
+    state: &State,
+    scroll: &ScrollHandle,
+    scrollbar: &Entity<crate::chat::ScrollbarView>,
+) -> Div {
+    let body = div().relative().flex_1().min_w_0().min_h_0();
+    if matches!(state, State::Ready(Data::Markdown(_))) {
+        return body.child(render_state(state));
+    }
+    body.child(
+        div()
+            .id(id)
+            .track_scroll(scroll)
+            .size_full()
+            .overflow_scroll()
+            .p_4()
+            .child(render_state(state)),
+    )
+    .child(scrollbar.clone())
 }
 
 impl View {
@@ -575,8 +651,6 @@ impl View {
                 )),
             );
 
-        let content = render_state(&inspector.state);
-
         Some(
             div()
                 .w(px(460.))
@@ -590,23 +664,12 @@ impl View {
                 .border_l_1()
                 .border_color(border::default())
                 .child(header)
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_w_0()
-                        .min_h_0()
-                        .child(
-                            div()
-                                .id("inspector-body")
-                                .track_scroll(&inspector.scroll)
-                                .size_full()
-                                .overflow_scroll()
-                                .p_4()
-                                .child(content),
-                        )
-                        .child(inspector.scrollbar.clone()),
-                )
+                .child(preview_body(
+                    "inspector-body",
+                    &inspector.state,
+                    &inspector.scroll,
+                    &inspector.scrollbar,
+                ))
                 .into_any_element(),
         )
     }
@@ -671,6 +734,33 @@ mod tests {
         assert_eq!(fmt, "JSONL");
         assert!(matches!(data, Data::Table(ref t) if t.row_count() == 2));
 
+        Ok(())
+    }
+
+    #[::core::prelude::v1::test]
+    fn previews_markdown_and_opens_only_web_and_mail_links() -> anyhow::Result<()> {
+        assert!(is_structured("README.md") && is_structured("notes.MARKDOWN"));
+        assert!(!is_markdown("bench.csv") && !is_markdown("md"));
+
+        let (fmt, data) = parse("README.md", b"# Duplex")?;
+        assert_eq!(fmt, "Markdown");
+        assert!(matches!(data, Data::Markdown(ref source) if source == "# Duplex"));
+
+        for url in ["https://example.com/a", "HTTP://example.com", "mailto:a@example.com"] {
+            assert!(is_safe_link(url), "{url}");
+        }
+        for url in [
+            "file:///C:/Windows/System32/calc.exe",
+            "C:\\Windows\\System32\\calc.exe",
+            "\\\\host\\share",
+            "ms-settings:privacy",
+            "javascript:alert(1)",
+            "./other.md",
+            "https://example.com/a\nb",
+            "",
+        ] {
+            assert!(!is_safe_link(url), "{url}");
+        }
         Ok(())
     }
 }
