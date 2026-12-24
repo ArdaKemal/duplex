@@ -2,6 +2,7 @@
 //! can hand them to the GPU once instead of redrawing the room every frame.
 
 use crate::paint::{Image, Rgba};
+use serde::Deserialize;
 
 /// A run of pixels on one row of an animation's box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11,14 +12,17 @@ pub struct Run {
     pub len: u16,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Motion {
     /// Fades from one opacity to another and back, easing in and out, every period.
     Pulse { period_ms: u32, from: f32, to: f32 },
     /// Moves by `dx`, `dy` art pixels while fading, then starts over: sparks, smoke, steam.
     Rise {
         period_ms: u32,
+        #[serde(default)]
         dx: i32,
+        #[serde(default)]
         dy: i32,
         from: f32,
         to: f32,
@@ -26,7 +30,9 @@ pub enum Motion {
     /// Drifts by `dx`, `dy` and back, easing, fading between two opacities: fireflies.
     Wander {
         period_ms: u32,
+        #[serde(default)]
         dx: i32,
+        #[serde(default)]
         dy: i32,
         from: f32,
         to: f32,

@@ -1827,9 +1827,13 @@ dependencies = [
 name = "duplex-rooms"
 version = "0.2.1"
 dependencies = [
+ "anyhow",
  "blake3",
  "duplex-creature",
  "png",
+ "serde",
+ "toml 0.8.23",
+ "zip",
 ]
 
 [[package]]

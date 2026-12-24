@@ -3,6 +3,8 @@
 //! Every peer derives the same plan for a room and runs the same placement, so contested
 //! tiles resolve the same way everywhere.
 
+use serde::Deserialize;
+
 /// Art pixels per tile side: one bot.
 pub const TILE: u32 = 16;
 /// The largest floor a plan can hold, so blocked tiles fit in one `u128`.
@@ -38,9 +40,11 @@ struct Seat {
 }
 
 /// Which way someone on a tile looks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Facing {
     /// At you, like everyone who stands.
+    #[default]
     Front,
     Left,
     Right,
@@ -63,25 +67,13 @@ impl Plan {
         }
     }
 
-    /// Marks a run of tiles as taken by furniture.
-    pub(crate) fn block(&mut self, x: u8, y: u8, w: u8, h: u8) {
-        for ty in y..y + h {
-            for tx in x..x + w {
-                debug_assert!(tx < self.cols && ty < self.rows);
-                self.blocked |= 1 << bit(Tile { x: tx, y: ty });
-            }
-        }
+    /// Marks a tile as taken by furniture.
+    pub(crate) fn block(&mut self, tile: Tile) {
+        debug_assert!(self.on_floor(tile));
+        self.blocked |= 1 << bit(tile);
     }
 
-    /// Marks a run of tiles side by side as seats that face you.
-    pub(crate) fn seats(&mut self, x: u8, y: u8, count: u8, lift: u8) {
-        for x in x..x + count {
-            self.seat(x, y, lift, Facing::Front);
-        }
-    }
-
-    pub(crate) fn seat(&mut self, x: u8, y: u8, lift: u8, facing: Facing) {
-        let tile = Tile { x, y };
+    pub(crate) fn seat(&mut self, tile: Tile, lift: u8, facing: Facing) {
         debug_assert!(self.walkable(tile));
         self.seats.push(Seat { tile, lift, facing });
     }
@@ -202,7 +194,7 @@ mod tests {
 
     fn plan() -> Plan {
         let mut plan = Plan::new(11, 6, 0, 24);
-        plan.block(5, 2, 1, 1);
+        plan.block(Tile { x: 5, y: 2 });
         plan
     }
 
@@ -244,7 +236,7 @@ mod tests {
     fn seats_can_be_chosen_but_fill_up_last() {
         let mut plan = plan();
         let seat = plan.arrival_order()[0];
-        plan.seats(seat.x, seat.y, 1, 5);
+        plan.seat(seat, 5, Facing::Front);
         assert_eq!((plan.lift(seat), plan.lift(Tile { x: 0, y: 0 })), (5, 0));
         assert_eq!(plan.arrival_order().last(), Some(&seat));
         assert_eq!(plan.place(&[('a', Some(seat))]), [('a', seat)]);
@@ -265,8 +257,8 @@ mod tests {
     fn a_seat_behind_another_answers_for_whoever_sits_there() {
         let mut plan = plan();
         let (far, near) = (Tile { x: 2, y: 3 }, Tile { x: 2, y: 4 });
-        plan.seat(far.x, far.y, 5, Facing::Right);
-        plan.seat(near.x, near.y, 5, Facing::Right);
+        plan.seat(far, 5, Facing::Right);
+        plan.seat(near, 5, Facing::Right);
         assert_eq!(plan.facing(far), Facing::Right);
         assert_eq!(plan.facing(Tile { x: 3, y: 3 }), Facing::Front);
         // The near bot is drawn from 5 px above its tile.

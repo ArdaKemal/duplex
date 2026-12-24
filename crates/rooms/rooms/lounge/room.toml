@@ -1,0 +1,245 @@
+format = 1
+name = "Living room"
+back = "back.png"
+room = [248, 192]
+beyond = "mirror"
+thumbnail = [304, 200]
+shadow = "#120a0e5a"
+
+floor = [
+  ".sss.##...#####..",
+  ".......###.......",
+  "#....#.sss.#.....",
+  "#....>.....<.....",
+  "......c.#.c.....#",
+  "...#............#",
+]
+
+[seats]
+# A couch or armchair, and a floor cushion.
+s = { lift = 5 }
+">" = { lift = 5, facing = "right" }
+"<" = { lift = 5, facing = "left" }
+c = { lift = 3 }
+
+[[prop]]
+image = "sofa.png"
+at = [355, 281]
+
+[[prop]]
+image = "guitar.png"
+at = [250, 278]
+
+[[prop]]
+image = "armchair-left.png"
+at = [321, 295]
+
+[[prop]]
+image = "armchair-right.png"
+at = [423, 295]
+
+[[prop]]
+image = "tea-table.png"
+at = [375, 314]
+
+[[prop]]
+image = "fern.png"
+at = [506, 321]
+
+[[effect]]
+mask = "star.png"
+at = [289, 203]
+color = "#ffffff"
+motion = { kind = "pulse", period_ms = 1700, from = 0.1, to = 1.0 }
+
+[[effect]]
+mask = "star-small.png"
+at = [298, 212]
+color = "#ffffff"
+motion = { kind = "pulse", period_ms = 2430, from = 0.1, to = 1.0 }
+
+[[effect]]
+mask = "star.png"
+at = [275, 221]
+color = "#ffffff"
+motion = { kind = "pulse", period_ms = 3160, from = 0.1, to = 1.0 }
+
+[[effect]]
+mask = "star-small.png"
+at = [295, 223]
+color = "#ffffff"
+motion = { kind = "pulse", period_ms = 3890, from = 0.1, to = 1.0 }
+
+[[effect]]
+mask = "star.png"
+at = [505, 203]
+color = "#ffffff"
+motion = { kind = "pulse", period_ms = 1700, from = 0.1, to = 1.0 }
+
+[[effect]]
+mask = "star-small.png"
+at = [514, 212]
+color = "#ffffff"
+motion = { kind = "pulse", period_ms = 2430, from = 0.1, to = 1.0 }
+
+[[effect]]
+mask = "star.png"
+at = [491, 221]
+color = "#ffffff"
+motion = { kind = "pulse", period_ms = 3160, from = 0.1, to = 1.0 }
+
+[[effect]]
+mask = "star-small.png"
+at = [511, 223]
+color = "#ffffff"
+motion = { kind = "pulse", period_ms = 3890, from = 0.1, to = 1.0 }
+
+[[effect]]
+mask = "flame-red.png"
+at = [377, 236]
+color = "#e0502a"
+motion = { kind = "pulse", period_ms = 900, from = 1.0, to = 0.55 }
+
+[[effect]]
+mask = "flame-orange-a.png"
+at = [379, 232]
+color = "#ff8c2a"
+motion = { kind = "pulse", period_ms = 700, from = 1.0, to = 0.2 }
+
+[[effect]]
+mask = "flame-orange-b.png"
+at = [377, 230]
+color = "#ff8c2a"
+motion = { kind = "pulse", period_ms = 830, from = 0.2, to = 1.0 }
+
+[[effect]]
+mask = "flame-yellow.png"
+at = [381, 240]
+color = "#ffd25a"
+motion = { kind = "pulse", period_ms = 560, from = 1.0, to = 0.35 }
+
+[[effect]]
+mask = "flame-white.png"
+at = [383, 244]
+color = "#fff3c8"
+motion = { kind = "pulse", period_ms = 1100, from = 0.1, to = 0.9 }
+
+[[effect]]
+mask = "spark.png"
+at = [380, 232]
+color = "#ffd25a"
+motion = { kind = "rise", period_ms = 1200, dx = -2, dy = -16, from = 1.0, to = 0.0 }
+
+[[effect]]
+mask = "spark.png"
+at = [386, 232]
+color = "#ffd25a"
+motion = { kind = "rise", period_ms = 1670, dx = 0, dy = -16, from = 1.0, to = 0.0 }
+
+[[effect]]
+mask = "spark.png"
+at = [390, 232]
+color = "#ffd25a"
+motion = { kind = "rise", period_ms = 2140, dx = 2, dy = -16, from = 1.0, to = 0.0 }
+
+[[effect]]
+mask = "candle.png"
+at = [360, 200]
+color = "#ffd25a"
+motion = { kind = "pulse", period_ms = 640, from = 1.0, to = 0.45 }
+
+[[effect]]
+mask = "candle.png"
+at = [405, 200]
+color = "#ffd25a"
+motion = { kind = "pulse", period_ms = 850, from = 1.0, to = 0.45 }
+
+[[effect]]
+mask = "firelight-wide.png"
+at = [322, 222]
+color = "#ff9a4010"
+motion = { kind = "pulse", period_ms = 1300, from = 1.0, to = 0.55 }
+
+[[effect]]
+mask = "firelight.png"
+at = [336, 230]
+color = "#ff9a4012"
+motion = { kind = "pulse", period_ms = 2100, from = 0.7, to = 1.0 }
+
+[[effect]]
+mask = "firelight-near.png"
+at = [350, 238]
+color = "#ff9a4022"
+motion = { kind = "pulse", period_ms = 1700, from = 0.6, to = 1.0 }
+
+[[effect]]
+mask = "pendulum-a.png"
+at = [414, 230]
+color = "#d9a441"
+motion = { kind = "pulse", period_ms = 2000, from = 1.0, to = 0.0 }
+
+[[effect]]
+mask = "pendulum-b.png"
+at = [416, 230]
+color = "#d9a441"
+motion = { kind = "pulse", period_ms = 2000, from = 0.0, to = 1.0 }
+
+[[effect]]
+mask = "lamplight-wide.png"
+at = [407, 199]
+color = "#ffe2a016"
+motion = { kind = "pulse", period_ms = 3100, from = 1.0, to = 0.75 }
+
+[[effect]]
+mask = "lamplight.png"
+at = [417, 207]
+color = "#ffe2a01a"
+motion = { kind = "pulse", period_ms = 3100, from = 1.0, to = 0.75 }
+
+[[effect]]
+mask = "lamp-beam.png"
+at = [414, 225]
+color = "#ffe2a01a"
+motion = { kind = "pulse", period_ms = 3100, from = 1.0, to = 0.75 }
+
+[[effect]]
+mask = "note.png"
+at = [448, 226]
+color = "#f4e7c8dc"
+motion = { kind = "rise", period_ms = 3100, dx = 3, dy = -22, from = 0.9, to = 0.0 }
+
+[[effect]]
+mask = "note.png"
+at = [454, 226]
+color = "#f4e7c8dc"
+motion = { kind = "rise", period_ms = 4000, dx = -3, dy = -22, from = 0.9, to = 0.0 }
+
+[[effect]]
+mask = "steam.png"
+at = [378, 311]
+color = "#ffffff96"
+motion = { kind = "rise", period_ms = 2300, dx = 1, dy = -10, from = 0.8, to = 0.0 }
+
+[[effect]]
+mask = "steam.png"
+at = [388, 311]
+color = "#ffffff96"
+motion = { kind = "rise", period_ms = 2900, dx = -1, dy = -10, from = 0.8, to = 0.0 }
+
+[[effect]]
+mask = "cat-tail.png"
+at = [302, 336]
+color = "#e08a3a"
+motion = { kind = "pulse", period_ms = 2600, from = 0.0, to = 1.0 }
+
+[[effect]]
+mask = "snore.png"
+at = [295, 329]
+color = "#dfe4ffe6"
+motion = { kind = "rise", period_ms = 3400, dx = -4, dy = -14, from = 0.9, to = 0.0 }
+
+[[effect]]
+mask = "snore.png"
+at = [297, 329]
+color = "#dfe4ffe6"
+motion = { kind = "rise", period_ms = 4100, dx = -2, dy = -14, from = 0.9, to = 0.0 }

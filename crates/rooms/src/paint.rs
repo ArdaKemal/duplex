@@ -1,5 +1,5 @@
-//! A tiny pixel canvas: integer rectangles, filled ellipses and alpha blending, which is
-//! all the room art needs.
+//! A tiny pixel canvas: rectangles, copies and alpha blending, which is all it takes to put a
+//! room together.
 
 /// Straight (not premultiplied) RGBA.
 pub type Rgba = [u8; 4];
@@ -14,31 +14,6 @@ pub const fn rgb(hex: u32) -> Rgba {
 /// A see-through color from `0xRRGGBB` and an alpha.
 pub const fn rgba(hex: u32, alpha: u8) -> Rgba {
     [(hex >> 16) as u8, (hex >> 8) as u8, hex as u8, alpha]
-}
-
-/// Mixes two colors, `t` of the way from `a` to `b`.
-pub fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
-    let t = t.clamp(0., 1.);
-    let lerp = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
-    [
-        lerp(a[0], b[0]),
-        lerp(a[1], b[1]),
-        lerp(a[2], b[2]),
-        lerp(a[3], b[3]),
-    ]
-}
-
-/// A stable pseudo-random number for a pixel, so the art is the same on every machine.
-pub fn hash(x: i32, y: i32, seed: u32) -> u32 {
-    let mut h = (x as u32)
-        .wrapping_mul(0x9E37_79B1)
-        .wrapping_add((y as u32).wrapping_mul(0x85EB_CA77))
-        ^ seed.wrapping_mul(0xC2B2_AE3D);
-    h ^= h >> 15;
-    h = h.wrapping_mul(0x2C1B_3C6D);
-    h ^= h >> 12;
-    h = h.wrapping_mul(0x297A_2D39);
-    h ^ (h >> 15)
 }
 
 /// A rectangle of pixels placed somewhere in the room. Every drawing call takes room
@@ -102,48 +77,11 @@ impl Image {
         self.rect(x, y, w, 1, color);
     }
 
-    pub fn vline(&mut self, x: i32, y: i32, h: i32, color: Rgba) {
-        self.rect(x, y, 1, h, color);
-    }
-
-    /// Fills the pixels whose centres fall inside an ellipse.
-    pub fn ellipse(&mut self, cx: f32, cy: f32, rx: f32, ry: f32, color: Rgba) {
-        self.ellipse_with(cx, cy, rx, ry, |_, _| Some(color));
-    }
-
-    /// Fills an ellipse, choosing each pixel's color from its position.
-    pub fn ellipse_with(
-        &mut self,
-        cx: f32,
-        cy: f32,
-        rx: f32,
-        ry: f32,
-        mut color: impl FnMut(i32, i32) -> Option<Rgba>,
-    ) {
-        let (x0, x1) = ((cx - rx).floor() as i32, (cx + rx).ceil() as i32);
-        let (y0, y1) = ((cy - ry).floor() as i32, (cy + ry).ceil() as i32);
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                let dx = (x as f32 + 0.5 - cx) / rx;
-                let dy = (y as f32 + 0.5 - cy) / ry;
-                if dx * dx + dy * dy <= 1.
-                    && let Some(c) = color(x, y)
-                {
-                    self.put(x, y, c);
-                }
-            }
-        }
-    }
-
-    /// Recolors every pixel that is already drawn in a box, e.g. to shade a shape.
-    pub fn tint(&mut self, x: i32, y: i32, w: i32, h: i32, color: Rgba) {
-        for py in y..y + h {
-            for px in x..x + w {
-                if self.get(px, py)[3] > 0 {
-                    self.put(px, py, color);
-                }
-            }
-        }
+    /// A piece of this image as its own image.
+    pub fn crop(&self, x: i32, y: i32, width: u32, height: u32) -> Image {
+        let mut part = Image::new(x, y, width, height);
+        part.blit(self);
+        part
     }
 
     /// Lays another image over this one where they overlap.

@@ -1,0 +1,326 @@
+format = 1
+name = "Campfire"
+back = "back.png"
+room = [248, 192]
+beyond = "mirror"
+thumbnail = [304, 222]
+shadow = "#050a0864"
+
+floor = [
+  ".###...sss.#.###.",
+  ".####...#..#.###.",
+  "....>...#...<....",
+  "#...>.......<...#",
+  "#....s.sss.s....#",
+  "#...............#",
+]
+
+[seats]
+# A log or a stump, and logs beside the fire.
+s = { lift = 4 }
+">" = { lift = 4, facing = "right" }
+"<" = { lift = 4, facing = "left" }
+
+[[prop]]
+image = "backpack.png"
+at = [314, 268]
+
+[[prop]]
+image = "lantern.png"
+at = [430, 256]
+
+[[prop]]
+image = "pine-left.png"
+at = [248, 307]
+
+[[prop]]
+image = "pine-right.png"
+at = [504, 307]
+
+[[effect]]
+mask = "star.png"
+at = [269, 199]
+color = "#ffffff"
+motion = { kind = "pulse", period_ms = 1500, from = 0.15, to = 1.0 }
+
+[[effect]]
+mask = "star-small.png"
+at = [309, 197]
+color = "#ffffff"
+motion = { kind = "pulse", period_ms = 2113, from = 0.15, to = 1.0 }
+
+[[effect]]
+mask = "star.png"
+at = [343, 203]
+color = "#ffffff"
+motion = { kind = "pulse", period_ms = 2726, from = 0.15, to = 1.0 }
+
+[[effect]]
+mask = "star.png"
+at = [375, 195]
+color = "#ffffff"
+motion = { kind = "pulse", period_ms = 3339, from = 0.15, to = 1.0 }
+
+[[effect]]
+mask = "star-small.png"
+at = [500, 216]
+color = "#ffffff"
+motion = { kind = "pulse", period_ms = 1852, from = 0.15, to = 1.0 }
+
+[[effect]]
+mask = "star.png"
+at = [444, 200]
+color = "#ffffff"
+motion = { kind = "pulse", period_ms = 2465, from = 0.15, to = 1.0 }
+
+[[effect]]
+mask = "star.png"
+at = [331, 217]
+color = "#ffffff"
+motion = { kind = "pulse", period_ms = 3078, from = 0.15, to = 1.0 }
+
+[[effect]]
+mask = "star-small.png"
+at = [286, 222]
+color = "#ffffff"
+motion = { kind = "pulse", period_ms = 1591, from = 0.15, to = 1.0 }
+
+[[effect]]
+mask = "moonlight-a.png"
+at = [475, 269]
+color = "#f6ecc8aa"
+motion = { kind = "pulse", period_ms = 1600, from = 0.1, to = 1.0 }
+
+[[effect]]
+mask = "moonlight-b.png"
+at = [475, 272]
+color = "#f6ecc8aa"
+motion = { kind = "pulse", period_ms = 2100, from = 0.1, to = 1.0 }
+
+[[effect]]
+mask = "tent-glow.png"
+at = [282, 265]
+color = "#ffd08096"
+motion = { kind = "pulse", period_ms = 2600, from = 1.0, to = 0.45 }
+
+[[effect]]
+mask = "tent-spill.png"
+at = [270, 282]
+color = "#ffc07022"
+motion = { kind = "pulse", period_ms = 2600, from = 1.0, to = 0.5 }
+
+[[effect]]
+mask = "lantern-glow.png"
+at = [425, 249]
+color = "#ffd08024"
+motion = { kind = "pulse", period_ms = 2900, from = 1.0, to = 0.6 }
+
+[[effect]]
+mask = "flame-red.png"
+at = [378, 281]
+color = "#e0502a"
+motion = { kind = "pulse", period_ms = 950, from = 1.0, to = 0.6 }
+
+[[effect]]
+mask = "flame-orange-a.png"
+at = [379, 277]
+color = "#ff8c2a"
+motion = { kind = "pulse", period_ms = 690, from = 1.0, to = 0.15 }
+
+[[effect]]
+mask = "flame-orange-b.png"
+at = [378, 275]
+color = "#ff8c2a"
+motion = { kind = "pulse", period_ms = 810, from = 0.15, to = 1.0 }
+
+[[effect]]
+mask = "flame-yellow.png"
+at = [381, 287]
+color = "#ffd25a"
+motion = { kind = "pulse", period_ms = 540, from = 1.0, to = 0.3 }
+
+[[effect]]
+mask = "flame-white.png"
+at = [383, 291]
+color = "#fff3c8"
+motion = { kind = "pulse", period_ms = 1130, from = 0.1, to = 0.9 }
+
+[[effect]]
+mask = "spark.png"
+at = [381, 282]
+color = "#ffd25a"
+motion = { kind = "rise", period_ms = 1300, dx = -4, dy = -34, from = 1.0, to = 0.0 }
+
+[[effect]]
+mask = "spark.png"
+at = [385, 279]
+color = "#ff8c2a"
+motion = { kind = "rise", period_ms = 1900, dx = 3, dy = -34, from = 1.0, to = 0.0 }
+
+[[effect]]
+mask = "spark.png"
+at = [388, 282]
+color = "#ffd25a"
+motion = { kind = "rise", period_ms = 2400, dx = 6, dy = -34, from = 1.0, to = 0.0 }
+
+[[effect]]
+mask = "spark.png"
+at = [383, 279]
+color = "#ff8c2a"
+motion = { kind = "rise", period_ms = 1600, dx = -1, dy = -34, from = 1.0, to = 0.0 }
+
+[[effect]]
+mask = "spark.png"
+at = [386, 282]
+color = "#ffd25a"
+motion = { kind = "rise", period_ms = 2100, dx = 1, dy = -34, from = 1.0, to = 0.0 }
+
+[[effect]]
+mask = "smoke.png"
+at = [383, 268]
+color = "#8a8a9a5a"
+motion = { kind = "rise", period_ms = 4300, dx = 8, dy = -26, from = 0.7, to = 0.0 }
+
+[[effect]]
+mask = "smoke.png"
+at = [385, 268]
+color = "#8a8a9a5a"
+motion = { kind = "rise", period_ms = 5600, dx = 12, dy = -26, from = 0.7, to = 0.0 }
+
+[[effect]]
+mask = "firelight-wide.png"
+at = [315, 258]
+color = "#ff9a3c1e"
+motion = { kind = "pulse", period_ms = 2300, from = 1.0, to = 0.75 }
+
+[[effect]]
+mask = "firelight.png"
+at = [339, 272]
+color = "#ff9a3c1e"
+motion = { kind = "pulse", period_ms = 1700, from = 1.0, to = 0.6 }
+
+[[effect]]
+mask = "firelight-near.png"
+at = [361, 284]
+color = "#ff9a3c1e"
+motion = { kind = "pulse", period_ms = 1100, from = 1.0, to = 0.7 }
+
+[[effect]]
+mask = "firefly-glow.png"
+at = [277, 311]
+color = "#d8ff7a3c"
+motion = { kind = "wander", period_ms = 3300, dx = 14, dy = -8, from = 0.2, to = 1.0 }
+
+[[effect]]
+mask = "firefly.png"
+at = [278, 312]
+color = "#eaffa0"
+motion = { kind = "wander", period_ms = 3300, dx = 14, dy = -8, from = 0.2, to = 1.0 }
+
+[[effect]]
+mask = "firefly-glow.png"
+at = [335, 269]
+color = "#d8ff7a3c"
+motion = { kind = "wander", period_ms = 4277, dx = -10, dy = 6, from = 0.2, to = 1.0 }
+
+[[effect]]
+mask = "firefly.png"
+at = [336, 270]
+color = "#eaffa0"
+motion = { kind = "wander", period_ms = 4277, dx = -10, dy = 6, from = 0.2, to = 1.0 }
+
+[[effect]]
+mask = "firefly-glow.png"
+at = [437, 331]
+color = "#d8ff7a3c"
+motion = { kind = "wander", period_ms = 5254, dx = 12, dy = -10, from = 0.2, to = 1.0 }
+
+[[effect]]
+mask = "firefly.png"
+at = [438, 332]
+color = "#eaffa0"
+motion = { kind = "wander", period_ms = 5254, dx = 12, dy = -10, from = 0.2, to = 1.0 }
+
+[[effect]]
+mask = "firefly-glow.png"
+at = [485, 301]
+color = "#d8ff7a3c"
+motion = { kind = "wander", period_ms = 6231, dx = -16, dy = 8, from = 0.2, to = 1.0 }
+
+[[effect]]
+mask = "firefly.png"
+at = [486, 302]
+color = "#eaffa0"
+motion = { kind = "wander", period_ms = 6231, dx = -16, dy = 8, from = 0.2, to = 1.0 }
+
+[[effect]]
+mask = "firefly-glow.png"
+at = [407, 267]
+color = "#d8ff7a3c"
+motion = { kind = "wander", period_ms = 4208, dx = 10, dy = 9, from = 0.2, to = 1.0 }
+
+[[effect]]
+mask = "firefly.png"
+at = [408, 268]
+color = "#eaffa0"
+motion = { kind = "wander", period_ms = 4208, dx = 10, dy = 9, from = 0.2, to = 1.0 }
+
+[[effect]]
+mask = "firefly-glow.png"
+at = [267, 291]
+color = "#d8ff7a3c"
+motion = { kind = "wander", period_ms = 5185, dx = 8, dy = 12, from = 0.2, to = 1.0 }
+
+[[effect]]
+mask = "firefly.png"
+at = [268, 292]
+color = "#eaffa0"
+motion = { kind = "wander", period_ms = 5185, dx = 8, dy = 12, from = 0.2, to = 1.0 }
+
+[[effect]]
+mask = "firefly-glow.png"
+at = [469, 341]
+color = "#d8ff7a3c"
+motion = { kind = "wander", period_ms = 6162, dx = -8, dy = -9, from = 0.2, to = 1.0 }
+
+[[effect]]
+mask = "firefly.png"
+at = [470, 342]
+color = "#eaffa0"
+motion = { kind = "wander", period_ms = 6162, dx = -8, dy = -9, from = 0.2, to = 1.0 }
+
+[[effect]]
+mask = "firefly-glow.png"
+at = [311, 337]
+color = "#d8ff7a3c"
+motion = { kind = "wander", period_ms = 4139, dx = 14, dy = -6, from = 0.2, to = 1.0 }
+
+[[effect]]
+mask = "firefly.png"
+at = [312, 338]
+color = "#eaffa0"
+motion = { kind = "wander", period_ms = 4139, dx = 14, dy = -6, from = 0.2, to = 1.0 }
+
+[[effect]]
+mask = "firefly-glow.png"
+at = [229, 321]
+color = "#d8ff7a3c"
+motion = { kind = "wander", period_ms = 5116, dx = 12, dy = 8, from = 0.2, to = 1.0 }
+
+[[effect]]
+mask = "firefly.png"
+at = [230, 322]
+color = "#eaffa0"
+motion = { kind = "wander", period_ms = 5116, dx = 12, dy = 8, from = 0.2, to = 1.0 }
+
+[[effect]]
+mask = "firefly-glow.png"
+at = [535, 319]
+color = "#d8ff7a3c"
+motion = { kind = "wander", period_ms = 6093, dx = -10, dy = 10, from = 0.2, to = 1.0 }
+
+[[effect]]
+mask = "firefly.png"
+at = [536, 320]
+color = "#eaffa0"
+motion = { kind = "wander", period_ms = 6093, dx = -10, dy = 10, from = 0.2, to = 1.0 }
