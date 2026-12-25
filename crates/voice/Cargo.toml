@@ -11,5 +11,6 @@ bytes = "1"
 # On Linux, PipeWire when it is running, else ALSA, which cpal always builds.
 cpal = { version = "0.18", features = ["pipewire"] }
 crossbeam-channel = "0.5"
+nnnoiseless = { version = "0.5.2", default-features = false }
 opus = "0.4"
 ringbuf = "0.5"

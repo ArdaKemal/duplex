@@ -8,9 +8,10 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded};
 use ringbuf::traits::Consumer;
 
 use crate::audio::{InputStream, open_input_stream};
+use crate::denoise::MicDenoiser;
 use crate::engine::{apply_input_gain, sanitize_gain};
-use crate::resample::FRAME_DURATION_MS;
-use crate::slot::DeviceSlot;
+use crate::resample::{FRAME_DURATION_MS, FRAME_SAMPLES, INTERNAL_SAMPLE_RATE, Resampler};
+use crate::slot::{DeviceSlot, SlotChange};
 
 const MONITOR_TICK: Duration = Duration::from_millis(FRAME_DURATION_MS as u64);
 const CONTROL_CHANNEL_CAPACITY: usize = 16;
@@ -26,6 +27,7 @@ enum MonitorCommand {
 pub struct InputLevelMonitor {
     control_tx: Sender<MonitorCommand>,
     input_gain: Arc<AtomicU32>,
+    noise_suppression: Arc<AtomicBool>,
     level: Arc<AtomicU32>,
     running: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
@@ -33,14 +35,20 @@ pub struct InputLevelMonitor {
 
 impl InputLevelMonitor {
     /// Starts capturing from `input_device` (or the system default when `None`)
-    /// and continuously updates the RMS input level after applying `input_gain`.
-    pub fn start(input_device: Option<String>, input_gain: f32) -> Result<Self> {
+    /// and continuously updates the RMS input level after noise suppression and `input_gain`.
+    pub fn start(
+        input_device: Option<String>,
+        input_gain: f32,
+        noise_suppression: bool,
+    ) -> Result<Self> {
         let (control_tx, control_rx) = bounded(CONTROL_CHANNEL_CAPACITY);
         let gain = Arc::new(AtomicU32::new(sanitize_gain(input_gain).to_bits()));
+        let suppression = Arc::new(AtomicBool::new(noise_suppression));
         let level = Arc::new(AtomicU32::new(0.0f32.to_bits()));
         let running = Arc::new(AtomicBool::new(true));
 
         let worker_gain = Arc::clone(&gain);
+        let worker_suppression = Arc::clone(&suppression);
         let worker_level = Arc::clone(&level);
         let worker_running = Arc::clone(&running);
 
@@ -51,6 +59,7 @@ impl InputLevelMonitor {
                     input_device,
                     control_rx,
                     worker_gain,
+                    worker_suppression,
                     worker_level,
                     worker_running,
                 );
@@ -60,6 +69,7 @@ impl InputLevelMonitor {
         Ok(Self {
             control_tx,
             input_gain: gain,
+            noise_suppression: suppression,
             level,
             running,
             worker: Some(worker),
@@ -75,6 +85,10 @@ impl InputLevelMonitor {
     pub fn set_input_gain(&self, gain: f32) {
         self.input_gain
             .store(sanitize_gain(gain).to_bits(), Ordering::Release);
+    }
+
+    pub fn set_noise_suppression(&self, on: bool) {
+        self.noise_suppression.store(on, Ordering::Release);
     }
 
     /// Switches the monitored input device without restarting the thread.
@@ -108,11 +122,17 @@ impl Drop for InputLevelMonitor {
 struct CaptureHandle {
     stream: InputStream,
     cons: ringbuf::HeapCons<f32>,
+    resampler: Resampler,
 }
 
 fn open(device_id: Option<&str>, err_tx: &Sender<String>) -> Result<CaptureHandle> {
     let (stream, cons) = open_input_stream(device_id, err_tx.clone())?;
-    Ok(CaptureHandle { stream, cons })
+    let resampler = Resampler::new(stream.sample_rate, INTERNAL_SAMPLE_RATE);
+    Ok(CaptureHandle {
+        stream,
+        cons,
+        resampler,
+    })
 }
 
 fn accumulate_chunk_sq(samples: &mut [f32], gain: f32) -> f64 {
@@ -129,12 +149,16 @@ fn run_monitor(
     initial_device: Option<String>,
     control_rx: Receiver<MonitorCommand>,
     input_gain: Arc<AtomicU32>,
+    noise_suppression: Arc<AtomicBool>,
     level: Arc<AtomicU32>,
     running: Arc<AtomicBool>,
 ) {
     let (err_tx, err_rx) = bounded::<String>(ERROR_CHANNEL_CAPACITY);
     let mut capture = DeviceSlot::<CaptureHandle>::new(initial_device);
+    let mut denoiser = MicDenoiser::default();
     let mut raw_buf = vec![0.0f32; 4096];
+    // Audio at the internal rate that does not fill a frame yet.
+    let mut pending = Vec::<f32>::with_capacity(FRAME_SAMPLES * 4);
     let mut next_tick = Instant::now() + MONITOR_TICK;
 
     loop {
@@ -156,24 +180,39 @@ fn run_monitor(
         }
 
         while err_rx.try_recv().is_ok() {}
-        capture.poll(
+        let change = capture.poll(
             Instant::now(),
             |c| c.stream.error_flag.load(Ordering::Acquire),
             |id| open(id, &err_tx),
         );
+        if matches!(change, SlotChange::Opened) {
+            pending.clear();
+            denoiser.pause();
+        }
 
         if let Some(cap) = capture.stream_mut() {
             let gain = f32::from_bits(input_gain.load(Ordering::Acquire));
-            let mut sum_sq = 0.0f64;
-            let mut count = 0usize;
             loop {
                 let n = cap.cons.pop_slice(&mut raw_buf);
                 if n == 0 {
                     break;
                 }
-                sum_sq += accumulate_chunk_sq(&mut raw_buf[..n], gain);
-                count += n;
+                cap.resampler.process(&raw_buf[..n], &mut pending);
             }
+
+            let suppress = noise_suppression.load(Ordering::Acquire);
+            let mut sum_sq = 0.0f64;
+            let mut count = 0usize;
+            for frame in pending.as_chunks_mut::<FRAME_SAMPLES>().0 {
+                if suppress {
+                    denoiser.process(frame);
+                } else {
+                    denoiser.pause();
+                }
+                sum_sq += accumulate_chunk_sq(frame, gain);
+                count += frame.len();
+            }
+            pending.drain(..count);
             if count > 0 {
                 let measured = (sum_sq / count as f64).sqrt() as f32;
                 level.store(measured.to_bits(), Ordering::Release);

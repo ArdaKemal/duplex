@@ -68,6 +68,8 @@ pub struct AppSettings {
     pub voice_output_device: Option<String>,
     /// Microphone input gain percentage (`0..=200`, default `100`).
     pub voice_input_gain: u16,
+    /// Whether background noise is removed from the microphone.
+    pub voice_noise_suppression: bool,
     /// Voice activation threshold in dBFS (`-60..=0`, default `-36`).
     pub voice_vad_threshold_db: i8,
 }
@@ -88,6 +90,7 @@ impl Default for AppSettings {
             voice_input_device: None,
             voice_output_device: None,
             voice_input_gain: DEFAULT_VOICE_INPUT_GAIN,
+            voice_noise_suppression: true,
             voice_vad_threshold_db: DEFAULT_VOICE_VAD_THRESHOLD_DB,
         }
     }
@@ -129,6 +132,7 @@ impl AppSettings {
             "voice_input_device": self.voice_input_device,
             "voice_output_device": self.voice_output_device,
             "voice_input_gain": self.voice_input_gain,
+            "voice_noise_suppression": self.voice_noise_suppression,
             "voice_vad_threshold_db": self.voice_vad_threshold_db,
         });
         let data = serde_json::to_vec_pretty(&value)
@@ -180,6 +184,10 @@ impl AppSettings {
                 .and_then(|v| v.as_u64())
                 .map(|n| n.min(u64::from(MAX_VOICE_INPUT_GAIN)) as u16)
                 .unwrap_or(DEFAULT_VOICE_INPUT_GAIN),
+            voice_noise_suppression: value
+                .get("voice_noise_suppression")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true),
             voice_vad_threshold_db: value
                 .get("voice_vad_threshold_db")
                 .and_then(|v| v.as_i64())
@@ -986,6 +994,22 @@ impl View {
                                     .accessibility_label("Voice gain"),
                             ),
                     )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(field_label("Noise suppression"))
+                            .child(
+                                Switch::new("voice-noise-suppression")
+                                    .small()
+                                    .checked(self.app_settings.voice_noise_suppression)
+                                    .color(semantic::success())
+                                    .on_click(cx.listener(|v, checked: &bool, _, cx| {
+                                        v.set_voice_noise_suppression(*checked, cx);
+                                    })),
+                            ),
+                    )
                     .child({
                         let threshold_db = self.app_settings.voice_vad_threshold_db;
                         let threshold_frac = db_to_meter_fraction(f32::from(threshold_db));
@@ -1384,7 +1408,7 @@ impl View {
     }
 
     /// Saves what a switch changed.
-    fn save_switches(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn save_switches(&mut self, cx: &mut Context<Self>) {
         if let Err(e) = self.store_settings(cx) {
             if let Some(ui) = self.settings.as_mut() {
                 ui.error = Some(format!("Failed to save settings: {e}"));
@@ -1889,6 +1913,7 @@ mod tests {
             voice_input_device: Some("mic-1".into()),
             voice_output_device: Some("spk-1".into()),
             voice_input_gain: 145,
+            voice_noise_suppression: false,
             voice_vad_threshold_db: -28,
         };
         saved.save(&dir).unwrap();

@@ -89,6 +89,16 @@ impl View {
         cx.notify();
     }
 
+    pub(crate) fn set_voice_noise_suppression(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.app_settings.voice_noise_suppression = on;
+        let voice = self.voice.read(cx);
+        voice.with_engine(|engine| engine.set_noise_suppression(on));
+        if let Some(monitor) = &self.voice_meter.monitor {
+            monitor.set_noise_suppression(on);
+        }
+        self.save_switches(cx);
+    }
+
     pub(crate) fn set_voice_vad_threshold_db(
         &mut self,
         threshold_db: i8,
@@ -154,6 +164,7 @@ impl View {
             match InputLevelMonitor::start(
                 self.app_settings.voice_input_device.clone(),
                 self.app_settings.voice_input_gain_linear(),
+                self.app_settings.voice_noise_suppression,
             ) {
                 Ok(monitor) => {
                     self.voice_meter.monitor = Some(Arc::new(monitor));

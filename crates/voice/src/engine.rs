@@ -12,6 +12,7 @@ use ringbuf::traits::{Consumer, Producer};
 
 use crate::audio::{InputStream, OutputStream, open_input_stream, open_output_stream};
 use crate::codec::{DEFAULT_OPUS_BITRATE, MAX_OPUS_PACKET_BYTES, OpusEncoder};
+use crate::denoise::MicDenoiser;
 use crate::jitter::DEFAULT_TARGET_DELAY_FRAMES;
 use crate::mixer::{DEFAULT_SPEAKING_THRESHOLD, Mixer, SPEAKING_HOLD_TICKS, rms, soft_clip};
 use crate::resample::{FRAME_DURATION_MS, FRAME_SAMPLES, INTERNAL_SAMPLE_RATE, Resampler};
@@ -44,6 +45,8 @@ pub struct VoiceConfig {
     pub jitter_delay_frames: usize,
     /// Linear microphone input gain multiplier in `[0.0, 2.0]` (default: `1.0`).
     pub input_gain: f32,
+    /// Remove background noise from the microphone (default: `true`).
+    pub noise_suppression: bool,
     /// Local microphone RMS threshold for VAD / speaking indicator.
     pub vad_threshold: f32,
     /// Start muted (microphone suppressed).
@@ -60,6 +63,7 @@ impl Default for VoiceConfig {
             bitrate: DEFAULT_OPUS_BITRATE,
             jitter_delay_frames: DEFAULT_TARGET_DELAY_FRAMES,
             input_gain: DEFAULT_INPUT_GAIN,
+            noise_suppression: true,
             vad_threshold: DEFAULT_SPEAKING_THRESHOLD,
             muted: false,
             deafened: false,
@@ -139,6 +143,7 @@ pub struct VoiceEngine {
     muted: Arc<AtomicBool>,
     deafened: Arc<AtomicBool>,
     input_gain: Arc<AtomicU32>,
+    noise_suppression: Arc<AtomicBool>,
     vad_threshold: Arc<AtomicU32>,
     running: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
@@ -160,6 +165,7 @@ impl VoiceEngine {
         let muted = Arc::new(AtomicBool::new(config.muted));
         let deafened = Arc::new(AtomicBool::new(config.deafened));
         let input_gain = Arc::new(AtomicU32::new(sanitize_gain(config.input_gain).to_bits()));
+        let noise_suppression = Arc::new(AtomicBool::new(config.noise_suppression));
         let vad_threshold = Arc::new(AtomicU32::new(
             sanitize_threshold(config.vad_threshold).to_bits(),
         ));
@@ -168,6 +174,7 @@ impl VoiceEngine {
         let encoder = OpusEncoder::new(config.bitrate).context("failed to initialize encoder")?;
         let worker_running = Arc::clone(&running);
         let worker_gain = Arc::clone(&input_gain);
+        let worker_suppression = Arc::clone(&noise_suppression);
         let worker_vad = Arc::clone(&vad_threshold);
 
         let worker = thread::Builder::new()
@@ -181,6 +188,7 @@ impl VoiceEngine {
                     inbound_rx,
                     event_tx,
                     worker_gain,
+                    worker_suppression,
                     worker_vad,
                     worker_running,
                 );
@@ -194,6 +202,7 @@ impl VoiceEngine {
             muted,
             deafened,
             input_gain,
+            noise_suppression,
             vad_threshold,
             running,
             worker: Some(worker),
@@ -266,6 +275,10 @@ impl VoiceEngine {
         f32::from_bits(self.input_gain.load(Ordering::Acquire))
     }
 
+    pub fn set_noise_suppression(&self, on: bool) {
+        self.noise_suppression.store(on, Ordering::Release);
+    }
+
     pub fn set_vad_threshold(&self, threshold: f32) {
         self.vad_threshold
             .store(sanitize_threshold(threshold).to_bits(), Ordering::Release);
@@ -332,6 +345,7 @@ struct WorkerState {
     capture: DeviceSlot<CaptureState>,
     playback: DeviceSlot<PlaybackState>,
     mixer: Mixer,
+    denoiser: MicDenoiser,
     muted: bool,
     deafened: bool,
     local_speaking: bool,
@@ -354,6 +368,7 @@ impl WorkerState {
         );
         if matches!(capture, SlotChange::Opened) {
             self.in_queue.clear();
+            self.denoiser.pause();
         }
         let playback = self.playback.poll(
             now,
@@ -422,6 +437,7 @@ fn run_worker(
     inbound_rx: Receiver<InboundPacket>,
     event_tx: Sender<VoiceEvent>,
     input_gain: Arc<AtomicU32>,
+    noise_suppression: Arc<AtomicBool>,
     vad_threshold: Arc<AtomicU32>,
     running: Arc<AtomicBool>,
 ) {
@@ -433,6 +449,7 @@ fn run_worker(
         capture: DeviceSlot::new(config.input_device),
         playback: DeviceSlot::new(config.output_device),
         mixer,
+        denoiser: MicDenoiser::default(),
         muted: config.muted,
         deafened: config.deafened,
         local_speaking: false,
@@ -485,7 +502,7 @@ fn run_worker(
             }
         }
 
-        // Capture -> resample -> VAD -> encode -> send.
+        // Capture -> resample -> denoise -> VAD -> encode -> send.
         if let Some(cap) = state.capture.stream_mut() {
             loop {
                 let n = cap.cons.pop_slice(&mut in_raw_buf);
@@ -507,6 +524,12 @@ fn run_worker(
             while state.in_queue.len() >= FRAME_SAMPLES {
                 for sample in &mut frame_buf {
                     *sample = state.in_queue.pop_front().unwrap_or(0.0);
+                }
+
+                if noise_suppression.load(Ordering::Acquire) && !state.muted {
+                    state.denoiser.process(&mut frame_buf);
+                } else {
+                    state.denoiser.pause();
                 }
 
                 let gain = f32::from_bits(input_gain.load(Ordering::Acquire));

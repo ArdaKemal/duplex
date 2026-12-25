@@ -149,6 +149,7 @@ Build hierarchy with weight and color before size.
 - Once in, click a free tile or seat to go there; a see-through copy of your bot shows where you would land.
 - Names sit under the bots, or behind the back where seats line up one behind the other. Speaking brightens the name and makes the bot talk, bob and hop, each out of step with the others; a turned-off mic or speaker shows its icon in the error color. Bots move only while they talk, and under reduced motion only open their mouths.
 - Click someone else for a card with their volume and a mute for you alone. It applies to the person on all their devices, is remembered, and is never sent to anyone. Someone you silenced has a quiet speaker mark by their name, and their bot still talks.
+- Background noise is removed from your microphone before anyone hears it. Settings › Voice has one switch for it, on by default, and the meter there shows the level after it.
 - Mute, deafen and leave float under the doormat. Elsewhere, the sidebar's call bar carries them.
 
 ## Vertical panes & project graph

@@ -183,6 +183,7 @@ impl Voice {
             input_device: settings.voice_input_device.clone(),
             output_device: settings.voice_output_device.clone(),
             input_gain: settings.voice_input_gain_linear(),
+            noise_suppression: settings.voice_noise_suppression,
             vad_threshold: settings.voice_vad_threshold_rms(),
             muted: self.muted,
             deafened: self.deafened,
