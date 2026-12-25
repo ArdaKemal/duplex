@@ -9,7 +9,7 @@ mod reconcile;
 mod versions;
 mod voice_rooms;
 pub use governance::PendingJoinRequest;
-pub use images::ChatImage;
+pub use images::{ChatImage, image_store};
 pub use ledger::Moved;
 pub use merge::FileBaseRecord;
 pub use pins::{MAX_NOTE_BYTES, MAX_WHY_BYTES, Pin, PinItem, PinnedMessage};

@@ -3,6 +3,7 @@
 //! keeps the latest pick they have heard of, saves it, and tells each peer they meet.
 
 use super::*;
+use crate::voice::Voice;
 use duplex_sync::VoiceControl;
 use std::{
     collections::{HashMap, HashSet},
@@ -160,27 +161,27 @@ fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-impl View {
+impl Voice {
     /// Changes a room's background for everyone.
-    pub(super) fn set_room_background(
+    pub(crate) fn set_room_background(
         &mut self,
         call: [u8; 16],
         kind: Kind,
         cx: &mut Context<Self>,
     ) {
-        if self.voice_room.shared.background(call) != kind {
+        if self.shared.background(call) != kind {
             self.pick_for_room(call, Choice::Background, kind.id(), cx);
         }
     }
 
     /// Turns positional audio in a room on or off for everyone.
     pub(crate) fn toggle_room_positional(&mut self, call: [u8; 16], cx: &mut Context<Self>) {
-        let on = !self.voice_room.shared.positional(call);
+        let on = !self.shared.positional(call);
         self.pick_for_room(call, Choice::Positional, on.into(), cx);
     }
 
     fn pick_for_room(&mut self, call: [u8; 16], choice: Choice, value: u8, cx: &mut Context<Self>) {
-        let pick = self.voice_room.shared.current(call, choice);
+        let pick = self.shared.current(call, choice);
         self.room_pick_changed(call, choice, pick.next(value, now_ms()), cx);
     }
 
@@ -196,7 +197,6 @@ impl View {
     ) {
         let heard = Pick { at, value };
         if self
-            .voice_room
             .shared
             .current(call, choice)
             .yields_to(heard, now_ms())
@@ -212,10 +212,7 @@ impl View {
         pick: Pick,
         cx: &mut Context<Self>,
     ) {
-        if choice == Choice::Background {
-            self.voice_room.hover = None;
-        }
-        let shared = &mut self.voice_room.shared;
+        let shared = &mut self.shared;
         shared.picks.insert((call, choice), pick);
         shared
             .told
@@ -229,10 +226,10 @@ impl View {
 
     /// Tells the current picks to every connected peer that has not heard them.
     pub(crate) fn tell_room_picks(&mut self, cx: &mut Context<Self>) {
-        let shared = &mut self.voice_room.shared;
+        let shared = &mut self.shared;
         shared.told.retain(|&(peer, ..)| self.changes.online(peer));
         let ready = self.changes.voice_ready_peers();
-        for room in &self.voice_rooms {
+        for room in &self.listed {
             let call = call_of(room.id);
             for choice in Choice::ALL {
                 let Some(pick) = shared.picks.get(&(call, choice)) else {

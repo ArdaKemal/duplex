@@ -44,11 +44,12 @@ fn accepted_invitation_adds_a_workspace_without_adopting_the_original_database()
             joining.await
         })
         .unwrap_or_else(|_| panic!("Timed out joining the local relay"))?;
-    assert_eq!(joined.db.workspace().0, id);
-    assert_eq!(joined.snapshot.0, "Design");
-    assert!(joined.snapshot.1.is_empty());
+    assert_eq!(joined.start.db.workspace().0, id);
+    assert_eq!(joined.contents.snapshot.0, "Design");
+    assert!(joined.contents.snapshot.1.is_empty());
     assert!(
         joined
+            .start
             .connection
             .as_ref()
             .unwrap()
@@ -135,8 +136,8 @@ fn directory_and_sidebar_share_the_profile_without_overlapping_actions(app: &mut
     let mut view = None;
     let (_, window) = app.add_window_view(|window, cx| {
         let host = cx.new(|cx| {
-            let mut host = Workspaces::new(dir.path().to_owned(), Default::default(), cx);
-            let index = host.attach(data, window, cx);
+            let mut host = test_host(dir.path(), cx);
+            let index = host.load(data, window, cx);
             host.active = Some(index);
             view = Some(host.sessions[index].view.clone());
             host
@@ -190,9 +191,9 @@ fn profile_opens_gallery_and_cards_restore_their_own_draft(app: &mut TestAppCont
     let mut host = None;
     let (_, window) = app.add_window_view(|window, cx| {
         let entity = cx.new(|cx| {
-            let mut host = Workspaces::new(dir.path().to_owned(), Default::default(), cx);
+            let mut host = test_host(dir.path(), cx);
             for data in loaded {
-                host.attach(data, window, cx);
+                host.load(data, window, cx);
             }
             host.active = Some(0);
             let first = host.sessions[0].view.read(cx).input.clone();
@@ -281,8 +282,8 @@ fn wide_csv_table_scrolls_sideways_in_the_inspector(app: &mut TestAppContext) {
     let mut view = None;
     let (_, window) = app.add_window_view(|window, cx| {
         let host = cx.new(|cx| {
-            let mut host = Workspaces::new(dir.path().to_owned(), Default::default(), cx);
-            let index = host.attach(data, window, cx);
+            let mut host = test_host(dir.path(), cx);
+            let index = host.load(data, window, cx);
             host.active = Some(index);
             view = Some(host.sessions[index].view.clone());
             host
@@ -369,8 +370,8 @@ fn agent_reply_overflow(app: &mut TestAppContext, reply: &str) -> Pixels {
     let mut view = None;
     let (_, window) = app.add_window_view(|window, cx| {
         let host = cx.new(|cx| {
-            let mut host = Workspaces::new(dir.path().to_owned(), Default::default(), cx);
-            let index = host.attach(data, window, cx);
+            let mut host = test_host(dir.path(), cx);
+            let index = host.load(data, window, cx);
             host.active = Some(index);
             view = Some(host.sessions[index].view.clone());
             host
@@ -421,8 +422,8 @@ fn last_chat_message_clears_the_composer(app: &mut TestAppContext) {
     let mut view = None;
     let (_, window) = app.add_window_view(|window, cx| {
         let host = cx.new(|cx| {
-            let mut host = Workspaces::new(dir.path().to_owned(), Default::default(), cx);
-            let index = host.attach(data, window, cx);
+            let mut host = test_host(dir.path(), cx);
+            let index = host.load(data, window, cx);
             host.active = Some(index);
             view = Some(host.sessions[index].view.clone());
             host
@@ -459,7 +460,7 @@ fn toasts_keep_clear_of_the_toolbar_and_the_window_edge(app: &mut TestAppContext
     });
     let mut toasts = None;
     let (_, window) = app.add_window_view(|window, cx| {
-        let host = cx.new(|cx| Workspaces::new(dir.path().to_owned(), Default::default(), cx));
+        let host = cx.new(|cx| test_host(dir.path(), cx));
         toasts = Some(host.read(cx).toasts.clone());
         Root::new(host, window, cx)
     });
@@ -504,8 +505,8 @@ fn a_file_left_open_does_not_keep_you_in_its_project(app: &mut TestAppContext) {
     let mut view = None;
     let (_, window) = app.add_window_view(|window, cx| {
         let host = cx.new(|cx| {
-            let mut host = Workspaces::new(dir.path().to_owned(), Default::default(), cx);
-            let index = host.attach(data, window, cx);
+            let mut host = test_host(dir.path(), cx);
+            let index = host.load(data, window, cx);
             host.active = Some(index);
             view = Some(host.sessions[index].view.clone());
             host
@@ -572,8 +573,8 @@ fn renaming_a_file_moves_it_on_disk_and_in_the_editor(app: &mut TestAppContext) 
     let mut view = None;
     let (_, window) = app.add_window_view(|window, cx| {
         let host = cx.new(|cx| {
-            let mut host = Workspaces::new(dir.path().to_owned(), Default::default(), cx);
-            let index = host.attach(data, window, cx);
+            let mut host = test_host(dir.path(), cx);
+            let index = host.load(data, window, cx);
             host.active = Some(index);
             view = Some(host.sessions[index].view.clone());
             host
@@ -603,7 +604,7 @@ fn renaming_a_file_moves_it_on_disk_and_in_the_editor(app: &mut TestAppContext) 
         }
     };
     go(&|v, w, cx| {
-        v.sync.ignore_watchers();
+        v.worker.update(cx, |worker, _| worker.watching.ignore());
         v.open_text(project, "docs/a.md", "first", w, cx)
     });
 

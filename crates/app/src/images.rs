@@ -1,6 +1,6 @@
 use super::*;
 use crate::design::*;
-use duplex_chat::ChatImage;
+use duplex_chat::{ChatImage, image_store};
 use duplex_files::{Hash, Store};
 use gpui_component::menu::ContextMenuExt;
 use std::{
@@ -283,11 +283,10 @@ impl View {
     }
 
     fn prepare_images(&mut self, probe: bool, cx: &mut Context<Self>) {
-        let Some(db) = self.db.as_ref() else { return };
         if self.images.channel != self.active {
             self.images = Images::new(self.active);
         }
-        let store = db.images(self.active);
+        let store = image_store(&self.worker.read(cx).chat_folder, self.active);
         if probe {
             self.probe_attachments(cx);
         }

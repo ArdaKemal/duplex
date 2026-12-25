@@ -34,7 +34,8 @@ impl Workspaces {
         let current = self.active == Some(index);
         let identity = project_identity(&name);
         let local_member = v.changes.local_member_info();
-        let member = local_member.as_ref().or(session.offline_member.as_ref());
+        let worker = session.worker.read(cx);
+        let member = local_member.as_ref().or(worker.offline_member.as_ref());
         let byline = member
             .map(|m| {
                 let role = match m.role {

@@ -58,6 +58,8 @@ pub struct AppSettings {
     pub agent_context_tokens: Option<u32>,
     /// Whether Duplex checks for new releases automatically in the background.
     pub auto_update: bool,
+    /// Whether closing the window leaves Duplex running in the tray instead of quitting.
+    pub close_to_tray: bool,
     /// In-app, system, and per-type notification preferences.
     pub notifications: crate::notifications::NotificationSettings,
     /// Serialized input audio device ID, or `None` for the system default.
@@ -81,6 +83,7 @@ impl Default for AppSettings {
             agent_api_key: None,
             agent_context_tokens: None,
             auto_update: true,
+            close_to_tray: true,
             notifications: crate::notifications::NotificationSettings::default(),
             voice_input_device: None,
             voice_output_device: None,
@@ -121,6 +124,7 @@ impl AppSettings {
             "agent_api_key": self.agent_api_key,
             "agent_context_tokens": self.agent_context_tokens,
             "auto_update": self.auto_update,
+            "close_to_tray": self.close_to_tray,
             "notifications": self.notifications.to_json(),
             "voice_input_device": self.voice_input_device,
             "voice_output_device": self.voice_output_device,
@@ -160,6 +164,10 @@ impl AppSettings {
                 .filter(|&n| (4_096..=2_000_000).contains(&n)),
             auto_update: value
                 .get("auto_update")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true),
+            close_to_tray: value
+                .get("close_to_tray")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true),
             notifications: crate::notifications::NotificationSettings::from_json(
@@ -256,6 +264,7 @@ impl SelectItem for FontOption {
 pub enum SettingsCategory {
     #[default]
     Appearance,
+    Window,
     Notifications,
     Voice,
     Network,
@@ -263,8 +272,9 @@ pub enum SettingsCategory {
     Updates,
 }
 
-const SETTINGS_CATEGORIES: [SettingsCategory; 6] = [
+const SETTINGS_CATEGORIES: [SettingsCategory; 7] = [
     SettingsCategory::Appearance,
+    SettingsCategory::Window,
     SettingsCategory::Notifications,
     SettingsCategory::Voice,
     SettingsCategory::Network,
@@ -276,6 +286,7 @@ impl SettingsCategory {
     fn label(self) -> &'static str {
         match self {
             Self::Appearance => "Appearance",
+            Self::Window => "Window",
             Self::Notifications => "Notifications",
             Self::Voice => "Voice",
             Self::Network => "Network",
@@ -287,6 +298,7 @@ impl SettingsCategory {
     fn icon(self) -> Glyph {
         match self {
             Self::Appearance => PROJ_LAYERS,
+            Self::Window => ICON_MONITOR,
             Self::Notifications => ICON_BELL,
             Self::Voice => ICON_HEADPHONES,
             Self::Network => ICON_LINK,
@@ -298,6 +310,7 @@ impl SettingsCategory {
     fn id(self) -> &'static str {
         match self {
             Self::Appearance => "settings-cat-appearance",
+            Self::Window => "settings-cat-window",
             Self::Notifications => "settings-cat-notifications",
             Self::Voice => "settings-cat-voice",
             Self::Network => "settings-cat-network",
@@ -901,6 +914,7 @@ impl View {
                             .child(font_field(&ui.mono_font))
                             .child(font_sample("let scale = 1.0 / 256.0;").mono(cx)),
                     ),
+                SettingsCategory::Window => self.window_settings_content(cx),
                 SettingsCategory::Notifications => self.notifications_settings_content(cx),
                 SettingsCategory::Voice => div()
                     .flex()
@@ -975,7 +989,7 @@ impl View {
                     .child({
                         let threshold_db = self.app_settings.voice_vad_threshold_db;
                         let threshold_frac = db_to_meter_fraction(f32::from(threshold_db));
-                        let meter_db = self.voice.meter_level_db;
+                        let meter_db = self.voice_meter.level_db;
                         let meter_frac = db_to_meter_fraction(meter_db);
                         let above_cutoff =
                             meter_frac > 0.0 && meter_db >= f32::from(threshold_db);
@@ -1187,7 +1201,7 @@ impl View {
             self.app_settings.mono_font.as_deref(),
             cx,
         );
-        if let Err(e) = self.app_settings.save(&self.data_dir) {
+        if let Err(e) = self.store_settings(cx) {
             if let Some(ui) = self.settings.as_mut() {
                 ui.error = Some(format!("Failed to save settings: {e}"));
             }
@@ -1266,7 +1280,7 @@ impl View {
             self.app_settings.mono_font.as_deref(),
             cx,
         );
-        if let Err(e) = self.app_settings.save(&self.data_dir) {
+        if let Err(e) = self.store_settings(cx) {
             if let Some(ui) = self.settings.as_mut() {
                 ui.error = Some(format!("Failed to save settings: {e}"));
             }
@@ -1311,7 +1325,11 @@ impl View {
         self.app_settings.agent_model = trimmed(&ui.agent_model.read(cx).value());
         self.app_settings.agent_api_key = trimmed(&ui.agent_api_key.read(cx).value());
         self.app_settings.agent_context_tokens = agent_context_tokens;
-        if let Err(e) = self.app_settings.save(&self.data_dir) {
+        let stored = self.store_settings(cx);
+        let Some(ui) = self.settings.as_mut() else {
+            return;
+        };
+        if let Err(e) = stored {
             ui.error = Some(format!("Failed to save settings: {e}"));
             cx.notify();
             return;
@@ -1328,8 +1346,46 @@ impl View {
         cx.notify();
     }
 
-    fn save_notification_settings(&mut self, cx: &mut Context<Self>) {
-        if let Err(e) = self.app_settings.save(&self.data_dir) {
+    /// Saves the settings and lets the rest of the app go by them.
+    pub(super) fn store_settings(&self, cx: &mut Context<Self>) -> io::Result<()> {
+        desktop::set_settings(self.app_settings.clone(), cx);
+        self.app_settings.save(&self.data_dir)
+    }
+
+    fn window_settings_content(&self, cx: &Context<Self>) -> Div {
+        // What people call the place where the icon goes.
+        let label = if cfg!(target_os = "macos") {
+            "Close to menu bar"
+        } else {
+            "Close to tray"
+        };
+        div()
+            .h(px(36.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(
+                div()
+                    .type_style(Type::Body)
+                    .text_color(text::primary())
+                    .child(label),
+            )
+            .child(
+                Switch::new("close-to-tray")
+                    .small()
+                    .checked(self.app_settings.close_to_tray)
+                    .color(semantic::success())
+                    .on_click(cx.listener(|v, checked: &bool, _, cx| {
+                        v.app_settings.close_to_tray = *checked;
+                        v.save_switches(cx);
+                    })),
+            )
+    }
+
+    /// Saves what a switch changed.
+    fn save_switches(&mut self, cx: &mut Context<Self>) {
+        if let Err(e) = self.store_settings(cx) {
             if let Some(ui) = self.settings.as_mut() {
                 ui.error = Some(format!("Failed to save settings: {e}"));
             }
@@ -1377,7 +1433,7 @@ impl View {
                     .color(semantic::success())
                     .on_click(cx.listener(|v, checked: &bool, _, cx| {
                         v.app_settings.notifications.in_app = *checked;
-                        v.save_notification_settings(cx);
+                        v.save_switches(cx);
                     })),
             ))
             .child(
@@ -1393,7 +1449,7 @@ impl View {
                             .color(semantic::success())
                             .on_click(cx.listener(|v, checked: &bool, _, cx| {
                                 v.app_settings.notifications.system = *checked;
-                                v.save_notification_settings(cx);
+                                v.save_switches(cx);
                             })),
                     )),
             );
@@ -1417,7 +1473,7 @@ impl View {
                                 .color(semantic::success())
                                 .on_click(cx.listener(move |v, _: &bool, _, cx| {
                                     v.app_settings.notifications.toggle(kind);
-                                    v.save_notification_settings(cx);
+                                    v.save_switches(cx);
                                 })),
                         ))
                 }),
@@ -1448,7 +1504,7 @@ impl View {
                                     .on_click(cx.listener(|v, _, _, cx| {
                                         v.app_settings.notifications.in_app = true;
                                         v.app_settings.notifications.system = true;
-                                        v.save_notification_settings(cx);
+                                        v.save_switches(cx);
                                     }))
                                     .child("Turn on")
                                     .into_any_element()
@@ -1456,7 +1512,7 @@ impl View {
                                 small_button("notif-global-off", Paint::secondary())
                                     .on_click(cx.listener(|v, _, _, cx| {
                                         v.app_settings.notifications.turn_off();
-                                        v.save_notification_settings(cx);
+                                        v.save_switches(cx);
                                     }))
                                     .child("Turn off")
                                     .into_any_element()
@@ -1486,7 +1542,7 @@ impl View {
             let updater = cx.global::<crate::update::AppUpdater>().0.clone();
             updater.update(cx, |u, cx| u.set_auto_check(enabled, cx));
         }
-        if let Err(e) = self.app_settings.save(&self.data_dir) {
+        if let Err(e) = self.store_settings(cx) {
             if let Some(ui) = self.settings.as_mut() {
                 ui.error = Some(format!("Failed to save settings: {e}"));
             }
@@ -1823,6 +1879,7 @@ mod tests {
             agent_api_key: Some("secret".into()),
             agent_context_tokens: Some(131_072),
             auto_update: false,
+            close_to_tray: false,
             notifications: crate::notifications::NotificationSettings {
                 in_app: true,
                 system: false,

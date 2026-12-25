@@ -216,7 +216,7 @@ impl View {
             return row.into_any_element();
         }
         let view = cx.weak_entity();
-        let unread = self.notifications.unread_count(id);
+        let unread = self.worker.read(cx).notifications.unread_count(id);
         let row = nav_item(("channel", id.0.as_u128() as u64), active)
             .on_click(cx.listener(move |v, _, w, cx| v.run(Command::Select(id), w, cx)))
             .child(nav_icon(ICON_HASH, active))
@@ -261,7 +261,7 @@ impl View {
         let identity = project_identity(&project.name);
         // Unread messages take the trailing slot over presence, so the
         // "who is working here" avatars give way to the count.
-        let unread = self.notifications.unread_count(channel.id);
+        let unread = self.worker.read(cx).notifications.unread_count(channel.id);
         let others: Vec<Member> = if unread > 0 {
             Vec::new()
         } else {
@@ -322,7 +322,7 @@ impl View {
             return row.into_any_element();
         }
         let view = cx.weak_entity();
-        let count = self.voice.participant_count(voice_room::call_of(id));
+        let count = self.voice.read(cx).participant_count(voice_room::call_of(id));
         nav_item(("voice-room", id.0.as_u128() as u64), active)
             .debug_selector(|| format!("voice row {}", room.name))
             .on_click(cx.listener(move |v, _, w, cx| v.run(Command::ShowVoice(id), w, cx)))
@@ -375,7 +375,8 @@ impl View {
 
     /// The call you are in, while you are somewhere other than its room.
     fn voice_bar(&self, cx: &Context<Self>) -> Option<Div> {
-        let active_call = self.voice.active_call?;
+        let voice = self.voice.read(cx);
+        let active_call = voice.active_call?;
         let room = self
             .voice_rooms
             .iter()
@@ -388,11 +389,11 @@ impl View {
         let mut participants: Vec<(PeerId, String, bool, bool, bool)> = vec![(
             self.member_identity(self.peer),
             "You".to_owned(),
-            self.voice.local_speaking,
-            self.voice.muted,
-            self.voice.deafened,
+            voice.local_speaking,
+            voice.muted,
+            voice.deafened,
         )];
-        if let Some(room) = self.voice.rooms.get(&active_call.call) {
+        if let Some(room) = voice.rooms.get(&active_call.call) {
             let mut remote: Vec<(PeerId, voice::RemoteVoicePeer)> =
                 room.iter().map(|(&p, &s)| (p, s)).collect();
             remote.sort_by_key(|(p, _)| p.0);

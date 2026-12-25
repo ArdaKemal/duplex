@@ -2,6 +2,7 @@
 //! This stays on your device: nobody is told that you turned them down.
 
 use super::*;
+use crate::voice::Voice;
 use gpui_component::slider::{Slider, SliderEvent, SliderState};
 use duplex_voice::{Ears, ears};
 use std::{collections::HashMap, path::PathBuf};
@@ -100,6 +101,57 @@ fn parse(raw: &str) -> HashMap<PeerId, Volume> {
         .collect()
 }
 
+impl Voice {
+    fn set_person_volume(
+        &mut self,
+        identity: PeerId,
+        volume: Volume,
+        save: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.volumes.get(identity) != volume {
+            self.volumes.set(identity, volume);
+            self.apply_person_volumes();
+            cx.notify();
+        }
+        if save {
+            self.volumes.save(cx);
+        }
+    }
+
+    /// Hands the audio engine how loud everyone else in the call is for you.
+    pub(crate) fn apply_person_volumes(&self) {
+        self.set_peer_gains(self.person_ears());
+    }
+
+    /// How loud everyone else in the call is in each of your ears: the volume you gave them,
+    /// from where they stand if the room has positional audio.
+    pub(crate) fn person_ears(&self) -> Vec<(PeerId, Ears)> {
+        let Some(active) = self.active_call else {
+            return Vec::new();
+        };
+        let tiles: HashMap<PeerId, Tile> = if self.shared.positional(active.call) {
+            self.room_tiles(active.call).into_iter().collect()
+        } else {
+            HashMap::new()
+        };
+        let you = tiles.get(&self.me);
+        self.peers_in_call()
+            .map(|peer| {
+                let volume = self.volumes.get(users::identity(&self.changes, self.me, peer));
+                let ears = match you.zip(tiles.get(&peer)) {
+                    Some((you, them)) => {
+                        let ahead = |to: u8, from: u8| f32::from(to) - f32::from(from);
+                        ears(ahead(them.x, you.x), ahead(them.y, you.y))
+                    }
+                    None => [1.; 2],
+                };
+                (peer, ears.map(|ear| ear * volume.gain()))
+            })
+            .collect()
+    }
+}
+
 /// The open card.
 pub struct PersonCard {
     /// The device whose bot was clicked.
@@ -111,7 +163,7 @@ pub struct PersonCard {
 impl View {
     pub(super) fn open_person_card(&mut self, peer: PeerId, cx: &mut Context<Self>) {
         let identity = self.member_identity(peer);
-        let percent = self.voice_room.volumes.get(identity).percent;
+        let percent = self.voice.read(cx).volumes.get(identity).percent;
         let slider = cx.new(|_| {
             SliderState::new()
                 .min(0.)
@@ -129,7 +181,9 @@ impl View {
                 // Reaching for the volume means you want to hear them.
                 muted: false,
             };
-            v.set_person_volume(identity, volume, done, cx);
+            v.voice.update(cx, |voice, cx| {
+                voice.set_person_volume(identity, volume, done, cx);
+            });
         });
         self.voice_room.card = Some(PersonCard {
             peer,
@@ -137,56 +191,6 @@ impl View {
             _changes: changes,
         });
         cx.notify();
-    }
-
-    fn set_person_volume(
-        &mut self,
-        identity: PeerId,
-        volume: Volume,
-        save: bool,
-        cx: &mut Context<Self>,
-    ) {
-        if self.voice_room.volumes.get(identity) != volume {
-            self.voice_room.volumes.set(identity, volume);
-            self.apply_person_volumes();
-            cx.notify();
-        }
-        if save {
-            self.voice_room.volumes.save(cx);
-        }
-    }
-
-    /// Hands the audio engine how loud everyone else in the call is for you.
-    pub(crate) fn apply_person_volumes(&self) {
-        self.voice.set_peer_gains(self.person_ears());
-    }
-
-    /// How loud everyone else in the call is in each of your ears: the volume you gave them,
-    /// from where they stand if the room has positional audio.
-    pub(crate) fn person_ears(&self) -> Vec<(PeerId, Ears)> {
-        let Some(active) = self.voice.active_call else {
-            return Vec::new();
-        };
-        let tiles: HashMap<PeerId, Tile> = if self.voice_room.shared.positional(active.call) {
-            self.room_tiles(active.call).into_iter().collect()
-        } else {
-            HashMap::new()
-        };
-        let you = tiles.get(&self.peer);
-        self.voice
-            .peers_in_call()
-            .map(|peer| {
-                let volume = self.voice_room.volumes.get(self.member_identity(peer));
-                let ears = match you.zip(tiles.get(&peer)) {
-                    Some((you, them)) => {
-                        let ahead = |to: u8, from: u8| f32::from(to) - f32::from(from);
-                        ears(ahead(them.x, you.x), ahead(them.y, you.y))
-                    }
-                    None => [1.; 2],
-                };
-                (peer, ears.map(|ear| ear * volume.gain()))
-            })
-            .collect()
     }
 
     /// The card over the person's bot, or under it near the top of the room.
@@ -199,7 +203,7 @@ impl View {
         cx: &Context<Self>,
     ) -> Div {
         let identity = o.identity;
-        let volume = self.voice_room.volumes.get(identity);
+        let volume = self.voice.read(cx).volumes.get(identity);
         let mute = icon_button_with(
             "person-mute",
             if volume.muted {
@@ -219,9 +223,11 @@ impl View {
             },
         )
         .on_click(cx.listener(move |v, _, _, cx| {
-            let volume = v.voice_room.volumes.get(identity);
-            let muted = !volume.muted;
-            v.set_person_volume(identity, Volume { muted, ..volume }, true, cx);
+            v.voice.update(cx, |voice, cx| {
+                let volume = voice.volumes.get(identity);
+                let muted = !volume.muted;
+                voice.set_person_volume(identity, Volume { muted, ..volume }, true, cx);
+            });
         }));
 
         let (x, y) = plan.origin(o.tile);

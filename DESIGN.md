@@ -192,6 +192,13 @@ Build hierarchy with weight and color before size.
 - CSV and JSON files open as their preview. Markdown opens as code, with Preview in its menu and toolbar. Previews never load images, and only web and mail links open.
 - Every created or synced project gets a watched local folder automatically. Avoid manual folder linking.
 
+## Background
+
+- Closing the window leaves Duplex running in the tray (the menu bar on macOS): sync, watched folders, notifications and the call you are in go on. Settings › Window has one switch that makes closing quit instead.
+- The icon is there only while the window is not. A click opens the window where it was, and its menu has Open and Quit.
+- Notifications without a window always come from the system. A click opens the window at what they are about.
+- Starting Duplex again shows the one that already runs.
+
 ## Motion
 
 The same type of thing always moves the same way. Durations live in `motion` in [`tokens.rs`](crates/app/src/design/tokens.rs); views never pick their own.

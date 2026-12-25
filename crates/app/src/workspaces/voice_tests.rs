@@ -60,7 +60,7 @@ fn voice_rooms_are_added_renamed_and_deleted_in_the_sidebar(app: &mut TestAppCon
     assert_eq!(names(&view, window), ["Lounge", "Studio"]);
     // It opens, but nothing joins on its own.
     assert_eq!(shown(&view, window).as_deref(), Some("Studio"));
-    window.read(|cx| assert!(view.read(cx).voice.active_call.is_none()));
+    window.read(|cx| assert!(view.read(cx).voice.read(cx).active_call.is_none()));
 
     rename(&view, window, "voice row Studio", "Stage");
     assert_eq!(names(&view, window), ["Lounge", "Stage"]);
@@ -76,10 +76,9 @@ fn voice_rooms_are_added_renamed_and_deleted_in_the_sidebar(app: &mut TestAppCon
 
     // Deleting the room you are in and look at takes you out of both.
     window.update(|_, cx| {
-        view.update(cx, |v, _| {
-            let call = crate::voice_room::call_of(v.voice_room.shown.unwrap());
-            v.voice.active_call = Some(ActiveCall { call });
-        })
+        let v = view.read(cx);
+        let call = crate::voice_room::call_of(v.voice_room.shown.unwrap());
+        v.voice.clone().update(cx, |voice, _| voice.active_call = Some(ActiveCall { call }));
     });
     pick(window, "voice row Stage", "down down enter");
     assert_eq!(names(&view, window), ["Kitchen", "Stage"], "deleted without asking");
@@ -88,7 +87,7 @@ fn voice_rooms_are_added_renamed_and_deleted_in_the_sidebar(app: &mut TestAppCon
     assert_eq!(names(&view, window), ["Kitchen"]);
     window.read(|cx| {
         let v = view.read(cx);
-        assert!(v.voice.active_call.is_none());
+        assert!(v.voice.read(cx).active_call.is_none());
         assert!(v.screen == Screen::Board);
     });
 }
@@ -101,8 +100,8 @@ fn every_room_shows_its_own_background(app: &mut TestAppContext) {
         db.create_voice_room("Studio").unwrap();
     });
     window.update(|_, cx| {
-        view.update(cx, |v, cx| {
-            let call = |i: usize| crate::voice_room::call_of(v.voice_rooms[i].id);
+        view.read(cx).voice.clone().update(cx, |v, cx| {
+            let call = |i: usize| crate::voice_room::call_of(v.listed[i].id);
             let (lounge, studio) = (call(0), call(1));
             v.hear_room_pick(studio, Choice::Background, Kind::Campfire.id(), 1, cx);
             let plan = |kind| &duplex_rooms::scene(kind).plan;
@@ -120,9 +119,9 @@ fn positional_audio_follows_where_people_stand(app: &mut TestAppContext) {
     click(window, "voice row Lounge", MouseButton::Left);
     let peer = PeerId::generate();
     let (call, floor) = window.update(|_, cx| {
-        view.update(cx, |v, _| {
-            let call = crate::voice_room::call_of(v.voice_room.shown.unwrap());
-            v.voice.active_call = Some(ActiveCall { call });
+        let call = crate::voice_room::call_of(view.read(cx).voice_room.shown.unwrap());
+        view.read(cx).voice.clone().update(cx, |v, _| {
+            v.active_call = Some(ActiveCall { call });
             // The longest row of floor to walk along.
             let plan = v.room_plan(call);
             let row = |y| {
@@ -137,17 +136,17 @@ fn positional_audio_follows_where_people_stand(app: &mut TestAppContext) {
     assert!(right.x - left.x > 4);
     let place = |window: &mut VisualTestContext, them: Tile| {
         window.update(|_, cx| {
-            view.update(cx, |v, _| {
-                v.voice.rooms.entry(call).or_default().entry(peer).or_default().tile = Some(them)
+            view.read(cx).voice.clone().update(cx, |v, _| {
+                v.rooms.entry(call).or_default().entry(peer).or_default().tile = Some(them)
             })
         });
     };
     let walk = |window: &mut VisualTestContext, tile: Tile| {
-        window.update(|_, cx| view.update(cx, |v, cx| v.move_in_voice_room(tile, cx)));
+        window.update(|_, cx| view.read(cx).voice.clone().update(cx, |v, cx| v.move_to(tile, cx)));
     };
     let ears = |window: &mut VisualTestContext| {
         window.read(|cx| {
-            let ears = view.read(cx).person_ears();
+            let ears = view.read(cx).voice.read(cx).person_ears();
             assert_eq!(ears.len(), 1);
             assert_eq!(ears[0].0, peer);
             ears[0].1
@@ -173,7 +172,7 @@ fn positional_audio_follows_where_people_stand(app: &mut TestAppContext) {
     assert_eq!(ears(window), [1.; 2]);
     // Someone else turns it on, and an older word from before does not turn it off again.
     window.update(|_, cx| {
-        view.update(cx, |v, cx| {
+        view.read(cx).voice.clone().update(cx, |v, cx| {
             let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
             let later = later.duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
             v.hear_room_pick(call, Choice::Positional, 1, later, cx);

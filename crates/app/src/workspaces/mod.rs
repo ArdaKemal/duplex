@@ -6,6 +6,8 @@ mod storage;
 #[cfg(test)]
 mod order_tests;
 #[cfg(test)]
+mod background_tests;
+#[cfg(test)]
 mod pin_tests;
 #[cfg(test)]
 mod tests;
@@ -14,16 +16,24 @@ mod voice_tests;
 
 use super::*;
 use duplex_sync::MemberInfo;
+use desktop::Opened;
 use std::path::PathBuf;
-use storage::Loaded;
+pub use storage::{Contents, Loaded};
+use worker::Worker;
 
 pub(super) enum Request {
     Browse,
     OpenJoin,
-    Activate(Uuid),
 }
 
 impl EventEmitter<Request> for View {}
+
+/// A window's content for tests, in an app that keeps its files in `dir`.
+#[cfg(test)]
+fn test_host(dir: &std::path::Path, cx: &mut App) -> Workspaces {
+    desktop::init(dir.to_owned(), Default::default(), None, cx);
+    Workspaces::new(cx)
+}
 
 #[derive(PartialEq, Eq)]
 struct GallerySummary {
@@ -37,8 +47,7 @@ struct GallerySummary {
 struct Session {
     id: Uuid,
     view: Entity<View>,
-    connection: Option<network::Connection>,
-    offline_member: Option<MemberInfo>,
+    worker: Entity<Worker>,
     gallery_summary: Option<GallerySummary>,
 }
 
@@ -65,20 +74,15 @@ impl Session {
         }
     }
     fn member(&self, cx: &App) -> Option<MemberInfo> {
-        if self.connection.is_none() {
-            return self.offline_member.clone();
-        }
-        self.view.read(cx).changes.local_member_info()
+        self.worker.read(cx).member()
     }
 
     fn accessible(&self, cx: &App) -> bool {
-        self.connection.is_none() || self.view.read(cx).changes.local_user_id().is_some()
+        self.worker.read(cx).accessible()
     }
 }
 
-struct Workspaces {
-    root: PathBuf,
-    settings: settings::AppSettings,
+pub struct Workspaces {
     sessions: Vec<Session>,
     active: Option<usize>,
     gallery: bool,
@@ -122,12 +126,10 @@ fn initial_window_bounds(cx: &App) -> Option<Bounds<Pixels>> {
     Some(Bounds::new(origin, size(px(width), px(height))))
 }
 
-pub(super) fn open(root: PathBuf, settings: settings::AppSettings, cx: &mut App) {
+/// Loads every workspace, the one used last first: other databases may need to migrate or
+/// scan large project lists.
+pub fn load_all(dir: PathBuf, cx: &App) -> async_channel::Receiver<anyhow::Result<Loaded>> {
     let executor = cx.background_executor().clone();
-    let dir = root.clone();
-    let window_bounds = initial_window_bounds(cx);
-    // Start showing the last workspace as soon as it's ready. Other databases
-    // may need to migrate or scan large project lists.
     let (tx, rx) = async_channel::bounded(1);
     executor
         .clone()
@@ -148,68 +150,36 @@ pub(super) fn open(root: PathBuf, settings: settings::AppSettings, cx: &mut App)
             }
         })
         .detach();
-    cx.spawn(async move |cx| {
-        let first = rx.recv().await.ok();
-        cx.open_window(
-            WindowOptions {
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Duplex".into()),
-                    ..Default::default()
-                }),
-                window_bounds: window_bounds.map(WindowBounds::Windowed),
-                window_min_size: Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1))),
-                ..Default::default()
-            },
-            move |window, cx| {
-                let host = cx.new(|cx| {
-                    let mut host = Workspaces::new(root, settings, cx);
-                    match first {
-                        Some(Ok(data)) => host.active = Some(host.attach(data, window, cx)),
-                        Some(Err(e)) => host.error = Some(format!("{e:#}")),
-                        None => {}
-                    }
-                    if host.active.is_none() {
-                        host.browse(window, cx);
-                    }
-                    cx.spawn_in(window, async move |weak, cx| {
-                        while let Ok(result) = rx.recv().await {
-                            if weak
-                                .update_in(cx, |host, window, cx| {
-                                    match result {
-                                        Ok(data) => {
-                                            host.attach(data, window, cx);
-                                        }
-                                        Err(e) => host.error = Some(format!("{e:#}")),
-                                    }
-                                    if host.gallery {
-                                        cx.notify();
-                                    }
-                                })
-                                .is_err()
-                            {
-                                break;
-                            }
-                        }
-                    })
-                    .detach();
-                    host
-                });
-                cx.new(|cx| Root::new(host, window, cx))
-            },
-        )
-        .await
-        .expect("Open Duplex");
-    })
-    .detach();
+    rx
+}
+
+/// Opens where the window was before, if there was one and its display is still there.
+pub fn window_options(before: Option<desktop::Place>, cx: &App) -> WindowOptions {
+    let before = before.filter(|(_, display)| {
+        let displays = cx.displays();
+        display.is_some_and(|id| displays.iter().any(|d| d.id() == id))
+    });
+    let (window_bounds, display_id) = match before {
+        Some((bounds, display)) => (Some(bounds), display),
+        None => (initial_window_bounds(cx).map(WindowBounds::Windowed), None),
+    };
+    WindowOptions {
+        titlebar: Some(TitlebarOptions {
+            title: Some("Duplex".into()),
+            ..Default::default()
+        }),
+        window_bounds,
+        display_id,
+        window_min_size: Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1))),
+        ..Default::default()
+    }
 }
 
 impl Workspaces {
-    fn new(root: PathBuf, settings: settings::AppSettings, cx: &mut App) -> Self {
+    fn new(cx: &mut App) -> Self {
         let toasts = cx.new(|_| notifications::ToastCenter::new());
         cx.set_global(notifications::AppToasts(toasts.clone()));
         Self {
-            root,
-            settings,
             sessions: Vec::new(),
             active: None,
             gallery: false,
@@ -226,35 +196,108 @@ impl Workspaces {
         }
     }
 
+    /// Runs a workspace and shows it.
+    fn load(&mut self, loaded: Loaded, window: &mut Window, cx: &mut Context<Self>) -> usize {
+        let opened = desktop::run(loaded, cx);
+        self.attach(opened, window, cx)
+    }
+
+    /// What a new window shows, starting with the workspace that is ready first.
+    pub fn open(
+        first: Option<anyhow::Result<Opened>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut host = Self::new(cx);
+        match first {
+            Some(Ok(opened)) => {
+                let index = host.attach(opened, window, cx);
+                if host.sessions[index].accessible(cx) {
+                    host.active = Some(index);
+                    desktop::set_current(host.sessions[index].id, cx);
+                }
+            }
+            Some(Err(e)) => host.error = Some(format!("{e:#}")),
+            None => {}
+        }
+        if host.active.is_none() {
+            host.browse(window, cx);
+        }
+        host.follow_pending(window, cx);
+        host
+    }
+
+    pub fn fail(&mut self, error: String, cx: &mut Context<Self>) {
+        self.error = Some(error);
+        cx.notify();
+    }
+
+    /// Who looks at the window, and what they see in it.
+    pub fn audience(&self, window: &Window, cx: &App) -> notifications::Audience {
+        match self.current().filter(|_| !self.gallery) {
+            Some(session) => session.view.read(cx).audience(window),
+            None => notifications::Audience::elsewhere(
+                desktop::settings(cx).notifications.clone(),
+                window,
+            ),
+        }
+    }
+
+    /// Shows what someone clicked on, if its workspace is here.
+    pub fn follow_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((workspace, _)) = desktop::pending_link(cx) else {
+            return;
+        };
+        let index = match *workspace {
+            Some(id) => {
+                let index = self.sessions.iter().position(|s| s.id == id);
+                if index.is_none() {
+                    // It may still be on its way into this window.
+                    return;
+                }
+                index
+            }
+            None => self.active,
+        };
+        let Some((_, target)) = desktop::take_link(cx) else {
+            return;
+        };
+        let Some(index) = index.filter(|&i| self.sessions[i].accessible(cx)) else {
+            return;
+        };
+        self.activate(index, window, cx);
+        let view = self.sessions[index].view.clone();
+        view.update(cx, |view, cx| view.go_to(target, window, cx));
+    }
+
     fn current(&self) -> Option<&Session> {
         self.active.and_then(|i| self.sessions.get(i))
     }
 
-    fn attach(&mut self, data: Loaded, window: &mut Window, cx: &mut Context<Self>) -> usize {
-        let id = data.db.workspace().0;
+    /// Shows a running workspace in this window.
+    pub fn attach(
+        &mut self,
+        opened: Opened,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let Opened {
+            worker,
+            contents,
+            reopened,
+            error,
+        } = opened;
+        let id = worker.read(cx).id;
         if let Some(index) = self.sessions.iter().position(|s| s.id == id) {
             return index;
         }
-        let changes = data
-            .connection
-            .as_ref()
-            .map(|c| c.changes.clone())
-            .unwrap_or_default();
         let view = cx.new(|cx| {
-            let mut view = View::new(
-                data.db,
-                data.channels,
-                data.messages,
-                data.snapshot,
-                changes,
-                data.updates,
-                self.root.clone(),
-                self.settings.clone(),
-                window,
-                cx,
-            );
-            if data.error.is_some() {
-                view.error = data.error;
+            let mut view = View::new(worker.clone(), contents, window, cx);
+            if error.is_some() {
+                view.error = error;
+            }
+            if reopened {
+                view.run(Command::Refresh, window, cx);
             }
             view
         });
@@ -266,11 +309,6 @@ impl Workspaces {
                     host.open_join_dialog(window, cx);
                 }
             }
-            Request::Activate(id) => {
-                if let Some(index) = host.sessions.iter().position(|s| s.id == *id) {
-                    host.activate(index, window, cx);
-                }
-            }
         })
         .detach();
         cx.observe_in(&view, window, |host, view, window, cx| {
@@ -278,7 +316,8 @@ impl Workspaces {
                 .current()
                 .is_some_and(|s| s.view == view && !s.accessible(cx))
             {
-                view.update(cx, |v, cx| v.leave_voice(cx));
+                let voice = view.read(cx).voice.clone();
+                voice.update(cx, |voice, cx| voice.leave(cx));
                 host.active = None;
                 host.browse(window, cx);
             } else if host.gallery
@@ -295,8 +334,7 @@ impl Workspaces {
         self.sessions.push(Session {
             id,
             view,
-            connection: data.connection,
-            offline_member: data.offline_member,
+            worker,
             gallery_summary: None,
         });
         self.sessions.len() - 1
@@ -305,9 +343,6 @@ impl Workspaces {
     fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.gallery {
             self.previous_focus = window.focused(cx);
-            if let Some(session) = self.current() {
-                self.settings = session.view.read(cx).app_settings.clone();
-            }
         }
         self.gallery = true;
         for session in &mut self.sessions {
@@ -325,15 +360,16 @@ impl Workspaces {
         if self.active != Some(index) {
             if let Some(prev) = self.active.and_then(|i| self.sessions.get(i)) {
                 prev.view.update(cx, |v, cx| {
-                    v.leave_voice(cx);
+                    v.voice.update(cx, |voice, cx| voice.leave(cx));
                     v.stop_voice_meter(cx);
                     v.announce_away(cx);
                 });
             }
             let id = session.id;
+            desktop::set_current(id, cx);
             session.view.update(cx, |v, cx| {
-                if v.app_settings != self.settings {
-                    v.app_settings = self.settings.clone();
+                if v.app_settings != *desktop::settings(cx) {
+                    v.app_settings = desktop::settings(cx).clone();
                     v.settings = None;
                     if v.screen == Screen::Settings {
                         v.open_settings(false, window, cx);
@@ -341,7 +377,7 @@ impl Workspaces {
                 }
                 cx.notify();
             });
-            let path = self.root.join(storage::LAST);
+            let path = desktop::root(cx).join(storage::LAST);
             let previous = self.write_selection.take();
             self.write_selection = Some(cx.background_executor().spawn(async move {
                 if let Some(previous) = previous {
@@ -396,7 +432,7 @@ impl Workspaces {
                     .find_map(|var| std::env::var(var).ok())
                     .unwrap_or_default()
             });
-        let dir = self.root.clone();
+        let dir = desktop::root(cx).to_owned();
         let executor = cx.background_executor().clone();
         self.saving = true;
         self.error = None;
@@ -425,7 +461,7 @@ impl Workspaces {
     ) {
         match result {
             Ok(data) => {
-                let index = self.attach(data, window, cx);
+                let index = self.load(data, window, cx);
                 if self.gallery {
                     self.activate(index, window, cx);
                 }

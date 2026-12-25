@@ -51,9 +51,14 @@ pub fn insert(db: &Connection, id: Uuid, images: &[ChatImage]) -> Result<()> {
     Ok(())
 }
 
+/// Where the images of a channel are, for a workspace that keeps its chat in `chat_folder`.
+pub fn image_store(chat_folder: &std::path::Path, channel: ChannelId) -> Store {
+    Store::new(chat_folder.join(channel.0.to_string()).join("images"))
+}
+
 impl WorkspaceStore {
     pub fn images(&self, channel: ChannelId) -> Store {
-        Store::new(self.chat_folder.join(channel.0.to_string()).join("images"))
+        image_store(&self.chat_folder, channel)
     }
 
     pub fn shared_content(&self, hash: Hash) -> Result<(Store, u64)> {

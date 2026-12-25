@@ -25,8 +25,8 @@ pub(super) fn open<'a>(
     let mut view = None;
     let (_, window) = app.add_window_view(|window, cx| {
         let host = cx.new(|cx| {
-            let mut host = Workspaces::new(dir.to_owned(), Default::default(), cx);
-            let index = host.attach(data, window, cx);
+            let mut host = test_host(dir, cx);
+            let index = host.load(data, window, cx);
             host.active = Some(index);
             view = Some(host.sessions[index].view.clone());
             host
@@ -34,7 +34,10 @@ pub(super) fn open<'a>(
         Root::new(host, window, cx)
     });
     let view = view.unwrap();
-    window.update(|_, cx| view.update(cx, |v, _| v.sync.ignore_watchers()));
+    window.update(|_, cx| {
+        let worker = view.read(cx).worker.clone();
+        worker.update(cx, |worker, _| worker.watching.ignore());
+    });
     window.simulate_resize(size(px(1500.), px(900.)));
     window.run_until_parked();
     (view, window)

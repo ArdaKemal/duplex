@@ -253,7 +253,7 @@ impl View {
             &self.sync,
             peer_names,
             online_peers,
-            self.notifications.last_seen_seq,
+            self.worker.read(cx).notifications.last_seen_seq,
             self.last_online_at,
             self.db_path.clone(),
         );

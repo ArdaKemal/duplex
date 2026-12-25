@@ -8,9 +8,11 @@ mod chat;
 mod commands;
 mod conflicts;
 mod creation;
+mod desktop;
 mod editor;
 mod images;
 mod inspector;
+mod instance;
 mod jobs;
 mod panes;
 mod pins;
@@ -39,11 +41,13 @@ fn test_executors() -> (gpui::BackgroundExecutor, gpui::ForegroundExecutor) {
 mod render;
 mod settings;
 mod sidebar;
+mod tray;
 mod update;
 mod users;
 mod voice;
 mod voice_room;
 mod watching;
+mod worker;
 mod workspaces;
 use duplex_chat::{Chat, Message};
 use duplex_core::*;
@@ -82,8 +86,11 @@ struct View {
     opening_file: Option<(ProjectId, String)>,
     /// Whether the file being opened should show its preview, not its code.
     preview_on_open: bool,
-    /// Away while a job uses it.
-    db: Option<Chat>,
+    /// Goes on without the window.
+    worker: Entity<worker::Worker>,
+    db: worker::Db,
+    /// A job uses the database.
+    working: bool,
     db_path: Option<std::path::PathBuf>,
     /// Unix timestamp of when this workspace was previously active.
     last_online_at: Option<i64>,
@@ -99,11 +106,10 @@ struct View {
     mode: Mode,
     error: Option<String>,
     peer: PeerId,
-    workspace_id: Uuid,
     changes: duplex_sync::Changes,
-    voice: voice::VoiceState,
+    voice: Entity<voice::Voice>,
+    voice_meter: voice::Meter,
     voice_room: voice_room::VoiceRoomUi,
-    notifications: notifications::Notifications,
     /// When each message was sent that has not been stored yet.
     sending: std::collections::VecDeque<std::time::Instant>,
 
@@ -126,17 +132,20 @@ struct View {
 
 impl View {
     fn new(
-        db: Chat,
-        channels: Vec<Channel>,
-        messages: Vec<Message>,
-        snapshot: project_sync::Snapshot,
-        changes: duplex_sync::Changes,
-        updates: async_channel::Receiver<duplex_sync::Update>,
-        data_dir: std::path::PathBuf,
-        app_settings: settings::AppSettings,
+        worker: Entity<worker::Worker>,
+        contents: workspaces::Contents,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let workspaces::Contents {
+            channels,
+            messages,
+            snapshot,
+            voice_rooms,
+            last_online_at,
+        } = contents;
+        let data_dir = desktop::root(cx).to_owned();
+        let app_settings = desktop::settings(cx).clone();
         let scroll = ScrollHandle::new();
         scroll.scroll_to_bottom();
         let scrollbar = cx.new(|_| chat::ScrollbarView::new(scroll.clone(), "chat-scrollbar"));
@@ -172,61 +181,46 @@ impl View {
             _ => {}
         })
         .detach();
-        cx.spawn_in(window, async move |weak, cx| {
-            while let Ok(update) = updates.recv().await {
-                let res = weak.update_in(cx, |view, window, cx| match update {
-                    duplex_sync::Update::LiveEdit => {
-                        view.drain_live_edits(window, cx);
-                    }
-                    duplex_sync::Update::Voice => {
-                        view.drain_voice_controls(cx);
-                    }
-                    duplex_sync::Update::Presence => {
-                        view.check_attachment_sources(cx);
-                        view.check_project_sources(cx);
-                        view.schedule_typing_tick(cx);
-                        view.sync_new_editor_peers(cx);
-                        view.sync_voice_presence(cx);
-                        cx.notify();
-                    }
-                    duplex_sync::Update::Chat => {
-                        view.run(Command::Refresh, window, cx);
-                    }
-                    duplex_sync::Update::Governance => {
-                        view.run(Command::Refresh, window, cx);
-                    }
-                    duplex_sync::Update::Relay => {
-                        cx.notify();
-                    }
-                });
-                if res.is_err() {
-                    break;
-                }
+        cx.subscribe_in(&worker, window, |this, _, event, window, cx| match event {
+            worker::Event::Update(update) => this.on_update(*update, window, cx),
+            worker::Event::Recorded => this.run(Command::Refresh, window, cx),
+            worker::Event::Failed(error) => {
+                this.error = Some(error.clone());
+                cx.notify();
             }
         })
         .detach();
-        // Unbounded, because an event that does not fit would be an edit that never syncs.
-        let (watch_tx, watch_rx) = async_channel::unbounded();
-        let (scan_tx, scan_rx) = async_channel::unbounded();
-        let workspace_id = db.workspace().0;
-        let peer = db.peer();
-        let db_path = db.db_path().map(std::path::Path::to_path_buf);
-        let last_online_at = db
-            .get_local_state("last_online_at")
-            .ok()
-            .flatten()
-            .and_then(|s| s.parse::<i64>().ok());
-        let now_ts = chrono::Utc::now().timestamp();
-        let _ = db.set_local_state("last_online_at", &now_ts.to_string());
-        let notifications = notifications::Notifications::new(
-            db.latest_seq().unwrap_or(0),
-            &changes,
-            &snapshot,
-        );
-        let mut sync = project_sync::ProjectSync::new(snapshot, watch_tx, scan_tx);
-        let watch_err = sync.sync_watchers();
+        let known = (channels.clone(), voice_rooms.clone(), snapshot.1.clone());
+        let watch_err = worker.update(cx, |worker, cx| {
+            worker.attach();
+            worker.know(known.0, known.1, known.2, cx)
+        });
+        let (workspace_id, peer, db, db_path, store, changes, voice) = {
+            let w = worker.read(cx);
+            (
+                w.id,
+                w.peer,
+                w.db.clone(),
+                w.db_path.clone(),
+                w.store.clone(),
+                w.changes.clone(),
+                w.voice.clone(),
+            )
+        };
+        let mut had_engine = voice.read(cx).has_engine();
+        cx.observe(&voice, move |this, voice, cx| {
+            // The meter listens to the call while there is one, and on its own otherwise.
+            let has_engine = voice.read(cx).has_engine();
+            if std::mem::replace(&mut had_engine, has_engine) != has_engine {
+                this.sync_voice_meter(cx);
+            }
+            this.sync_voice_room_ticker(cx);
+            cx.notify();
+        })
+        .detach();
+        cx.on_release(|this, cx| this.leave_window(cx)).detach();
+        let sync = project_sync::ProjectSync::new(snapshot);
         let agent_chat = agent_chat::AgentChatUi::new(workspace_id, &data_dir, window, cx);
-        let voice_room = voice_room::VoiceRoomUi::load(&data_dir, workspace_id);
         let mut view = Self {
             screen: Screen::Board,
             panes: panes::PaneState::default(),
@@ -236,9 +230,9 @@ impl View {
             inspector: None,
             conflicts: Default::default(),
             changes,
-            voice: voice::VoiceState::default(),
-            voice_room,
-            notifications,
+            voice,
+            voice_meter: Default::default(),
+            voice_room: Default::default(),
             sending: Default::default(),
             scroll,
             structured_scroll,
@@ -247,7 +241,7 @@ impl View {
             files_scrollbar,
             composer_empty: true,
             creation: None,
-            files: files::Files::new(db.files.clone()),
+            files: files::Files::new(store),
             sync,
             board_ui,
             users_ui: users::UsersUi::new(cx),
@@ -258,10 +252,10 @@ impl View {
             opening_file: None,
             preview_on_open: false,
             peer,
-            workspace_id,
-
-            voice_rooms: db.voice_rooms().unwrap_or_default(),
-            db: Some(db),
+            voice_rooms,
+            worker,
+            db,
+            working: false,
             db_path,
             last_online_at,
             waiting: Default::default(),
@@ -278,23 +272,12 @@ impl View {
             typing_stop: None,
             typing_tick: None,
         };
-        view.start_watch_listener(watch_rx, window, cx);
-        view.start_scanner(scan_rx, window, cx);
         view.load_images(cx);
         view.merge_cached_conflicts(window, cx);
         if cx.has_global::<update::AppUpdater>() {
             let updater = cx.global::<update::AppUpdater>().0.clone();
-            if let update::UpdateStatus::Available(release) = &updater.read(cx).status {
-                let version = release.version.to_string();
-                view.notify_update_available(&version, window, cx);
-            }
             let mut had_update = updater.read(cx).available_release().is_some();
-            cx.observe_in(&updater, window, move |view, updater, window, cx| {
-                let status = &updater.read(cx).status;
-                if let update::UpdateStatus::Available(release) = status {
-                    let version = release.version.to_string();
-                    view.notify_update_available(&version, window, cx);
-                }
+            cx.observe(&updater, move |view, updater, cx| {
                 let has_update = updater.read(cx).available_release().is_some();
                 let badge_changed = has_update != had_update;
                 had_update = has_update;
@@ -305,6 +288,50 @@ impl View {
             .detach();
         }
         view
+    }
+
+    fn on_update(
+        &mut self,
+        update: duplex_sync::Update,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use duplex_sync::Update;
+        match update {
+            Update::LiveEdit => self.drain_live_edits(window, cx),
+            // The worker takes care of it.
+            Update::Voice => {}
+            Update::Presence => {
+                self.check_attachment_sources(cx);
+                self.check_project_sources(cx);
+                self.schedule_typing_tick(cx);
+                self.sync_new_editor_peers(cx);
+                cx.notify();
+            }
+            Update::Chat | Update::Governance => self.run(Command::Refresh, window, cx),
+            Update::Relay => cx.notify(),
+        }
+    }
+
+    /// The window is gone, but the workspace goes on.
+    fn leave_window(&mut self, cx: &mut App) {
+        let changes = self.changes.clone();
+        let typing = self.typing_sent.take();
+        // Neither in a project nor in a file. A new window may say otherwise right after.
+        let away = changes.set_activity(Default::default());
+        cx.background_spawn(async move {
+            if let Some((channel, _)) = typing {
+                changes.set_typing(channel, false).await;
+            }
+            away.await;
+        })
+        .detach();
+        // Whatever uses the database right now is not worth waiting for.
+        if let Some(db) = self.db.try_lock() {
+            let now = chrono::Utc::now().timestamp();
+            let _ = db.set_local_state("last_online_at", &now.to_string());
+        }
+        self.worker.update(cx, |worker, cx| worker.detach(cx));
     }
 
     fn typing_topic(&self, id: ChannelId) -> ChannelId {
@@ -397,42 +424,45 @@ impl View {
     }
 }
 
-impl Drop for View {
-    fn drop(&mut self) {
-        self.voice.shutdown_sync(&self.changes);
-        if let Some(db) = self.db.as_ref() {
-            let now = chrono::Utc::now().timestamp();
-            let _ = db.set_local_state("last_online_at", &now.to_string());
-        }
-    }
-}
-
 fn main() {
     let dir = settings::data_dir();
     duplex_core::log::init(dir.join("duplex.log"));
     duplex_core::log::install_panic_hook();
     duplex_core::log_info!("app", "Duplex starting (data_dir={})", dir.display());
+    let instance = match instance::claim(&dir) {
+        Ok(Some(instance)) => Some(instance),
+        // The one that already runs has shown itself.
+        Ok(None) => return,
+        Err(e) => {
+            duplex_core::log_warn!("app", "Look for a running Duplex: {e}");
+            None
+        }
+    };
+    let app = application();
+    // Clicking the icon in the Dock.
+    app.on_reopen(|cx| desktop::open(None, cx));
+    app.with_assets(design::Assets).run(move |cx| {
+        cx.set_app_identity("com.duplex.app", "Duplex");
+        gpui_component::init(cx);
+        notifications::init(cx);
+        let app_settings = settings::AppSettings::load(&dir);
+        update::init(dir.clone(), app_settings.auto_update, cx);
+        design::apply_theme(
+            app_settings.theme.as_deref(),
+            &dir,
+            app_settings.ui_font.as_deref(),
+            app_settings.mono_font.as_deref(),
+            cx,
+        );
+        desktop::init(dir, app_settings, instance, cx);
+        desktop::start(cx);
+    });
+}
+
+/// One that can go on without a window. Linux wants to know that from the start.
+fn application() -> Application {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    return gpui_platform::linux(WindowingModes::all());
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
     gpui_platform::application()
-        .with_assets(design::Assets)
-        .run(move |cx| {
-            cx.set_app_identity("com.duplex.app", "Duplex");
-            gpui_component::init(cx);
-            notifications::init(cx);
-            let app_settings = settings::AppSettings::load(&dir);
-            update::init(dir.clone(), app_settings.auto_update, cx);
-            design::apply_theme(
-                app_settings.theme.as_deref(),
-                &dir,
-                app_settings.ui_font.as_deref(),
-                app_settings.mono_font.as_deref(),
-                cx,
-            );
-            cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
-                    cx.quit()
-                }
-            })
-            .detach();
-            workspaces::open(dir, app_settings, cx);
-        });
 }

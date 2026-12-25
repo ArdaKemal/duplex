@@ -2,7 +2,7 @@
 //! OS desktop notifications via `gpui`.
 
 use super::*;
-use crate::design::*;
+use crate::{design::*, desktop::Link, worker::Worker};
 use duplex_chat::IncomingMessage;
 use duplex_files::Hash;
 use duplex_sync::PublicKey;
@@ -48,6 +48,60 @@ impl ToastTone {
 }
 
 type ClickAction = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// What a notification is about, and where a click on it goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    Channel(ChannelId),
+    Users,
+    Conflict(ProjectId, String),
+    Agent(Option<ProjectId>),
+    Updates,
+}
+
+/// Who a notification is for: what they want to hear about, and what they see already.
+pub struct Audience {
+    settings: NotificationSettings,
+    focused: bool,
+    seen: Vec<Target>,
+}
+
+impl Audience {
+    /// Nobody has a window open.
+    pub fn away(settings: NotificationSettings) -> Self {
+        Self {
+            settings,
+            focused: false,
+            seen: Vec::new(),
+        }
+    }
+
+    /// The window shows no workspace.
+    pub fn elsewhere(settings: NotificationSettings, window: &Window) -> Self {
+        Self {
+            focused: window.is_window_active(),
+            ..Self::away(settings)
+        }
+    }
+
+    fn sees(&self, target: &Target) -> bool {
+        self.seen.contains(target)
+    }
+
+    fn delivery(&self, kind: NotificationKind, target: &Target) -> Option<Delivery> {
+        self.settings
+            .resolve_delivery(kind, self.focused, self.sees(target))
+    }
+}
+
+struct Notice {
+    tag: String,
+    glyph: Glyph,
+    tone: ToastTone,
+    title: String,
+    body: String,
+    target: Option<Target>,
+}
 
 /// Individual notification categories that the user can toggle independently.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -245,15 +299,10 @@ impl NotificationSettings {
 // Global system-notification response registry
 // ---------------------------------------------------------------------------
 
-struct SystemEntry {
-    window: AnyWindowHandle,
-    on_click: Option<ClickAction>,
-}
-
 #[derive(Default)]
 struct SystemRegistry {
     order: VecDeque<SharedString>,
-    entries: HashMap<SharedString, SystemEntry>,
+    entries: HashMap<SharedString, Link>,
 }
 
 impl Global for SystemRegistry {}
@@ -267,19 +316,11 @@ pub(super) fn init(cx: &mut App) {
             return;
         }
         cx.dismiss_system_notification(&response.tag).detach();
-        cx.activate(true);
-        let entry = cx
+        let link = cx
             .has_global::<SystemRegistry>()
             .then(|| cx.global_mut::<SystemRegistry>().entries.remove(&response.tag))
             .flatten();
-        if let Some(entry) = entry {
-            let _ = entry.window.update(cx, |_, window, cx| {
-                window.activate_window();
-                if let Some(on_click) = entry.on_click {
-                    on_click(window, cx);
-                }
-            });
-        }
+        desktop::open(link, cx);
     });
 }
 
@@ -287,20 +328,15 @@ fn post_system_notification(
     tag: String,
     title: String,
     body: String,
-    on_click: Option<ClickAction>,
-    window: &Window,
+    link: Option<Link>,
     cx: &mut App,
 ) {
     let full_tag: SharedString = format!("{SYSTEM_TAG_PREFIX}{tag}").into();
-    if cx.has_global::<SystemRegistry>() {
+    if let Some(link) = link
+        && cx.has_global::<SystemRegistry>()
+    {
         let reg = cx.global_mut::<SystemRegistry>();
-        reg.entries.insert(
-            full_tag.clone(),
-            SystemEntry {
-                window: window.window_handle(),
-                on_click,
-            },
-        );
+        reg.entries.insert(full_tag.clone(), link);
         reg.order.retain(|t| t != &full_tag);
         reg.order.push_back(full_tag.clone());
         while reg.order.len() > MAX_SYSTEM_CALLBACKS {
@@ -566,14 +602,30 @@ impl Render for ToastCenter {
     }
 }
 
+/// A conflict between two versions of a file. Another version makes it another conflict.
+type ConflictKey = (ProjectId, String, Hash, Hash);
+
+fn conflict_key(file: &duplex_chat::ProjectFile) -> Option<ConflictKey> {
+    let other = file.conflict.as_ref()?;
+    Some((file.project, file.path.clone(), file.hash, other.remote_hash))
+}
+
+/// The conflicts that people have been told about.
+pub struct KnownConflicts(HashSet<ConflictKey>);
+
+impl KnownConflicts {
+    pub fn contains(&self, file: &duplex_chat::ProjectFile) -> bool {
+        conflict_key(file).is_some_and(|key| self.0.contains(&key))
+    }
+}
+
 /// Per-workspace deduplication state so startup history and repeated refreshes
 /// never re-fire old notifications.
 pub struct Notifications {
     pub last_seen_seq: i64,
     seen_join_requests: HashSet<PublicKey>,
     seen_link_requests: HashSet<PublicKey>,
-    seen_conflicts: HashSet<(ProjectId, String, Hash, Hash)>,
-    notified_update: Option<String>,
+    seen_conflicts: HashSet<ConflictKey>,
     unread_channels: HashMap<ChannelId, usize>,
 }
 
@@ -597,24 +649,33 @@ impl Notifications {
             .2
             .values()
             .flatten()
-            .filter_map(|f| {
-                f.conflict
-                    .as_ref()
-                    .map(|c| (f.project, f.path.clone(), f.hash, c.remote_hash))
-            })
+            .filter_map(conflict_key)
             .collect();
         Self {
             last_seen_seq,
             seen_join_requests,
             seen_link_requests,
             seen_conflicts,
-            notified_update: None,
             unread_channels: HashMap::new(),
         }
     }
 
     pub fn unread_count(&self, channel_id: ChannelId) -> usize {
         self.unread_channels.get(&channel_id).copied().unwrap_or(0)
+    }
+
+    pub fn known_conflicts(&self) -> KnownConflicts {
+        KnownConflicts(self.seen_conflicts.clone())
+    }
+
+    /// Drops resolved conflicts from the dedup set so a future conflict on the
+    /// same file notifies again.
+    pub fn keep_conflicts<'a>(
+        &mut self,
+        files: impl IntoIterator<Item = &'a duplex_chat::ProjectFile>,
+    ) {
+        let active: HashSet<_> = files.into_iter().filter_map(conflict_key).collect();
+        self.seen_conflicts.retain(|key| active.contains(key));
     }
 }
 
@@ -645,46 +706,25 @@ fn truncate_preview(text: &str, max_chars: usize) -> String {
     }
 }
 
-impl View {
-    #[allow(clippy::too_many_arguments)]
-    fn dispatch_notification(
-        &self,
-        delivery: Delivery,
-        tag: String,
-        glyph: Glyph,
-        tone: ToastTone,
-        title: String,
-        body: String,
-        on_click: Option<ClickAction>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
+impl Worker {
+    fn deliver(&self, delivery: Delivery, notice: Notice, cx: &mut App) {
+        let link = notice.target.map(|target| (Some(self.id), target));
         match delivery {
-            Delivery::InApp => {
-                if let Some(toasts) = cx.try_global::<AppToasts>().map(|t| t.0.clone()) {
-                    toasts.update(cx, |center, cx| {
-                        center.push(tag, glyph, tone, title, body, on_click, cx);
-                    });
-                }
-            }
+            // Toasts need a window to show up in.
+            Delivery::InApp if !self.attached() => {}
+            Delivery::InApp => show_toast(
+                notice.tag,
+                notice.glyph,
+                notice.tone,
+                notice.title,
+                notice.body,
+                link,
+                cx,
+            ),
             Delivery::System => {
-                post_system_notification(tag, title, body, on_click, window, cx);
+                post_system_notification(notice.tag, notice.title, notice.body, link, cx);
             }
         }
-    }
-
-    pub(super) fn clear_channel_notification(
-        &mut self,
-        channel_id: ChannelId,
-        cx: &mut Context<Self>,
-    ) {
-        self.notifications.unread_channels.remove(&channel_id);
-        let tag = format!("channel:{}", channel_id.0);
-        if let Some(toasts) = cx.try_global::<AppToasts>().map(|t| t.0.clone()) {
-            toasts.update(cx, |center, cx| center.dismiss_tag(&tag, cx));
-        }
-        cx.dismiss_system_notification(&format!("{SYSTEM_TAG_PREFIX}{tag}"))
-            .detach();
     }
 
     fn is_own_peer(&self, peer: PeerId) -> bool {
@@ -696,50 +736,28 @@ impl View {
             .is_some_and(|(uid, _)| self.changes.local_user_id() == Some(uid))
     }
 
-    fn is_viewing_channel(&self, channel: ChannelId) -> bool {
-        if self.target() != channel {
-            return false;
-        }
-        match self.screen {
-            Screen::Chat => true,
-            Screen::Board => self.panes.detail == Some(panes::Detail::Chat),
-            _ => false,
-        }
-    }
-
-    fn is_viewing_agent(&self, scope_key: Option<ProjectId>) -> bool {
-        self.screen == Screen::Board
-            && self.panes.detail == Some(panes::Detail::AgentChat)
-            && self.sync.selected == scope_key
-    }
-
-    fn is_viewing_updates(&self) -> bool {
-        self.screen == Screen::Settings
-            && self
-                .settings
-                .as_ref()
-                .is_some_and(|s| s.category == settings::SettingsCategory::Updates)
+    fn project_name(&self, id: ProjectId) -> Option<&str> {
+        let project = self.projects.iter().find(|p| p.id == id)?;
+        Some(&project.name)
     }
 
     fn channel_label(&self, channel_id: ChannelId) -> String {
         let Some(ch) = self.channels.iter().find(|c| c.id == channel_id) else {
             return "#chat".into();
         };
-        if let Some(pid) = ch.project
-            && let Some(proj) = self.sync.projects.iter().find(|p| p.id == pid)
-        {
-            return format!("{} · #{}", proj.name, ch.name);
+        match ch.project.and_then(|id| self.project_name(id)) {
+            Some(project) => format!("{project} · #{}", ch.name),
+            None => format!("#{}", ch.name),
         }
-        format!("#{}", ch.name)
     }
 
     /// Processes newly persisted chat messages and posts coalesced notifications
     /// per channel (skipping own messages and respecting per-type settings).
-    pub(super) fn notify_incoming_messages(
+    pub fn notify_incoming(
         &mut self,
         incoming: &[IncomingMessage],
-        window: &mut Window,
-        cx: &mut Context<Self>,
+        audience: &Audience,
+        cx: &mut App,
     ) {
         if let Some(max_seq) = incoming.iter().map(|m| m.seq).max() {
             self.notifications.last_seen_seq = self.notifications.last_seen_seq.max(max_seq);
@@ -752,40 +770,30 @@ impl View {
                 by_channel.entry(msg.channel).or_default().push(msg);
             }
         }
-        if by_channel.is_empty() {
-            return;
-        }
-
-        let focused = window.is_window_active();
-        let view = cx.entity().downgrade();
         for (channel_id, msgs) in by_channel {
             let has_reply = msgs
                 .iter()
                 .any(|m| m.reply_to_author.is_some_and(|a| self.is_own_peer(a)));
-            let kind = if has_reply && self.app_settings.notifications.replies {
+            let kind = if has_reply && audience.settings.replies {
                 NotificationKind::Replies
             } else {
                 NotificationKind::Chat
             };
-            let viewing = self.is_viewing_channel(channel_id);
-            if !viewing {
+            let target = Target::Channel(channel_id);
+            if !audience.sees(&target) {
                 *self
                     .notifications
                     .unread_channels
                     .entry(channel_id)
                     .or_insert(0) += msgs.len();
             }
-            let Some(delivery) = self
-                .app_settings
-                .notifications
-                .resolve_delivery(kind, focused, viewing)
-            else {
+            let Some(delivery) = audience.delivery(kind, &target) else {
                 continue;
             };
 
             let channel_name = self.channel_label(channel_id);
             let last = msgs[msgs.len() - 1];
-            let author = self.member_display_name(last.author);
+            let author = users::display_name(&self.changes, self.peer, last.author);
             let title = if has_reply {
                 format!("{author} replied in {channel_name}")
             } else if msgs.len() == 1 {
@@ -798,31 +806,21 @@ impl View {
             } else {
                 format!("{author}: {}", message_preview(last))
             };
-
-            let weak = view.clone();
-            let on_click: ClickAction = Rc::new(move |window, cx| {
-                let _ = weak.update(cx, |v, cx| {
-                    cx.emit(workspaces::Request::Activate(v.workspace_id));
-                    v.run(Command::Select(channel_id), window, cx);
-                });
-            });
-            self.dispatch_notification(
-                delivery,
-                format!("channel:{}", channel_id.0),
-                if has_reply { ICON_REPLY } else { ICON_CHAT },
-                ToastTone::Info,
+            let notice = Notice {
+                tag: format!("channel:{}", channel_id.0),
+                glyph: if has_reply { ICON_REPLY } else { ICON_CHAT },
+                tone: ToastTone::Info,
                 title,
                 body,
-                Some(on_click),
-                window,
-                cx,
-            );
+                target: Some(target),
+            };
+            self.deliver(delivery, notice, cx);
         }
     }
 
     /// Notifies on newly arrived workspace join requests (when local user can
     /// approve) and device link requests.
-    pub(super) fn notify_pending_requests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn notify_requests(&mut self, audience: &Audience, cx: &mut App) {
         let can_accept = self.changes.can_accept_device();
 
         let pending_joins = self.changes.pending_requests();
@@ -845,138 +843,182 @@ impl View {
             .collect();
         self.notifications.seen_link_requests = current_links;
 
-        if new_joins.is_empty() && new_links.is_empty() {
-            return;
-        }
-
-        let focused = window.is_window_active();
-        let viewing = self.screen == Screen::Users;
-        let Some(delivery) = self.app_settings.notifications.resolve_delivery(
-            NotificationKind::Requests,
-            focused,
-            viewing,
-        ) else {
+        let Some(delivery) = audience.delivery(NotificationKind::Requests, &Target::Users) else {
             return;
         };
-
-        let view = cx.entity().downgrade();
         for req in new_joins {
-            let weak = view.clone();
-            let on_click: ClickAction = Rc::new(move |window, cx| {
-                let _ = weak.update(cx, |v, cx| {
-                    cx.emit(workspaces::Request::Activate(v.workspace_id));
-                    v.run(Command::ShowUsers, window, cx);
-                });
-            });
-            self.dispatch_notification(
-                delivery,
-                format!("join:{}", req.pubkey.short_id()),
-                ICON_USER_PLUS,
-                ToastTone::Warning,
-                "Workspace join request".into(),
-                format!("{} wants to join this workspace", req.display_name),
-                Some(on_click),
-                window,
-                cx,
-            );
+            let notice = Notice {
+                tag: format!("join:{}", req.pubkey.short_id()),
+                glyph: ICON_USER_PLUS,
+                tone: ToastTone::Warning,
+                title: "Workspace join request".into(),
+                body: format!("{} wants to join this workspace", req.display_name),
+                target: Some(Target::Users),
+            };
+            self.deliver(delivery, notice, cx);
         }
-
         for req in new_links {
-            let weak = view.clone();
-            let on_click: ClickAction = Rc::new(move |window, cx| {
-                let _ = weak.update(cx, |v, cx| {
-                    cx.emit(workspaces::Request::Activate(v.workspace_id));
-                    v.run(Command::ShowUsers, window, cx);
-                });
-            });
-            self.dispatch_notification(
-                delivery,
-                format!("link:{}", req.device.short_id()),
-                ICON_QR,
-                ToastTone::Info,
-                "Device link request".into(),
-                format!("{} wants to link to your account", req.device_name),
-                Some(on_click),
-                window,
-                cx,
-            );
+            let notice = Notice {
+                tag: format!("link:{}", req.device.short_id()),
+                glyph: ICON_QR,
+                tone: ToastTone::Info,
+                title: "Device link request".into(),
+                body: format!("{} wants to link to your account", req.device_name),
+                target: Some(Target::Users),
+            };
+            self.deliver(delivery, notice, cx);
         }
     }
 
     /// Notifies on newly detected file conflicts that require manual review.
-    pub(super) fn notify_conflict(
+    pub fn notify_conflict(
         &mut self,
         file: &duplex_chat::ProjectFile,
-        window: &mut Window,
-        cx: &mut Context<Self>,
+        audience: &Audience,
+        cx: &mut App,
     ) {
-        let Some(other) = &file.conflict else {
+        let Some(key) = conflict_key(file) else {
             return;
         };
-        let key = (file.project, file.path.clone(), file.hash, other.remote_hash);
         if !self.notifications.seen_conflicts.insert(key) {
             return;
         }
-        let focused = window.is_window_active();
-        let viewing = self
-            .conflicts
-            .review
-            .as_ref()
-            .is_some_and(|r| r.file.project == file.project && r.file.path == file.path);
-        let Some(delivery) = self.app_settings.notifications.resolve_delivery(
-            NotificationKind::Conflicts,
-            focused,
-            viewing,
-        ) else {
+        let target = Target::Conflict(file.project, file.path.clone());
+        let Some(delivery) = audience.delivery(NotificationKind::Conflicts, &target) else {
             return;
         };
+        let project_name = self.project_name(file.project).unwrap_or("Project");
+        let notice = Notice {
+            tag: format!("conflict:{}:{}", file.project.0, file.path),
+            glyph: STATUS_CONFLICT,
+            tone: ToastTone::Warning,
+            title: format!("File conflict in {project_name}"),
+            body: format!("{} needs review", file.path),
+            target: Some(target),
+        };
+        self.deliver(delivery, notice, cx);
+    }
+}
 
-        let project_name = self
-            .sync
-            .project(file.project)
-            .map(|p| p.name.as_str())
-            .unwrap_or("Project");
-        let target = file.clone();
-        let weak = cx.entity().downgrade();
-        let on_click: ClickAction = Rc::new(move |window, cx| {
-            let target = target.clone();
-            let _ = weak.update(cx, |v, cx| {
-                cx.emit(workspaces::Request::Activate(v.workspace_id));
-                v.screen = Screen::Board;
-                v.sync.selected = Some(target.project);
-                v.review_conflict(target, window, cx);
-            });
-        });
-        self.dispatch_notification(
-            delivery,
-            format!("conflict:{}:{}", file.project.0, file.path),
-            STATUS_CONFLICT,
-            ToastTone::Warning,
-            format!("File conflict in {project_name}"),
-            format!("{} needs review", file.path),
-            Some(on_click),
-            window,
-            cx,
-        );
+fn show_toast(
+    tag: String,
+    glyph: Glyph,
+    tone: ToastTone,
+    title: String,
+    body: String,
+    link: Option<Link>,
+    cx: &mut App,
+) {
+    let Some(toasts) = cx.try_global::<AppToasts>().map(|t| t.0.clone()) else {
+        return;
+    };
+    let on_click = link.map(|link| -> ClickAction {
+        Rc::new(move |window, cx| desktop::follow(link.clone(), window, cx))
+    });
+    toasts.update(cx, |center, cx| {
+        center.push(tag, glyph, tone, title, body, on_click, cx);
+    });
+}
+
+/// Notifies once per newly discovered app release, whichever workspace is open.
+pub fn notify_update(version: &str, audience: &Audience, cx: &mut App) {
+    let target = Target::Updates;
+    let Some(delivery) = audience.delivery(NotificationKind::Updates, &target) else {
+        return;
+    };
+    let tag = format!("update:{version}");
+    let title = format!("Duplex v{version} available");
+    let body = "Open Settings to install the update.".to_owned();
+    let link = Some((None, target));
+    match delivery {
+        Delivery::InApp => {
+            show_toast(tag, ICON_DOWNLOAD, ToastTone::Info, title, body, link, cx);
+        }
+        Delivery::System => post_system_notification(tag, title, body, link, cx),
+    }
+}
+
+impl View {
+    /// Who looks at this view, and what they see in it.
+    pub(super) fn audience(&self, window: &Window) -> Audience {
+        let mut seen = Vec::new();
+        let on_board = self.screen == Screen::Board;
+        if self.screen == Screen::Chat
+            || (on_board && self.panes.detail == Some(panes::Detail::Chat))
+        {
+            seen.push(Target::Channel(self.target()));
+        }
+        if on_board && self.panes.detail == Some(panes::Detail::AgentChat) {
+            seen.push(Target::Agent(self.sync.selected));
+        }
+        match self.screen {
+            Screen::Users => seen.push(Target::Users),
+            Screen::Settings
+                if self
+                    .settings
+                    .as_ref()
+                    .is_some_and(|s| s.category == settings::SettingsCategory::Updates) =>
+            {
+                seen.push(Target::Updates);
+            }
+            _ => {}
+        }
+        if let Some(review) = &self.conflicts.review {
+            seen.push(Target::Conflict(
+                review.file.project,
+                review.file.path.clone(),
+            ));
+        }
+        Audience {
+            settings: self.app_settings.notifications.clone(),
+            focused: window.is_window_active(),
+            seen,
+        }
     }
 
-    /// Drops resolved conflicts from the dedup set so a future conflict on the
-    /// same file notifies again.
-    pub(super) fn prune_seen_conflicts(&mut self) {
-        let active: HashSet<(ProjectId, String, Hash, Hash)> = self
-            .sync
-            .files
-            .values()
-            .flatten()
-            .filter_map(|f| {
-                f.conflict
-                    .as_ref()
-                    .map(|c| (f.project, f.path.clone(), f.hash, c.remote_hash))
-            })
-            .collect();
-        self.notifications
-            .seen_conflicts
-            .retain(|k| active.contains(k));
+    /// Shows what a notification was about.
+    pub(super) fn go_to(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        match target {
+            Target::Channel(channel) => self.run(Command::Select(channel), window, cx),
+            Target::Users => self.run(Command::ShowUsers, window, cx),
+            Target::Conflict(project, path) => {
+                self.screen = Screen::Board;
+                self.sync.selected = Some(project);
+                // Someone may have settled it already.
+                let file = self.sync.file(project, &path);
+                if let Some(file) = file.filter(|f| f.conflict.is_some()).cloned() {
+                    self.review_conflict(file, window, cx);
+                }
+            }
+            Target::Agent(scope) => {
+                self.screen = Screen::Board;
+                if let Some(project) = scope {
+                    self.sync.selected = Some(project);
+                }
+                self.panes.detail = Some(panes::Detail::AgentChat);
+                self.panes.active = panes::Pane::L2;
+            }
+            Target::Updates => {
+                self.open_settings_category(settings::SettingsCategory::Updates, window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn clear_channel_notification(
+        &mut self,
+        channel_id: ChannelId,
+        cx: &mut Context<Self>,
+    ) {
+        self.worker.update(cx, |worker, _| {
+            worker.notifications.unread_channels.remove(&channel_id)
+        });
+        let tag = format!("channel:{}", channel_id.0);
+        if let Some(toasts) = cx.try_global::<AppToasts>().map(|t| t.0.clone()) {
+            toasts.update(cx, |center, cx| center.dismiss_tag(&tag, cx));
+        }
+        cx.dismiss_system_notification(&format!("{SYSTEM_TAG_PREFIX}{tag}"))
+            .detach();
     }
 
     /// Notifies when an Agent Chat request finishes or fails while the user is
@@ -989,13 +1031,9 @@ impl View {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let focused = window.is_window_active();
-        let viewing = self.is_viewing_agent(scope_key);
-        let Some(delivery) = self.app_settings.notifications.resolve_delivery(
-            NotificationKind::Agent,
-            focused,
-            viewing,
-        ) else {
+        let target = Target::Agent(scope_key);
+        let audience = self.audience(window);
+        let Some(delivery) = audience.delivery(NotificationKind::Agent, &target) else {
             return;
         };
 
@@ -1011,75 +1049,20 @@ impl View {
             &preview.split_whitespace().collect::<Vec<_>>().join(" "),
             120,
         );
-        let weak = cx.entity().downgrade();
-        let on_click: ClickAction = Rc::new(move |_window, cx| {
-            let _ = weak.update(cx, |v, cx| {
-                cx.emit(workspaces::Request::Activate(v.workspace_id));
-                v.screen = Screen::Board;
-                if let Some(pid) = scope_key {
-                    v.sync.selected = Some(pid);
-                }
-                v.panes.detail = Some(panes::Detail::AgentChat);
-                v.panes.active = panes::Pane::L2;
-                cx.notify();
-            });
-        });
-        self.dispatch_notification(
-            delivery,
-            format!("agent:{scope_key:?}"),
-            ICON_SPARKLES,
-            if succeeded {
+        let notice = Notice {
+            tag: format!("agent:{scope_key:?}"),
+            glyph: ICON_SPARKLES,
+            tone: if succeeded {
                 ToastTone::Info
             } else {
                 ToastTone::Error
             },
             title,
             body,
-            Some(on_click),
-            window,
-            cx,
-        );
-    }
-
-    /// Notifies once per newly discovered app release.
-    pub(super) fn notify_update_available(
-        &mut self,
-        version: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.notifications.notified_update.as_deref() == Some(version) {
-            return;
-        }
-        self.notifications.notified_update = Some(version.to_owned());
-
-        let focused = window.is_window_active();
-        let viewing = self.is_viewing_updates();
-        let Some(delivery) = self.app_settings.notifications.resolve_delivery(
-            NotificationKind::Updates,
-            focused,
-            viewing,
-        ) else {
-            return;
+            target: Some(target),
         };
-
-        let weak = cx.entity().downgrade();
-        let on_click: ClickAction = Rc::new(move |window, cx| {
-            let _ = weak.update(cx, |v, cx| {
-                v.open_settings_category(settings::SettingsCategory::Updates, window, cx);
-            });
-        });
-        self.dispatch_notification(
-            delivery,
-            format!("update:{version}"),
-            ICON_DOWNLOAD,
-            ToastTone::Info,
-            format!("Duplex v{version} available"),
-            "Open Settings to install the update.".into(),
-            Some(on_click),
-            window,
-            cx,
-        );
+        self.worker
+            .update(cx, |worker, cx| worker.deliver(delivery, notice, cx));
     }
 
     /// In-app toast when an on-demand attachment download finishes or fails.
@@ -1099,7 +1082,7 @@ impl View {
             return;
         };
 
-        let (glyph, tone, title, message) = if succeeded {
+        let (glyph, tone, title, body) = if succeeded {
             (
                 ICON_CHECK,
                 ToastTone::Success,
@@ -1114,17 +1097,16 @@ impl View {
                 error.unwrap_or("Transfer interrupted").to_owned(),
             )
         };
-        self.dispatch_notification(
-            delivery,
-            format!("transfer:{filename}"),
+        let notice = Notice {
+            tag: format!("transfer:{filename}"),
             glyph,
             tone,
             title,
-            message,
-            None,
-            window,
-            cx,
-        );
+            body,
+            target: None,
+        };
+        self.worker
+            .update(cx, |worker, cx| worker.deliver(delivery, notice, cx));
     }
 }
 

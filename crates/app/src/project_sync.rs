@@ -1,23 +1,16 @@
 use crate::design::confirm_alert;
 use super::*;
-use crate::watching::ScanRequest;
 use duplex_chat::{Chat, Pin, ProjectFile};
 use duplex_core::{PeerId, PinId, Project, ProjectId};
 use duplex_files::{
-    ApplyOutcome, Hash, IgnoreRules, Observed, ProjectWatcher, RenameOutcome, SuppressedWrites,
-    WatchEvent, apply_atomic_from_store, delete_atomic, hash_file, rename_atomic, safe_join,
+    ApplyOutcome, Hash, IgnoreRules, Observed, RenameOutcome, SuppressedWrites,
+    apply_atomic_from_store, delete_atomic, hash_file, rename_atomic, safe_join,
 };
 use duplex_sync::Progress;
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
-
-struct Watched {
-    root: PathBuf,
-    exclusions: Vec<String>,
-    watcher: ProjectWatcher,
-}
 
 /// Workspace name, projects, files per project, contributors per project, and what is pinned
 /// to the workspace (`None`) and to each project.
@@ -85,20 +78,10 @@ pub struct ProjectSync {
     /// rebuilding the wanted set on every presence update.
     source_revision: u64,
     probe_task: Option<Task<()>>,
-    /// Projects whose folder cannot be found on disk right now. Their files
-    /// stay listed from the database; only the local copies are gone.
-    missing_folders: HashSet<ProjectId>,
-    watchers: HashMap<ProjectId, Watched>,
-    watch_tx: async_channel::Sender<(ProjectId, WatchEvent)>,
-    scan_tx: async_channel::Sender<ScanRequest>,
 }
 
 impl ProjectSync {
-    pub fn new(
-        snapshot: Snapshot,
-        watch_tx: async_channel::Sender<(ProjectId, WatchEvent)>,
-        scan_tx: async_channel::Sender<ScanRequest>,
-    ) -> Self {
+    pub fn new(snapshot: Snapshot) -> Self {
         let mut sync = Self {
             workspace_name: String::new(),
             projects: Vec::new(),
@@ -116,10 +99,6 @@ impl ProjectSync {
             sourced_hashes: HashSet::new(),
             source_revision: 0,
             probe_task: None,
-            missing_folders: HashSet::new(),
-            watchers: HashMap::new(),
-            watch_tx,
-            scan_tx,
         };
         sync.apply(snapshot);
         sync
@@ -217,15 +196,6 @@ impl ProjectSync {
         Some(key.clone())
     }
 
-    /// Has the file or folder looked at as if it had just changed.
-    pub fn look_again(&self, project: ProjectId, path: String) {
-        let _ = self.watch_tx.try_send((project, WatchEvent::Changed(path)));
-    }
-
-    pub fn request_scan(&self, project: ProjectId, asked: bool) {
-        let _ = self.scan_tx.try_send((project, asked));
-    }
-
     pub fn stats(&self, project: ProjectId) -> ProjectStats {
         self.stats.get(&project).copied().unwrap_or_default()
     }
@@ -241,99 +211,6 @@ impl ProjectSync {
         self.selected
             .and_then(|id| self.project(id))
             .or_else(|| self.projects.iter().min_by_key(name))
-    }
-
-    pub fn suppressed(&self, project: ProjectId) -> Option<SuppressedWrites> {
-        self.watchers.get(&project).map(|w| w.watcher.suppressed())
-    }
-
-    /// Whether the project's folder is currently missing from disk.
-    pub fn folder_missing(&self, project: ProjectId) -> bool {
-        self.missing_folders.contains(&project)
-    }
-
-    /// Records the folder being gone or back; true when that is a change.
-    pub fn set_folder_missing(&mut self, project: ProjectId, missing: bool) -> bool {
-        if missing {
-            self.missing_folders.insert(project)
-        } else {
-            self.missing_folders.remove(&project)
-        }
-    }
-
-    /// The test scheduler does not allow events from the watcher's own thread.
-    #[cfg(test)]
-    pub fn ignore_watchers(&mut self) {
-        // Closing the old channels would be such an event as well.
-        std::mem::forget(std::mem::replace(&mut self.watch_tx, async_channel::unbounded().0));
-        std::mem::forget(std::mem::replace(&mut self.scan_tx, async_channel::unbounded().0));
-        self.watchers.clear();
-    }
-
-    pub fn sync_watchers(&mut self) -> Option<String> {
-        let active_ids: HashSet<ProjectId> = self.projects.iter().map(|p| p.id).collect();
-        self.watchers.retain(|id, _| active_ids.contains(id));
-        self.missing_folders.retain(|id| active_ids.contains(id));
-
-        let mut error = None;
-        for proj in &self.projects {
-            let Some(root_str) = proj.root_dir.as_deref() else {
-                self.watchers.remove(&proj.id);
-                self.missing_folders.remove(&proj.id);
-                continue;
-            };
-            let root = PathBuf::from(root_str);
-            if !root.is_dir() {
-                self.watchers.remove(&proj.id);
-                if self.missing_folders.insert(proj.id) && error.is_none() {
-                    error = Some(format!("Project folder missing: {}", proj.name));
-                }
-                continue;
-            }
-            self.missing_folders.remove(&proj.id);
-            let rules = match IgnoreRules::new(&proj.exclusions) {
-                Ok(r) => r,
-                Err(e) => {
-                    error = Some(format!("Invalid exclusion pattern in {}: {e}", proj.name));
-                    continue;
-                }
-            };
-            if let Some(existing) = self.watchers.get_mut(&proj.id) {
-                if existing.root == root {
-                    if existing.exclusions != proj.exclusions {
-                        existing.watcher.update_rules(rules);
-                        existing.exclusions = proj.exclusions.clone();
-                    }
-                    continue;
-                }
-            }
-            let tx = self.watch_tx.clone();
-            let scan_tx = self.scan_tx.clone();
-            let pid = proj.id;
-            match ProjectWatcher::start(root.clone(), rules, move |ev| {
-                let _ = match ev {
-                    WatchEvent::Rescan => scan_tx.try_send((pid, false)).is_ok(),
-                    ev => tx.try_send((pid, ev)).is_ok(),
-                };
-            }) {
-                Ok(watcher) => {
-                    // Whatever happened before now went unnoticed.
-                    self.request_scan(pid, false);
-                    self.watchers.insert(
-                        proj.id,
-                        Watched {
-                            root,
-                            exclusions: proj.exclusions.clone(),
-                            watcher,
-                        },
-                    );
-                }
-                Err(e) => {
-                    error = Some(format!("Watch failed for {}: {e}", proj.name));
-                }
-            }
-        }
-        error
     }
 }
 
@@ -354,6 +231,21 @@ pub fn load_project_snapshot(db: &Chat) -> anyhow::Result<Snapshot> {
 }
 
 impl View {
+    /// Has the file or folder looked at as if it had just changed.
+    fn look_again(&self, project: ProjectId, path: String, cx: &App) {
+        self.worker.read(cx).watching.look_again(project, path);
+    }
+
+    /// Looks through a whole project because someone asked for it.
+    pub fn rescan_project(&self, project: ProjectId, cx: &App) {
+        self.worker.read(cx).watching.request_scan(project, true);
+    }
+
+    /// Where to say what is about to be written, so that it does not count as an edit.
+    pub fn suppressed(&self, project: ProjectId, cx: &App) -> Option<SuppressedWrites> {
+        self.worker.read(cx).watching.suppressed(project)
+    }
+
     pub fn open_project_folder(&mut self, project: ProjectId, cx: &mut Context<Self>) {
         let Some(dir) = self.sync.project(project).and_then(|p| p.root_dir.clone()) else {
             return;
@@ -394,7 +286,7 @@ impl View {
         let Some(root_dir) = self.sync.project(project).and_then(|p| p.root_dir.clone()) else {
             return;
         };
-        let suppressed = self.sync.suppressed(project);
+        let suppressed = self.suppressed(project, cx);
         let changes = self.changes.clone();
         let open_rel = rel.clone();
         self.with_db(
@@ -444,7 +336,8 @@ impl View {
             .sync
             .file(project, &from)
             .is_some_and(|f| !f.deleted && f.cached && f.conflict.is_none());
-        let Some((root, rules)) = self.folder(project).filter(|_| renamable && !settling) else {
+        let folder = self.sync.project(project).and_then(watching::folder);
+        let Some((root, rules)) = folder.filter(|_| renamable && !settling) else {
             return;
         };
         let raw = match from.rsplit_once('/') {
@@ -491,10 +384,10 @@ impl View {
             move |this, renamed, window, cx| {
                 if let Err(e) = renamed {
                     this.error = Some(format!("Could not rename {from}: {e}"));
-                    this.sync.look_again(project, from);
+                    this.look_again(project, from, cx);
                 }
                 // Edits that were not recorded yet moved along.
-                this.sync.look_again(project, to);
+                this.look_again(project, to, cx);
                 this.run(Command::Refresh, window, cx);
             },
         );
@@ -568,7 +461,7 @@ impl View {
         self.sync.transfers.remove(&(project, file.path.clone()));
 
         let root_dir = self.sync.project(project).and_then(|p| p.root_dir.clone());
-        let suppressed = self.sync.suppressed(project);
+        let suppressed = self.suppressed(project, cx);
         let changes = self.changes.clone();
         let rel = file.path.clone();
         let report = rel.clone();
@@ -598,7 +491,7 @@ impl View {
                 match deleted {
                     Ok(()) => {}
                     Err(e) => {
-                        this.sync.look_again(project, report.clone());
+                        this.look_again(project, report.clone(), cx);
                         this.error = Some(format!("Could not delete {report}: {e}"));
                     }
                 }
@@ -736,7 +629,7 @@ impl View {
         let Some(root_dir) = self.sync.project(project).and_then(|p| p.root_dir.clone()) else {
             return;
         };
-        let suppressed = self.sync.suppressed(project);
+        let suppressed = self.suppressed(project, cx);
         let store = self.files.store.clone();
         // The copying can take a while, and needs no database.
         let copy = cx.background_executor().spawn(async move {
@@ -995,7 +888,7 @@ impl View {
             return;
         }
         let root = self.sync.project(project).and_then(|p| p.root_dir.clone());
-        let suppressed = self.sync.suppressed(project);
+        let suppressed = self.suppressed(project, cx);
         let store = self.files.store.clone();
         let target = file.clone();
         let place = cx.background_executor().spawn(async move {
@@ -1075,7 +968,7 @@ impl View {
                     file.path
                 ));
                 // The change has not been noticed yet. That makes it a version to choose from.
-                self.sync.look_again(project, file.path);
+                self.look_again(project, file.path, cx);
             }
             Err(e) => {
                 done(self);

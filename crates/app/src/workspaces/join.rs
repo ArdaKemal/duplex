@@ -68,7 +68,7 @@ impl Workspaces {
             self.activate(index, window, cx);
             return;
         }
-        let root = self.root.clone();
+        let root = desktop::root(cx).to_owned();
         let executor = cx.background_executor().clone();
         self.status = Some("Connecting to workspace…".into());
         self.error = None;

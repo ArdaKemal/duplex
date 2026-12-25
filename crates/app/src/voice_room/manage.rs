@@ -3,8 +3,7 @@
 use super::*;
 
 impl View {
-    /// Takes over the rooms as they are now. Someone may have deleted the one you are in or
-    /// look at.
+    /// Takes over the rooms as they are now. Someone may have deleted the one you look at.
     pub(crate) fn set_voice_rooms(
         &mut self,
         rooms: Vec<VoiceRoom>,
@@ -15,16 +14,9 @@ impl View {
             return;
         }
         self.voice_rooms = rooms;
-        if let Some(active) = self.voice.active_call
-            && !self.voice_rooms.iter().any(|room| call_of(room.id) == active.call)
-        {
-            self.leave_voice(cx);
-        }
         if self.screen == Screen::Voice && self.shown_voice_room().is_none() {
             self.run(Command::ShowBoard, window, cx);
         }
-        // A pick that someone made before may be for a room that only now arrived.
-        self.tell_room_picks(cx);
     }
 
     /// Asks before deleting a voice room for everyone, whoever is in it.
@@ -37,7 +29,7 @@ impl View {
         let Some(room) = self.voice_rooms.iter().find(|room| room.id == id) else {
             return;
         };
-        let occupied = self.voice.participant_count(call_of(id)) > 0;
+        let occupied = self.voice.read(cx).participant_count(call_of(id)) > 0;
         confirm_alert(
             window,
             cx,

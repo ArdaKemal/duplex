@@ -294,7 +294,7 @@ impl View {
         let rope = ed.state.read(cx).text().clone();
         ed.saving = true;
         let root = self.sync.project(project).and_then(|p| p.root_dir.clone());
-        let suppressed = self.sync.suppressed(project);
+        let suppressed = self.suppressed(project, cx);
         let changes = self.changes.clone();
         self.with_db(window, cx, move |db| -> Result<Hash> {
             let text = rope.to_string();

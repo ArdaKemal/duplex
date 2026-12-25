@@ -61,10 +61,10 @@ impl View {
     }
 
     pub fn is_busy(&self) -> bool {
-        self.db.is_none() || !self.waiting.is_empty()
+        self.working || !self.waiting.is_empty()
     }
 
-    /// Only for jobs, which have the database to themselves.
+    /// Only for jobs, which run one after the other.
     pub fn start<R: Send + 'static>(
         &mut self,
         window: &mut Window,
@@ -72,18 +72,25 @@ impl View {
         work: impl FnOnce(&mut Chat) -> R + Send + 'static,
         done: impl FnOnce(&mut Self, R, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let Some(mut db) = self.db.take() else {
+        if std::mem::replace(&mut self.working, true) {
             debug_assert!(false, "a job started twice");
             return;
-        };
-        let task = cx.background_executor().spawn(async move {
-            let result = work(&mut db);
-            (db, result)
-        });
+        }
+        let db = self.db.clone();
+        // The worker may be using the database, but never for long. Once asked for, work gets
+        // done even if the window closes meanwhile.
+        let (tx, result) = async_channel::bounded(1);
+        cx.background_spawn(async move {
+            let result = work(&mut *db.lock().await);
+            let _ = tx.send(result).await;
+        })
+        .detach();
         cx.spawn_in(window, async move |weak, cx| {
-            let (db, result) = task.await;
+            let Ok(result) = result.recv().await else {
+                return;
+            };
             weak.update_in(cx, |this, window, cx| {
-                this.db = Some(db);
+                this.working = false;
                 done(this, result, window, cx);
                 this.start_next(window, cx);
                 cx.notify();
@@ -94,7 +101,7 @@ impl View {
     }
 
     fn start_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        while self.db.is_some() {
+        while !self.working {
             if let Some(job) = self.waiting.pop_front() {
                 job(self, window, cx);
             } else if std::mem::take(&mut self.pending_refresh) {

@@ -205,7 +205,7 @@ impl View {
             })
             .child(project_badge(project_identity(&project.name), 28.))
             .child(name_field)
-            .when(self.sync.folder_missing(id), |bar| {
+            .when(self.worker.read(cx).watching.folder_missing(id), |bar| {
                 bar.child(status(Status::Pending, "Folder missing", 1.))
             })
             .when(width >= 560., |bar| {
@@ -241,7 +241,7 @@ impl View {
                     )
                     .child(
                         icon_button_small("rescan-folder", ICON_REFRESH, "Rescan files", Paint::quiet())
-                            .on_click(cx.listener(move |v, _, _, _| v.sync.request_scan(id, true))),
+                            .on_click(cx.listener(move |v, _, _, cx| v.rescan_project(id, cx))),
                     )
                     .child(
                         icon_button_small(
@@ -811,7 +811,7 @@ fn project_area_menu(menu: PopupMenu, project: ProjectId, view: &WeakEntity<View
             ICON_REFRESH,
             "Rescan files",
             view,
-            move |v, _, _| v.sync.request_scan(project, true),
+            move |v, _, cx| v.rescan_project(project, cx),
         ))
         .item(menu_item(
             ICON_IGNORE,

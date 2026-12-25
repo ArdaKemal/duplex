@@ -2,41 +2,66 @@
 //! named by its authenticated workspace ID, including its device key and file cache.
 use super::*;
 use anyhow::{Context as _, Result, ensure};
-use duplex_sync::{Identity, MemberInfo, Update};
+use duplex_sync::{Identity, Update};
 use std::{fs, path::Path};
 
 pub(super) const FOLDER: &str = "workspaces";
 pub(super) const LAST: &str = "active-workspace";
 
-pub(super) struct Loaded {
-    pub db: Chat,
-    pub channels: Vec<Channel>,
-    pub messages: Vec<Message>,
-    pub snapshot: project_sync::Snapshot,
-    pub connection: Option<network::Connection>,
-    pub updates: async_channel::Receiver<Update>,
-    pub offline_member: Option<MemberInfo>,
+/// A workspace that is ready to run.
+pub struct Loaded {
+    pub start: worker::Start,
+    pub contents: Contents,
     pub error: Option<String>,
 }
 
+/// What a window shows of a workspace first.
+pub struct Contents {
+    pub channels: Vec<Channel>,
+    pub messages: Vec<Message>,
+    pub snapshot: project_sync::Snapshot,
+    pub voice_rooms: Vec<duplex_chat::VoiceRoom>,
+    /// When someone last had it open, as a Unix timestamp.
+    pub last_online_at: Option<i64>,
+}
+
+impl Contents {
+    /// Someone has the workspace open from now on.
+    pub fn read(db: &Chat) -> Result<Self> {
+        let channels = db.channels()?;
+        let channel = channels.first().context("Missing workspace channel")?;
+        let messages = db.history(channel.id, None, 50)?;
+        let last_online_at = db
+            .get_local_state("last_online_at")
+            .ok()
+            .flatten()
+            .and_then(|s| s.parse::<i64>().ok());
+        let now = chrono::Utc::now().timestamp();
+        let _ = db.set_local_state("last_online_at", &now.to_string());
+        Ok(Self {
+            snapshot: project_sync::load_project_snapshot(db)?,
+            voice_rooms: db.voice_rooms()?,
+            channels,
+            messages,
+            last_online_at,
+        })
+    }
+}
+
 impl Loaded {
-    pub fn read(
+    pub(super) fn read(
         db: Chat,
         connection: Option<network::Connection>,
         updates: async_channel::Receiver<Update>,
     ) -> Result<Self> {
-        let channels = db.channels()?;
-        let channel = channels.first().context("Missing workspace channel")?;
-        let messages = db.history(channel.id, None, 50)?;
-        let snapshot = project_sync::load_project_snapshot(&db)?;
         Ok(Self {
-            db,
-            channels,
-            messages,
-            snapshot,
-            connection,
-            updates,
-            offline_member: None,
+            contents: Contents::read(&db)?,
+            start: worker::Start {
+                db,
+                connection,
+                updates,
+                offline_member: None,
+            },
             error: None,
         })
     }
@@ -81,7 +106,7 @@ pub(super) fn load(
         Err(e) => (None, Some(format!("Peer connection failed - {e:#}"))),
     };
     let mut loaded = Loaded::read(db, connection, updates)?;
-    loaded.offline_member = member;
+    loaded.start.offline_member = member;
     loaded.error = error;
     Ok(Some(loaded))
 }

@@ -27,6 +27,13 @@ enum Action {
     Choose(Resolution),
 }
 
+/// Whether both versions are here and small enough to try merging them.
+pub fn can_auto_merge(file: &ProjectFile) -> bool {
+    file.conflict.as_ref().is_some_and(|other| {
+        other.stored && file.cached && file.size.max(other.remote_size) <= MAX_DIFF_BYTES
+    })
+}
+
 impl View {
     /// Only use already cached bytes here. Reviewing a conflict is the explicit
     /// request to fetch a missing version.
@@ -40,17 +47,16 @@ impl View {
             return;
         }
         self.conflicts.scanned = Some(gate);
-        self.prune_seen_conflicts();
+        let files = self.sync.files.values().flatten();
+        self.worker
+            .update(cx, |worker, _| worker.notifications.keep_conflicts(files));
         let mut seen = HashSet::new();
         let mut pending = Vec::new();
         let mut notify = Vec::new();
         for file in self.sync.files.values().flatten() {
             let Some(other) = &file.conflict else { continue };
             let key = (file.project, file.path.clone(), file.hash, other.remote_hash);
-            let can_auto_merge = other.stored
-                && file.cached
-                && file.size.max(other.remote_size) <= MAX_DIFF_BYTES;
-            if !can_auto_merge {
+            if !can_auto_merge(file) {
                 notify.push(file.clone());
                 continue;
             }
@@ -69,9 +75,12 @@ impl View {
             seen.insert(key);
         }
         self.conflicts.attempted = seen;
-        for file in notify {
-            self.notify_conflict(&file, window, cx);
-        }
+        let audience = self.audience(window);
+        self.worker.update(cx, |worker, cx| {
+            for file in &notify {
+                worker.notify_conflict(file, &audience, cx);
+            }
+        });
         for file in pending {
             self.conflict_action(file, Action::Merge, window, cx);
         }

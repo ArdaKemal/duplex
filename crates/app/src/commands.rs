@@ -212,10 +212,15 @@ impl View {
         {
             self.sync.selected = None;
         }
-        if let Some(error) = self.sync.sync_watchers() {
-            self.error = Some(error);
-        }
         self.channels = loaded.channels;
+        let (channels, projects) = (self.channels.clone(), self.sync.projects.clone());
+        let rooms = loaded.voice_rooms.clone();
+        let error = self.worker.update(cx, |worker, cx| {
+            worker.know(channels, rooms, projects, cx)
+        });
+        if error.is_some() {
+            self.error = error;
+        }
         self.set_voice_rooms(loaded.voice_rooms, window, cx);
         self.more = loaded.more;
         self.follow_open_file(window, cx);
@@ -233,7 +238,7 @@ impl View {
         }
         let channel = self.active;
         let limit = (self.messages.len() as u32).max(PAGE);
-        let after_seq = self.notifications.last_seen_seq;
+        let after_seq = self.worker.read(cx).notifications.last_seen_seq;
         self.start(
             window,
             cx,
@@ -248,8 +253,11 @@ impl View {
                     }
                     this.load_images(cx);
                     this.check_project_sources(cx);
-                    this.notify_incoming_messages(&incoming, window, cx);
-                    this.notify_pending_requests(window, cx);
+                    let audience = this.audience(window);
+                    this.worker.update(cx, |worker, cx| {
+                        worker.notify_incoming(&incoming, &audience, cx);
+                        worker.notify_requests(&audience, cx);
+                    });
                 }
                 Err(e) => this.error = Some(e.to_string()),
             },

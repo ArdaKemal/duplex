@@ -1,6 +1,7 @@
 //! Background updater controller for Duplex, backed by `duplex-update` and
 //! running all network/disk work on GPUI's background executor.
 
+use crate::desktop;
 use duplex_update::{CheckOutcome, Config, InstallCapability, Release};
 use gpui::*;
 use std::path::{Path, PathBuf};
@@ -194,6 +195,8 @@ impl Updater {
         };
         cx.notify();
 
+        // The new Duplex starts while this one still runs, and has to stay.
+        desktop::answer_others(false, cx);
         let cache_dir = self.data_dir.join("updates");
         let executor = cx.background_executor().clone();
         let (prog_tx, prog_rx) = async_channel::bounded::<(u64, Option<u64>)>(4);
@@ -247,10 +250,11 @@ impl Updater {
             let _ = weak.update(cx, |this, cx| match result {
                 Ok(()) => {
                     duplex_core::log_info!("update", "Update applied, quitting to relaunch");
-                    cx.quit();
+                    desktop::quit(cx);
                 }
                 Err(err) => {
                     duplex_core::log_warn!("update", "Update install failed: {err:#}");
+                    desktop::answer_others(true, cx);
                     this.status = UpdateStatus::Error(format!("{err:#}"));
                     cx.notify();
                 }

@@ -38,6 +38,46 @@ pub struct CodeModal {
     pub copied: Option<&'static str>,
 }
 
+/// The account a device peer belongs to, seen from the device `me`. Falls back to the device
+/// itself when governance does not know it.
+pub(super) fn identity(changes: &duplex_sync::Changes, me: PeerId, peer: PeerId) -> PeerId {
+    let summary = if peer == me {
+        changes.local_member()
+    } else {
+        None
+    };
+    summary
+        .or_else(|| changes.member_summary(peer))
+        .map_or(peer, |(uid, _)| uid.peer_id())
+}
+
+/// Another device's real name, and the one to show: your own devices read as "You".
+fn names(
+    changes: &duplex_sync::Changes,
+    me: PeerId,
+    peer: PeerId,
+) -> (Option<String>, String) {
+    match changes.member_summary(peer) {
+        Some((uid, name)) => {
+            let display = if changes.local_user_id() == Some(uid) {
+                "You".to_owned()
+            } else {
+                name.clone()
+            };
+            (Some(name), display)
+        }
+        None => (None, peer_name(peer, me)),
+    }
+}
+
+/// The name to show for a device, seen from the device `me`.
+pub(super) fn display_name(changes: &duplex_sync::Changes, me: PeerId, peer: PeerId) -> String {
+    if peer == me {
+        return "You".to_owned();
+    }
+    names(changes, me, peer).1
+}
+
 impl View {
     /// The member's real display name for a device peer, including for this
     /// device's own user (unlike [`member_display_name`], which says "You").
@@ -54,14 +94,7 @@ impl View {
     /// The account a device peer belongs to, which its bot and color are generated from.
     /// Falls back to the device itself when governance does not know it.
     pub(super) fn member_identity(&self, peer: PeerId) -> PeerId {
-        let summary = if peer == self.peer {
-            self.changes.local_member()
-        } else {
-            None
-        };
-        summary
-            .or_else(|| self.changes.member_summary(peer))
-            .map_or(peer, |(uid, _)| uid.peer_id())
+        identity(&self.changes, self.peer, peer)
     }
 
     /// A device peer as a [`Member`], with its account identity and real name resolved in one
@@ -79,7 +112,7 @@ impl View {
     }
 
     pub(super) fn member_display_name(&self, peer: PeerId) -> String {
-        self.member_names(peer).1
+        display_name(&self.changes, self.peer, peer)
     }
 
     /// The real display name (for avatars) and the label to show (own user
@@ -89,17 +122,7 @@ impl View {
         if peer == self.peer {
             return (self.member_name(peer), "You".to_owned());
         }
-        match self.changes.member_summary(peer) {
-            Some((uid, name)) => {
-                let display = if self.changes.local_user_id() == Some(uid) {
-                    "You".to_owned()
-                } else {
-                    name.clone()
-                };
-                (Some(name), display)
-            }
-            None => (None, peer_name(peer, self.peer)),
-        }
+        names(&self.changes, self.peer, peer)
     }
 
     /// Runs a governance action (which writes to SQLite) with the other

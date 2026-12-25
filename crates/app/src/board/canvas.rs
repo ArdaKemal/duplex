@@ -703,7 +703,7 @@ impl View {
                         .child(name),
                 )
                 // Below this zoom, text stops shrinking so that it can still be read.
-                .child(if self.sync.folder_missing(pid) {
+                .child(if self.worker.read(cx).watching.folder_missing(pid) {
                     status(Status::Pending, "Folder missing", 11. / 12.)
                 } else {
                     match stats.summary(transferring) {
@@ -738,7 +738,7 @@ impl View {
                 .into_iter()
                 .filter(|m| m.active)
                 .collect();
-            let bottom = if self.sync.folder_missing(pid) {
+            let bottom = if self.worker.read(cx).watching.folder_missing(pid) {
                 status(Status::Pending, "Folder missing", z)
             } else {
                 match stats.summary(transferring) {
@@ -926,7 +926,7 @@ pub(crate) fn project_menu(
             ICON_REFRESH,
             "Rescan files",
             view,
-            move |v, _, _| v.sync.request_scan(project, true),
+            move |v, _, cx| v.rescan_project(project, cx),
         ))
         .item(menu_item(
             ICON_IGNORE,
