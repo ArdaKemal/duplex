@@ -38,7 +38,7 @@ pub struct VoiceConfig {
     pub input_device: Option<String>,
     /// Serialized output device ID from [`crate::list_output_devices`], or `None` for default.
     pub output_device: Option<String>,
-    /// Target Opus VoIP bitrate in bits per second (default: `28_000`).
+    /// Target Opus VoIP bitrate in bits per second (default: `48_000`).
     pub bitrate: i32,
     /// Target per-peer jitter buffer playout delay in 20 ms frames (default: `3`).
     pub jitter_delay_frames: usize,

@@ -7,7 +7,7 @@ use crate::resample::{FRAME_SAMPLES, INTERNAL_SAMPLE_RATE};
 pub const MAX_OPUS_PACKET_BYTES: usize = 1276;
 
 /// Default target bitrate for Opus VoIP (bits per second).
-pub const DEFAULT_OPUS_BITRATE: i32 = 28_000;
+pub const DEFAULT_OPUS_BITRATE: i32 = 48_000;
 
 /// Replaceable full-duplex audio codec interface operating on 48 kHz mono `f32` frames.
 pub trait AudioCodec: Send {
