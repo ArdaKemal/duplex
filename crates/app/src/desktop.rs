@@ -10,11 +10,17 @@ use crate::{
     worker::Worker,
     workspaces::{Contents, Loaded, Workspaces},
 };
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use tray_icon::TrayIcon;
 
 /// Something to show: what, and in which workspace if it belongs to one.
 pub type Link = (Option<Uuid>, Target);
+
+/// How long quitting may wait until teammates know. GPUI allows 200 ms.
+const GOODBYE: Duration = Duration::from_millis(150);
 
 /// Where the window is, and on which display.
 pub type Place = (WindowBounds, Option<DisplayId>);
@@ -91,6 +97,7 @@ pub fn start(cx: &mut App) {
     // Closing the window decides on its own whether to quit.
     cx.set_quit_mode(QuitMode::Explicit);
     cx.on_window_closed(|cx, _| closed(cx)).detach();
+    cx.on_app_quit(say_goodbye).detach();
 
     let clicks = tray::clicks();
     cx.spawn(async move |cx| {
@@ -347,11 +354,27 @@ fn closed(cx: &mut App) {
 }
 
 pub fn quit(cx: &mut App) {
-    let desktop = state(cx);
-    // Stops the connections, watchers and calls.
-    desktop.workers.clear();
-    desktop.tray = None;
+    state(cx).tray = None;
     cx.quit();
+}
+
+/// Stops all work and tells teammates that this device leaves, however Duplex quits.
+fn say_goodbye(cx: &mut App) -> impl Future<Output = ()> + use<> {
+    let workers = std::mem::take(&mut state(cx).workers);
+    let executor = cx.background_executor().clone();
+    let closing: Vec<_> = workers
+        .iter()
+        .filter_map(|worker| worker.update(cx, |worker, _| worker.disconnect()))
+        .map(|connection| executor.spawn(connection.close()))
+        .collect();
+    async move {
+        let all = async {
+            for closed in closing {
+                closed.await;
+            }
+        };
+        futures_lite::future::or(all, executor.timer(GOODBYE)).await;
+    }
 }
 
 /// Whether another Duplex that starts now shows this one instead.

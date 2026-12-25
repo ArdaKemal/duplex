@@ -141,6 +141,19 @@ impl Pair {
 }
 
 #[test]
+fn quitting_is_noticed_right_away() -> Result<()> {
+    let pair = Pair::new()?;
+    let session = pair.connect()?;
+    pair.meet();
+    pair.run("goodbye", pair.alice_node.clone().shutdown());
+    assert!(pair.run("end of session", session).is_err());
+    let changes = pair.bob_node.changes();
+    pair.until("offline", || Ok(changes.online_peers().is_empty()));
+    pair.close();
+    Ok(())
+}
+
+#[test]
 fn messages_and_typing_reach_members_only() -> Result<()> {
     let mut pair = Pair::new()?;
     let key = pair.dir.path().join("a.key");

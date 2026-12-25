@@ -25,6 +25,10 @@ impl Peers {
         self.mesh.stopped.store(true, Ordering::Release);
         self.schedule.notify(usize::MAX);
     }
+
+    pub fn stopped(&self) -> bool {
+        self.mesh.stopped.load(Ordering::Acquire)
+    }
 }
 
 impl Node {
@@ -94,7 +98,7 @@ pub(super) async fn run(node: Weak<Node>, peers: Arc<Peers>) {
     let mut retry = HashMap::new();
     loop {
         let wake = peers.schedule.listen();
-        if peers.mesh.stopped.load(Ordering::Acquire) {
+        if peers.stopped() {
             return;
         }
         let Some(current) = node.upgrade() else {

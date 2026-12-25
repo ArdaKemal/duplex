@@ -128,6 +128,11 @@ impl Worker {
         self.changes.local_member_info()
     }
 
+    /// Hands over the connection, to close it when Duplex quits.
+    pub fn disconnect(&mut self) -> Option<network::Connection> {
+        self.connection.take()
+    }
+
     /// Whether you still belong to the workspace.
     pub fn accessible(&self) -> bool {
         self.connection.is_none() || self.changes.local_user_id().is_some()

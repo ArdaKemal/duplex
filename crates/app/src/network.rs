@@ -42,7 +42,15 @@ impl Runtime for GpuiRuntime {
 /// Dropping the last sender stops the listener, relay and dialers together.
 pub struct Connection {
     pub changes: Changes,
+    node: Arc<Node>,
     _lifetime: async_channel::Sender<()>,
+}
+
+impl Connection {
+    /// Tells everyone that this device leaves, before the connection is dropped.
+    pub async fn close(self) {
+        self.node.clone().shutdown().await;
+    }
 }
 
 pub fn start(
@@ -121,6 +129,7 @@ pub fn start(
     runtime.spawn(Box::pin(node.clone().listen()));
     Ok(Connection {
         changes: node.changes(),
+        node,
         _lifetime: lifetime,
     })
 }

@@ -216,4 +216,11 @@ impl Node {
         self.changes.peers.stop();
         self.endpoint.close(0u8.into(), b"shutdown");
     }
+
+    /// Closes at once and waits until everyone was told, so that they do not have to
+    /// find out by themselves that this device is gone.
+    pub fn shutdown(self: Arc<Self>) -> impl Future<Output = ()> {
+        self.close();
+        async move { self.endpoint.wait_idle().await }
+    }
 }

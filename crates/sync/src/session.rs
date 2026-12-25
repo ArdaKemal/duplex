@@ -130,7 +130,7 @@ impl Node {
                 };
                 if alpn.as_deref() == Some(tls::PEER_ALPN) {
                     if let Err(e) = node.accept_rendezvous(&connection, pubkey).await {
-                        duplex_core::log_warn!("session", "Peer session ended: {e:#}");
+                        node.session_ended("Peer session", &connection, &e);
                     }
                     return;
                 }
@@ -144,9 +144,20 @@ impl Node {
                     return;
                 }
                 if let Err(e) = node.session(&connection, false).await {
-                    duplex_core::log_warn!("session", "Inbound sync ended: {e:#}");
+                    node.session_ended("Inbound sync", &connection, &e);
                 }
             }));
+        }
+    }
+
+    /// Warns about a session that broke, but not when one side simply quit.
+    fn session_ended(&self, what: &str, connection: &Connection, error: &anyhow::Error) {
+        let goodbye = matches!(
+            connection.close_reason(),
+            Some(quinn::ConnectionError::ApplicationClosed(close)) if close.error_code == 0u8.into()
+        );
+        if !goodbye && !self.changes.peers.stopped() {
+            duplex_core::log_warn!("session", "{what} ended: {error:#}");
         }
     }
 
