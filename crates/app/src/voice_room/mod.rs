@@ -9,12 +9,14 @@
 
 mod background;
 mod layout;
+mod manage;
 mod person;
 mod saved;
 mod scenery;
 
 use super::*;
 use crate::design::*;
+use duplex_chat::VoiceRoom;
 use duplex_creature::{Facing, Pose, talking};
 use duplex_rooms::{Kind, Plan, TILE, Tile};
 use gpui::RenderImage;
@@ -25,7 +27,7 @@ use scenery::{Pictures, upscale};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    sync::{Arc, OnceLock},
+    sync::Arc,
     time::Duration,
 };
 
@@ -35,20 +37,9 @@ const TALK_STEP: Duration = Duration::from_millis(120);
 /// Room kept free under the doormat for the Join button or the call controls.
 const CONTROLS: f32 = 56.;
 
-/// A voice room. Rooms belong to the workspace, apart from chat channels and projects.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct VoiceRoom {
-    pub name: &'static str,
-    pub call: [u8; 16],
-}
-
-/// Every workspace has the Lounge.
-pub fn lounge() -> VoiceRoom {
-    static CALL: OnceLock<[u8; 16]> = OnceLock::new();
-    VoiceRoom {
-        name: "Lounge",
-        call: *CALL.get_or_init(|| duplex_sync::voice_room_id("Lounge")),
-    }
+/// What peers call a room by in a call. Everyone knows it by the same id.
+pub fn call_of(room: VoiceRoomId) -> [u8; 16] {
+    room.0.into_bytes()
 }
 
 /// What the room shows in one frame.
@@ -95,6 +86,8 @@ struct Occupant {
 
 #[derive(Default)]
 pub struct VoiceRoomUi {
+    /// The room on screen, or the one that was last.
+    pub shown: Option<VoiceRoomId>,
     background: background::Shared,
     /// Whether the background picker is open.
     pub picking: bool,
@@ -114,7 +107,7 @@ pub struct VoiceRoomUi {
 }
 
 impl VoiceRoomUi {
-    /// Starts with the background and volumes saved for a workspace in `dir`.
+    /// Starts with the backgrounds and volumes saved for a workspace in `dir`.
     pub fn load(dir: &std::path::Path, workspace: impl std::fmt::Display) -> Self {
         let background = dir.join(format!("voice-room-{workspace}.json"));
         let volumes = dir.join(format!("voice-volumes-{workspace}.json"));
@@ -133,22 +126,28 @@ impl VoiceRoomUi {
 }
 
 impl View {
-    /// Where people can stand and sit in the room as it looks now.
-    pub(super) fn room_plan(&self) -> &'static Plan {
-        &duplex_rooms::scene(self.voice_room.background.current.kind()).plan
+    /// The room on screen, unless it was deleted.
+    pub(super) fn shown_voice_room(&self) -> Option<&VoiceRoom> {
+        let shown = self.voice_room.shown?;
+        self.voice_rooms.iter().find(|room| room.id == shown)
+    }
+
+    /// Where people can stand and sit in a room as it looks now.
+    pub(super) fn room_plan(&self, call: [u8; 16]) -> &'static Plan {
+        &duplex_rooms::scene(self.voice_room.background.current(call).kind()).plan
     }
 
     /// Everyone in a room on their tile, you included: on the floor once joined, on the
     /// doormat before.
-    fn occupants(&self, room: VoiceRoom) -> Vec<Occupant> {
-        let plan = self.room_plan();
-        let joined = self.voice.is_in_call(room.call);
-        let mut people = self.voice_room_peers(room.call);
+    fn occupants(&self, call: [u8; 16]) -> Vec<Occupant> {
+        let plan = self.room_plan(call);
+        let joined = self.voice.is_in_call(call);
+        let mut people = self.voice_room_peers(call);
         if joined {
             people.push((self.peer, self.voice.local_tile()));
             people.sort_by_key(|(peer, _)| peer.0);
         }
-        let remote = self.voice.rooms.get(&room.call);
+        let remote = self.voice.rooms.get(&call);
         let mut occupants: Vec<Occupant> = plan
             .place(&people)
             .into_iter()
@@ -197,7 +196,9 @@ impl View {
     }
 
     fn voice_room_talking(&self) -> bool {
-        let call = lounge().call;
+        let Some(call) = self.voice_room.shown.map(call_of) else {
+            return false;
+        };
         (self.voice.is_in_call(call) && self.voice.local_speaking)
             || self
                 .voice
@@ -287,11 +288,14 @@ impl View {
     }
 
     pub(super) fn voice_room_view(&mut self, cx: &mut Context<Self>) -> Div {
-        let room = lounge();
-        let kind = self.voice_room.background.current.kind();
-        let plan = self.room_plan();
-        let joined = self.voice.is_in_call(room.call);
-        let occupants = self.occupants(room);
+        let Some(VoiceRoom { id, name }) = self.shown_voice_room().cloned() else {
+            return div();
+        };
+        let call = call_of(id);
+        let kind = self.voice_room.background.current(call).kind();
+        let plan = self.room_plan(call);
+        let joined = self.voice.is_in_call(call);
+        let occupants = self.occupants(call);
         let count = occupants.iter().filter(|o| o.tile != plan.door).count();
         let hover = self
             .voice_room
@@ -333,9 +337,11 @@ impl View {
             .child(icon(ICON_HEADPHONES).color(text::muted()))
             .child(
                 div()
+                    .min_w_0()
+                    .truncate()
                     .type_style(Type::Section)
                     .text_color(text::primary())
-                    .child(room.name),
+                    .child(name),
             )
             .when(count > 0, |bar| {
                 bar.child(
@@ -384,7 +390,7 @@ impl View {
                             .child(icon(ICON_HEADPHONES))
                             .child("Join")
                             .on_click(cx.listener(move |v, _, _, cx| {
-                                v.join_voice(room.call, cx);
+                                v.join_voice(call, cx);
                                 v.sync_voice_room_ticker(cx);
                             })),
                     )
@@ -397,7 +403,7 @@ impl View {
             .as_ref()
             .zip(carded)
             .zip(self.voice_room.geometry.get())
-            .map(|((card, o), g)| self.person_card(card, &o, &g, cx));
+            .map(|((card, o), g)| self.person_card(card, &o, plan, &g, cx));
         let stage = div()
             .id("voice-room")
             .relative()
@@ -432,7 +438,7 @@ impl View {
             .child(self.overlay_canvas(frame))
             .child(controls)
             .children(card)
-            .when(picking, |d| d.child(self.background_picker(kind, cx)));
+            .when(picking, |d| d.child(self.background_picker(call, kind, cx)));
 
         div()
             .flex_1()
@@ -441,6 +447,7 @@ impl View {
             .flex()
             .flex_col()
             .child(header)
+            .children(self.error_bar(cx))
             .child(stage)
     }
 
@@ -468,7 +475,12 @@ impl View {
     }
 
     /// The scenes to choose from. The choice is the whole room's, not just yours.
-    fn background_picker(&self, current: Kind, cx: &Context<Self>) -> impl IntoElement {
+    fn background_picker(
+        &self,
+        call: [u8; 16],
+        current: Kind,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         div()
             .absolute()
             .top_2()
@@ -510,7 +522,7 @@ impl View {
                         )
                         .on_click(cx.listener(move |v, _, _, cx| {
                             v.voice_room.picking = false;
-                            v.set_room_background(kind, cx);
+                            v.set_room_background(call, kind, cx);
                             cx.notify();
                         }))
                 },
@@ -520,16 +532,16 @@ impl View {
     fn voice_room_tile_at(&self, position: Point<Pixels>) -> Option<Tile> {
         let g = self.voice_room.geometry.get()?;
         let (x, y) = g.to_art(f32::from(position.x), f32::from(position.y));
-        self.room_plan().pick(x, y)
+        self.room_plan(call_of(self.voice_room.shown?)).pick(x, y)
     }
 
     /// Someone else standing on a tile, once you are in the room with them.
     fn voice_room_person_at(&self, tile: Tile) -> Option<PeerId> {
-        let room = lounge();
-        if !self.voice.is_in_call(room.call) {
+        let call = call_of(self.voice_room.shown?);
+        if !self.voice.is_in_call(call) {
             return None;
         }
-        self.occupants(room)
+        self.occupants(call)
             .into_iter()
             .find(|o| o.tile == tile && !o.local)
             .map(|o| o.peer)

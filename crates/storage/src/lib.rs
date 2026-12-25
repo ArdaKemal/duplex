@@ -7,6 +7,7 @@ mod pins;
 mod projects;
 mod reconcile;
 mod versions;
+mod voice_rooms;
 pub use governance::PendingJoinRequest;
 pub use images::ChatImage;
 pub use ledger::Moved;
@@ -15,6 +16,7 @@ pub use pins::{MAX_NOTE_BYTES, MAX_WHY_BYTES, Pin, PinItem, PinnedMessage};
 pub use projects::{FileConflict, ProjectFile, ProjectFileRecord};
 pub use reconcile::{Recorded, Resolution};
 pub use versions::Clock;
+pub use voice_rooms::{VoiceRoom, lounge};
 pub mod replication;
 use duplex_core::*;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -38,6 +40,8 @@ pub enum Error {
     TooLarge,
     #[error("It is no longer pinned")]
     Unpinned,
+    #[error("That name is already in use")]
+    NameTaken,
     #[error("Another project uses this folder")]
     FolderInUse,
     #[error("{0:#}")]
@@ -126,6 +130,14 @@ pub struct ReferencedBlob {
     pub kind: BlobKind,
 }
 
+fn table_exists(db: &Connection, name: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?)",
+        [name],
+        |r| r.get(0),
+    )
+}
+
 fn required(value: &str) -> Result<&str> {
     if value.trim().is_empty() {
         Err(Error::Empty)
@@ -165,6 +177,7 @@ impl WorkspaceStore {
         };
         store.ensure_pins()?;
         store.ensure_project_positions()?;
+        store.ensure_voice_rooms()?;
         Ok(store)
     }
 
@@ -221,6 +234,7 @@ impl WorkspaceStore {
         };
         store.ensure_pins()?;
         store.ensure_project_positions()?;
+        store.ensure_voice_rooms()?;
         store.ensure_project_folders()?;
         Ok(store)
     }

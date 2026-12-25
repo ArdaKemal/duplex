@@ -216,7 +216,8 @@ impl View {
         let remembered = self.voice.local_tiles.get(&call_bytes).copied();
         let mut people = others;
         people.push((self.peer, remembered));
-        if let Some(&(_, tile)) = self.room_plan()
+        if let Some(&(_, tile)) = self
+            .room_plan(call_bytes)
             .place(&people)
             .iter()
             .find(|(p, _)| *p == self.peer)
@@ -663,7 +664,7 @@ impl View {
         let Some(active) = self.voice.active_call else {
             return;
         };
-        let plan = self.room_plan();
+        let plan = self.room_plan(active.call);
         if !plan.walkable(tile) || self.voice.local_tile() == Some(tile) {
             return;
         }
@@ -781,9 +782,7 @@ impl View {
                     }
                 }
                 VoiceControl::Background { call, scene, at } => {
-                    if call == crate::voice_room::lounge().call {
-                        self.hear_room_background(scene, at, cx);
-                    }
+                    self.hear_room_background(call, scene, at, cx);
                 }
                 VoiceControl::Move { call, x, y } => {
                     // Each control has its own stream, so a move can overtake the join it
@@ -821,7 +820,7 @@ impl View {
     }
 
     pub(super) fn sync_voice_presence(&mut self, cx: &mut Context<Self>) {
-        self.tell_room_background(cx);
+        self.tell_room_backgrounds(cx);
         let mut offline_peers = HashSet::new();
         for room in self.voice.rooms.values() {
             for &peer in room.keys() {

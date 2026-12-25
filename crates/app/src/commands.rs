@@ -2,6 +2,7 @@
 //! and reaches the database in its turn.
 
 use super::*;
+use crate::board::Named;
 use std::time::{Duration, Instant};
 
 const PAGE: u32 = 50;
@@ -27,7 +28,7 @@ impl Mode {
 pub enum Command {
     ShowBoard,
     ShowUsers,
-    ShowVoice,
+    ShowVoice(VoiceRoomId),
     Select(ChannelId),
     Submit,
     Open(Kind),
@@ -41,6 +42,7 @@ pub enum Command {
 /// Everything on screen that comes from the database.
 struct Loaded {
     channels: Vec<Channel>,
+    voice_rooms: Vec<duplex_chat::VoiceRoom>,
     messages: Vec<Message>,
     /// Whether there may be older messages.
     more: bool,
@@ -62,6 +64,7 @@ fn load(
     };
     Ok(Loaded {
         channels: db.channels()?,
+        voice_rooms: db.voice_rooms()?,
         more: messages.len() == limit as usize,
         messages,
         snapshot: project_sync::load_project_snapshot(db)?,
@@ -90,7 +93,8 @@ impl View {
                 self.screen = Screen::Users;
                 self.stop_voice_meter(cx);
             }
-            Command::ShowVoice => {
+            Command::ShowVoice(room) => {
+                self.voice_room.shown = Some(room);
                 self.voice_room.hover = None;
                 self.voice_room.close_panels();
                 if self.screen == Screen::Settings {
@@ -212,6 +216,7 @@ impl View {
             self.error = Some(error);
         }
         self.channels = loaded.channels;
+        self.set_voice_rooms(loaded.voice_rooms, window, cx);
         self.more = loaded.more;
         self.follow_open_file(window, cx);
         self.merge_cached_conflicts(window, cx);
@@ -447,19 +452,26 @@ impl View {
                 window,
                 cx,
                 move |db| -> anyhow::Result<_> {
-                    let channel = match kind {
-                        Kind::Project => db.create_project(&name)?,
-                        Kind::Channel => db.create_channel(&name)?,
+                    let created = match kind {
+                        Kind::Project => Named::Channel(db.create_project(&name)?),
+                        Kind::Channel => Named::Channel(db.create_channel(&name)?),
+                        Kind::VoiceRoom => Named::VoiceRoom(db.create_voice_room(&name)?),
                     };
                     changes.wake();
-                    Ok((channel, load(db, shown, None, limit, None)?))
+                    Ok((created, load(db, shown, None, limit, None)?))
                 },
                 move |this, created, window, cx| match created {
-                    Ok((channel, loaded)) => {
+                    Ok((created, loaded)) => {
                         if let Some(form) = this.creation.take() {
                             window.close_dialog_by_id(form.id, cx);
                         }
                         this.messages = this.show(loaded, window, cx);
+                        let channel = match created {
+                            Named::Channel(channel) => channel,
+                            Named::VoiceRoom(room) => {
+                                return this.run(Command::ShowVoice(room), window, cx);
+                            }
+                        };
                         if matches!(kind, Kind::Project) {
                             let mut channels = this.channels.iter();
                             let created = channels.find(|c| c.id == channel);

@@ -3,7 +3,7 @@ use duplex_core::*;
 pub use duplex_storage::{
     ChatImage, Clock, Error, FileBaseRecord, FileConflict, MAX_NOTE_BYTES, MAX_WHY_BYTES, Moved,
     PendingJoinRequest, Pin, PinItem, PinnedMessage, ProjectFile, ProjectFileRecord, Recorded,
-    Resolution, Result, replication,
+    Resolution, Result, VoiceRoom, lounge, replication,
 };
 use duplex_storage::{WorkspaceStore, images};
 use rusqlite::params;

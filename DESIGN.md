@@ -131,16 +131,16 @@ Build hierarchy with weight and color before size.
 
 ## Users
 
-- Center the directory in an 800 px column. Use flat 64 px rows with a 36 px avatar or device icon, and hairlines between rows.
+- Center the directory in an 800 px column that scrolls below a fixed toolbar, with the same scrollbar as the chat. Use flat 64 px rows with a 36 px avatar or device icon, and hairlines between rows.
 - Use the same bot and identity color in the directory and sidebar. Group presence and device details below the name. Keep roles and actions on the right.
 - Hover a member avatar or device icon to see its short ID.
 - Show the current route beside online peers. Use Direct, Relayed, or Direct + relay for a member with both kinds of connections.
 
 ## Voice
 
-- Voice lives in workspace voice rooms, apart from chat channels and projects. The sidebar's Voice section lists them; every workspace has the Lounge.
+- Voice lives in workspace voice rooms, apart from chat channels and projects. The sidebar's Voice section lists them, the Lounge first, and adds new ones. Every room can be renamed and deleted from its context menu, the Lounge too. Deleting a room takes everyone out of it.
 - A room is a full pixel-art scene painted on whole device pixels, like the bots, out to every corner of its pane. Scenery beyond the floor fills whatever the window leaves over.
-- The scene is the room's background, not a room of its own. The picture button in the toolbar changes it for everyone, because furniture decides where people can be.
+- The scene is the room's background, not a room of its own. The picture button in the toolbar changes it for everyone, room by room, because furniture decides where people can be.
 - Scenes live in `crates/rooms` with their own palette, the same in both themes; everything around them uses the usual tokens. Preview them with `cargo run -p duplex-rooms --example preview -- out.png`.
 - One floor tile holds one bot, and furniture lines up with the tiles. Couches, logs and cushions are seats. They face you or sideways, toward the fire or each other, and whoever sits there turns the same way and is drawn on top, in full view. Nobody can stand where furniture would hide them.
 - Fire, stars, steam and fireflies loop as one-color SVGs with `with_timed_transformation` at 12 fps, so they never re-render the app and hold still under reduced motion.

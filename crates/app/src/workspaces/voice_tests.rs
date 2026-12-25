@@ -1,0 +1,168 @@
+//! Managing voice rooms in the sidebar, as people do.
+
+use super::pin_tests::{center, open};
+use super::*;
+use crate::voice::ActiveCall;
+use ::core::prelude::v1::test;
+
+fn names(view: &Entity<View>, window: &mut VisualTestContext) -> Vec<String> {
+    window.read(|cx| {
+        let rooms = view.read(cx).voice_rooms.iter();
+        rooms.map(|room| room.name.clone()).collect()
+    })
+}
+
+fn shown(view: &Entity<View>, window: &mut VisualTestContext) -> Option<String> {
+    window.read(|cx| {
+        let v = view.read(cx);
+        let room = v.shown_voice_room().filter(|_| v.screen == Screen::Voice);
+        room.map(|room| room.name.clone())
+    })
+}
+
+fn click(window: &mut VisualTestContext, selector: &'static str, button: MouseButton) {
+    let at = center(window, selector);
+    window.simulate_mouse_move(at, None, Modifiers::default());
+    window.simulate_mouse_down(at, button, Modifiers::default());
+    window.simulate_mouse_up(at, button, Modifiers::default());
+    window.run_until_parked();
+}
+
+/// Right-clicks a room and picks from its menu by the keyboard.
+fn pick(window: &mut VisualTestContext, row: &'static str, keys: &str) {
+    click(window, row, MouseButton::Right);
+    window.simulate_keystrokes(keys);
+    window.run_until_parked();
+}
+
+fn rename(view: &Entity<View>, window: &mut VisualTestContext, row: &'static str, name: &str) {
+    pick(window, row, "down enter");
+    window.update(|window, cx| {
+        let (_, input, _) = view.read(cx).board_ui.editing_name.as_ref().expect("no field");
+        let input = input.clone();
+        input.update(cx, |input, cx| input.set_value(name, window, cx));
+    });
+    window.simulate_keystrokes("enter");
+    window.run_until_parked();
+}
+
+#[gpui::test]
+fn voice_rooms_are_added_renamed_and_deleted_in_the_sidebar(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, window) = open(app, dir.path(), |_| {});
+    assert_eq!(names(&view, window), ["Lounge"]);
+
+    click(window, "add-voice-room", MouseButton::Left);
+    window.simulate_input("Studio");
+    window.simulate_keystrokes("enter");
+    window.run_until_parked();
+    assert_eq!(names(&view, window), ["Lounge", "Studio"]);
+    // It opens, but nothing joins on its own.
+    assert_eq!(shown(&view, window).as_deref(), Some("Studio"));
+    window.read(|cx| assert!(view.read(cx).voice.active_call.is_none()));
+
+    rename(&view, window, "voice row Studio", "Stage");
+    assert_eq!(names(&view, window), ["Lounge", "Stage"]);
+    assert_eq!(shown(&view, window).as_deref(), Some("Stage"));
+    rename(&view, window, "voice row Lounge", "stage");
+    assert_eq!(names(&view, window), ["Lounge", "Stage"]);
+    window.read(|cx| {
+        let error = view.read(cx).error.as_deref();
+        assert_eq!(error, Some("That name is already in use"));
+    });
+    rename(&view, window, "voice row Lounge", "Kitchen");
+    assert_eq!(names(&view, window), ["Kitchen", "Stage"]);
+
+    // Deleting the room you are in and look at takes you out of both.
+    window.update(|_, cx| {
+        view.update(cx, |v, _| {
+            let call = crate::voice_room::call_of(v.voice_room.shown.unwrap());
+            v.voice.active_call = Some(ActiveCall { call });
+        })
+    });
+    pick(window, "voice row Stage", "down down enter");
+    assert_eq!(names(&view, window), ["Kitchen", "Stage"], "deleted without asking");
+    window.simulate_keystrokes("enter");
+    window.run_until_parked();
+    assert_eq!(names(&view, window), ["Kitchen"]);
+    window.read(|cx| {
+        let v = view.read(cx);
+        assert!(v.voice.active_call.is_none());
+        assert!(v.screen == Screen::Board);
+    });
+}
+
+#[gpui::test]
+fn every_room_shows_its_own_background(app: &mut TestAppContext) {
+    use duplex_rooms::Kind;
+    let dir = tempfile::tempdir().unwrap();
+    let (view, window) = open(app, dir.path(), |db| {
+        db.create_voice_room("Studio").unwrap();
+    });
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let call = |i: usize| crate::voice_room::call_of(v.voice_rooms[i].id);
+            let (lounge, studio) = (call(0), call(1));
+            v.hear_room_background(studio, Kind::Campfire.id(), 1, cx);
+            let plan = |kind| &duplex_rooms::scene(kind).plan;
+            assert_eq!(v.room_plan(studio), plan(Kind::Campfire));
+            assert_eq!(v.room_plan(lounge), plan(Kind::Lounge));
+        })
+    });
+}
+
+#[gpui::test]
+fn the_last_of_many_users_can_be_scrolled_to(app: &mut TestAppContext) {
+    use duplex_governance::{Action, Signer};
+    const JOINED: usize = 40;
+    let dir = tempfile::tempdir().unwrap();
+    let (view, window) = open(app, dir.path(), |db| {
+        let key = db.db_path().unwrap().with_file_name("identity.pk8");
+        let identity = duplex_sync::Identity::load(&key).unwrap();
+        let owner = identity.signer();
+        let mut ledger = db.stored_governance().unwrap().unwrap();
+        let invite = Action::PublishInvite {
+            invite_id: [0; 16],
+            code_hash: [0; 32],
+            expires_at: None,
+            max_uses: None,
+        };
+        ledger.append(owner, invite).unwrap();
+        for i in 0..JOINED {
+            let member = Signer::generate().unwrap().0.public_key();
+            let accept = Action::AcceptMember {
+                member,
+                display_name: format!("User {i:02}"),
+                device_name: "Desktop".into(),
+                invite_id: [0; 16],
+            };
+            ledger.append(owner, accept).unwrap();
+        }
+        db.save_governance_events(ledger.events()).unwrap();
+    });
+    let (width, height) = MIN_WINDOW;
+    window.simulate_resize(size(px(width), px(height)));
+    click(window, "nav-users", MouseButton::Left);
+
+    let inside = |window: &mut VisualTestContext, row: &'static str| {
+        let area = window.read(|cx| view.read(cx).users_ui.scroll.bounds());
+        assert!(area.bottom() <= px(height), "{area:?}");
+        let row = window.debug_bounds(row).unwrap();
+        row.top() >= area.top() && row.bottom() <= area.bottom()
+    };
+    assert!(inside(window, "member-row-0"));
+    assert!(!inside(window, "member-row-40"));
+    let profile = window.debug_bounds("switch-workspace").unwrap();
+    assert!(profile.bottom() <= px(height));
+
+    let area = window.read(|cx| view.read(cx).users_ui.scroll.bounds());
+    window.simulate_event(ScrollEvent {
+        position: area.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-100_000.))),
+        ..Default::default()
+    });
+    window.run_until_parked();
+    // Your own devices come after the members.
+    assert!(inside(window, "device-row-0"));
+    assert!(!inside(window, "member-row-0"));
+}

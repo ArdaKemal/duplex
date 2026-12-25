@@ -30,7 +30,7 @@ pub use quinn::{AsyncTimer, AsyncUdpSocket, Runtime, SmolRuntime};
 pub use tls::{Identity, Pin};
 pub use transfer::Progress;
 pub use typing::typing_topic;
-pub use voice::{IncomingVoiceControl, IncomingVoiceFrame, VoiceControl, voice_call_id, voice_room_id};
+pub use voice::{IncomingVoiceControl, IncomingVoiceFrame, VoiceControl, voice_call_id};
 
 use anyhow::{Context, Result, ensure};
 use duplex_core::{PeerId, Uuid};

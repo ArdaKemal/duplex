@@ -20,11 +20,18 @@ use workspace::RowCache;
 struct ResizeL0;
 struct ResizeL1;
 
+/// What can be renamed right in the sidebar.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Named {
+    Channel(ChannelId),
+    VoiceRoom(VoiceRoomId),
+}
+
 #[derive(Default)]
 pub struct BoardUi {
     pub editing_root: Option<(Entity<InputState>, Subscription)>,
     pub editing_project: Option<(ProjectId, Entity<InputState>, Subscription)>,
-    pub editing_channel: Option<(ChannelId, Entity<InputState>, Subscription)>,
+    pub editing_name: Option<(Named, Entity<InputState>, Subscription)>,
     pub editing_exclusions: Option<(ProjectId, Entity<InputState>, Subscription)>,
     pub creating_file: Option<(ProjectId, Entity<InputState>, Subscription)>,
     pub editing_file: Option<(ProjectId, String, Entity<InputState>, Subscription)>,
@@ -217,58 +224,54 @@ impl View {
         );
     }
 
-    pub fn begin_edit_channel(
-        &mut self,
-        channel: ChannelId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(found) = self.channels.iter().find(|c| c.id == channel) else {
+    /// The name of something in the sidebar, if that is its own. A project's channel is
+    /// renamed with its project, and the workspace default is General.
+    fn own_name(&self, item: Named) -> Option<&str> {
+        match item {
+            Named::Channel(id) => self
+                .channels
+                .iter()
+                .find(|c| c.id == id && c.project.is_none() && !c.is_default)
+                .map(|c| c.name.as_str()),
+            Named::VoiceRoom(id) => self
+                .voice_rooms
+                .iter()
+                .find(|room| room.id == id)
+                .map(|room| room.name.as_str()),
+        }
+    }
+
+    pub fn begin_rename(&mut self, item: Named, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(current) = self.own_name(item).map(str::to_owned) else {
             return;
         };
-        // Only workspace channels carry their own name; a project's channel
-        // is renamed with its project, and the workspace default is General.
-        if found.project.is_some() || found.is_default {
-            return;
-        }
-        let current = found.name.clone();
         let input = cx.new(|cx| {
             let mut s = InputState::new(window, cx).placeholder("Channel name");
             s.set_value(current, window, cx);
             s
         });
         let sub = cx.subscribe_in(&input, window, move |this, _, event, window, cx| match event {
-            InputEvent::PressEnter { .. } => this.commit_edit_channel(window, cx),
+            InputEvent::PressEnter { .. } => this.commit_rename(window, cx),
             InputEvent::Blur => {
-                if this
-                    .board_ui
-                    .editing_channel
-                    .as_ref()
-                    .is_some_and(|(id, _, _)| *id == channel)
-                {
-                    this.board_ui.editing_channel = None;
-                }
+                this.board_ui
+                    .editing_name
+                    .take_if(|(editing, _, _)| *editing == item);
                 cx.notify();
             }
             _ => {}
         });
         window.focus(&input.focus_handle(cx), cx);
-        self.board_ui.editing_channel = Some((channel, input, sub));
+        self.board_ui.editing_name = Some((item, input, sub));
         cx.notify();
     }
 
-    pub fn commit_edit_channel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((channel, input, _)) = self.board_ui.editing_channel.take() else {
+    fn commit_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((item, input, _)) = self.board_ui.editing_name.take() else {
             return;
         };
         let name = input.read(cx).value().trim().to_owned();
-        if name.is_empty()
-            || self
-                .channels
-                .iter()
-                .find(|c| c.id == channel)
-                .is_some_and(|c| c.name == name)
-        {
+        // It may have been deleted meanwhile.
+        if name.is_empty() || self.own_name(item).is_none_or(|current| current == name) {
             cx.notify();
             return;
         }
@@ -277,7 +280,12 @@ impl View {
             window,
             cx,
             move |db| {
-                db.rename_channel(channel, &name)?;
+                match item {
+                    Named::Channel(id) => db.rename_channel(id, &name)?,
+                    Named::VoiceRoom(id) => {
+                        db.rename_voice_room(id, &name)?;
+                    }
+                }
                 changes.wake();
                 anyhow::Ok(())
             },
@@ -336,14 +344,9 @@ impl View {
         } else {
             None
         };
-        if self
-            .board_ui
-            .editing_channel
-            .as_ref()
-            .is_some_and(|(id, _, _)| *id == channel)
-        {
-            self.board_ui.editing_channel = None;
-        }
+        self.board_ui
+            .editing_name
+            .take_if(|(editing, _, _)| *editing == Named::Channel(channel));
         let changes = self.changes.clone();
         self.with_db(
             window,

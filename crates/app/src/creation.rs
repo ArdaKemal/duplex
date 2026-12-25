@@ -7,6 +7,7 @@ pub enum Kind {
     Project,
     /// A channel in the workspace itself. Projects have only their default channel.
     Channel,
+    VoiceRoom,
 }
 
 pub struct Creation {
@@ -26,6 +27,7 @@ impl View {
         let (title, placeholder) = match kind {
             Kind::Project => (SharedString::from("New project"), "Project name"),
             Kind::Channel => (SharedString::from("New channel"), "Channel name"),
+            Kind::VoiceRoom => (SharedString::from("New voice channel"), "Channel name"),
         };
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let enter = cx.subscribe_in(&input, window, |this, _, event, w, cx| {
@@ -56,6 +58,7 @@ impl View {
                             match kind {
                                 Kind::Project => ICON_FOLDER,
                                 Kind::Channel => ICON_HASH,
+                                Kind::VoiceRoom => ICON_HEADPHONES,
                             },
                             accent::base(),
                             32.,

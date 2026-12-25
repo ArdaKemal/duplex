@@ -1,8 +1,9 @@
 //! Workspace navigation: the board, workspace channels and projects, and who is online.
 
 use super::*;
-use crate::board::project_menu;
+use crate::board::{Named, project_menu};
 use crate::design::*;
+use duplex_chat::VoiceRoom;
 use gpui_component::menu::{ContextMenuExt, PopupMenu};
 use std::collections::HashMap;
 
@@ -11,7 +12,7 @@ enum SidebarActive {
     Board,
     Users,
     Settings,
-    Voice,
+    Voice(VoiceRoomId),
     Project(ProjectId),
     Channel(ChannelId),
 }
@@ -39,8 +40,10 @@ impl View {
         if self.screen == Screen::Users {
             return SidebarActive::Users;
         }
-        if self.screen == Screen::Voice {
-            return SidebarActive::Voice;
+        if self.screen == Screen::Voice
+            && let Some(room) = self.voice_room.shown
+        {
+            return SidebarActive::Voice(room);
         }
         if self.screen == Screen::Chat {
             return SidebarActive::Channel(self.target());
@@ -171,8 +174,19 @@ impl View {
                             .iter()
                             .map(|(_, c)| self.channel_row(c, active_item, cx)),
                     )
-                    .child(section_label_plain("Voice").mt_5())
-                    .child(self.voice_room_row(active_item, cx))
+                    .child(
+                        section_label(
+                            "Voice",
+                            add("add-voice-room", "New voice channel", Kind::VoiceRoom)
+                                .debug_selector(|| "add-voice-room".into()),
+                        )
+                        .mt_5(),
+                    )
+                    .children(
+                        self.voice_rooms
+                            .iter()
+                            .map(|room| self.voice_room_row(room, active_item, cx)),
+                    )
                     .child(
                         section_label("Projects", add("add-project", "New project", Kind::Project))
                             .mt_5(),
@@ -197,38 +211,8 @@ impl View {
     ) -> AnyElement {
         let id = channel.id;
         let active = active_item == SidebarActive::Channel(id);
-        let editing = match &self.board_ui.editing_channel {
-            Some((cid, input, _)) if *cid == id => Some(input.clone()),
-            _ => None,
-        };
-        // The rename field replaces the row instead of sitting inside the
-        // clickable control, whose press handling would fight the input.
-        if let Some(input) = editing {
-            return div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .h(px(metric::ROW))
-                .pl(px(10.))
-                .pr(px(8.))
-                .gap(px(10.))
-                .rounded(radius::NAV)
-                .type_style(Type::Nav)
-                .when(active, |row| row.bg(accent::selected()))
-                .child(nav_icon(ICON_HASH, active))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h(px(28.))
-                        .flex()
-                        .items_center()
-                        .mx(px(-5.))
-                        .rounded(radius::CONTROL)
-                        .bg(surface::canvas())
-                        .child(Input::new(&input).appearance(false).type_style(Type::Nav)),
-                )
-                .into_any_element();
+        if let Some(row) = self.rename_row(Named::Channel(id), ICON_HASH, active) {
+            return row.into_any_element();
         }
         let view = cx.weak_entity();
         let unread = self.notifications.unread_count(id);
@@ -247,8 +231,12 @@ impl View {
         if channel.is_default {
             row.into_any_element()
         } else {
-            row.context_menu(move |menu, _, _| channel_menu(menu, id, &view))
-                .into_any_element()
+            row.context_menu(move |menu, _, _| {
+                name_menu(menu, Named::Channel(id), &view, move |v, w, cx| {
+                    v.delete_channel(id, w, cx)
+                })
+            })
+            .into_any_element()
         }
     }
 
@@ -320,25 +308,81 @@ impl View {
             .into_any_element()
     }
 
-    /// The Lounge, with how many people are in it.
-    fn voice_room_row(&self, active_item: SidebarActive, cx: &Context<Self>) -> Control {
-        let active = active_item == SidebarActive::Voice;
-        let room = voice_room::lounge();
-        let count = self.voice.participant_count(room.call);
-        nav_item("nav-voice", active)
-            .on_click(cx.listener(|v, _, w, cx| v.run(Command::ShowVoice, w, cx)))
+    /// A voice room, with how many people are in it.
+    fn voice_room_row(
+        &self,
+        room: &VoiceRoom,
+        active_item: SidebarActive,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let id = room.id;
+        let active = active_item == SidebarActive::Voice(id);
+        if let Some(row) = self.rename_row(Named::VoiceRoom(id), ICON_HEADPHONES, active) {
+            return row.into_any_element();
+        }
+        let view = cx.weak_entity();
+        let count = self.voice.participant_count(voice_room::call_of(id));
+        nav_item(("voice-room", id.0.as_u128() as u64), active)
+            .debug_selector(|| format!("voice row {}", room.name))
+            .on_click(cx.listener(move |v, _, w, cx| v.run(Command::ShowVoice(id), w, cx)))
             .child(nav_icon(ICON_HEADPHONES, active))
-            .child(div().flex_1().min_w_0().truncate().child(room.name))
+            .child(div().flex_1().min_w_0().truncate().child(room.name.clone()))
             .when(count > 0, |row| row.child(voice_indicator(count)))
+            .context_menu(move |menu, _, _| {
+                name_menu(menu, Named::VoiceRoom(id), &view, move |v, w, cx| {
+                    v.delete_voice_room(id, w, cx)
+                })
+            })
+            .into_any_element()
+    }
+
+    /// The field that stands in for a row while its name is edited. It replaces the row
+    /// instead of sitting inside the clickable control, whose press handling would fight it.
+    fn rename_row(&self, item: Named, glyph: Glyph, active: bool) -> Option<Div> {
+        let (_, input, _) = self
+            .board_ui
+            .editing_name
+            .as_ref()
+            .filter(|(editing, _, _)| *editing == item)?;
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(metric::ROW))
+                .pl(px(10.))
+                .pr(px(8.))
+                .gap(px(10.))
+                .rounded(radius::NAV)
+                .type_style(Type::Nav)
+                .when(active, |row| row.bg(accent::selected()))
+                .child(nav_icon(glyph, active))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(28.))
+                        .flex()
+                        .items_center()
+                        .mx(px(-5.))
+                        .rounded(radius::CONTROL)
+                        .bg(surface::canvas())
+                        .child(Input::new(input).appearance(false).type_style(Type::Nav)),
+                ),
+        )
     }
 
     /// The call you are in, while you are somewhere other than its room.
     fn voice_bar(&self, cx: &Context<Self>) -> Option<Div> {
-        if self.screen == Screen::Voice {
+        let active_call = self.voice.active_call?;
+        let room = self
+            .voice_rooms
+            .iter()
+            .find(|room| voice_room::call_of(room.id) == active_call.call)?;
+        let id = room.id;
+        if self.screen == Screen::Voice && self.voice_room.shown == Some(id) {
             return None;
         }
-        let active_call = self.voice.active_call?;
-        let room_name = voice_room::lounge().name;
 
         let mut participants: Vec<(PeerId, String, bool, bool, bool)> = vec![(
             self.member_identity(self.peer),
@@ -442,8 +486,8 @@ impl View {
                                 .px(px(6.))
                                 .gap_2()
                                 .rounded(radius::NAV)
-                                .on_click(cx.listener(|v, _, w, cx| {
-                                    v.run(Command::ShowVoice, w, cx);
+                                .on_click(cx.listener(move |v, _, w, cx| {
+                                    v.run(Command::ShowVoice(id), w, cx);
                                 }))
                                 .child(icon(ICON_HEADPHONES).color(semantic::success()))
                                 .child(
@@ -453,7 +497,7 @@ impl View {
                                         .truncate()
                                         .type_style(Type::Nav)
                                         .text_color(text::primary())
-                                        .child(room_name),
+                                        .child(room.name.clone()),
                                 ),
                         )
                         .child(leave_btn),
@@ -615,28 +659,27 @@ fn unread_indicator(unread: usize) -> Div {
         })
 }
 
-fn channel_menu(menu: PopupMenu, channel: ChannelId, view: &WeakEntity<View>) -> PopupMenu {
+/// Renames or deletes a chat channel or a voice room.
+fn name_menu(
+    menu: PopupMenu,
+    item: Named,
+    view: &WeakEntity<View>,
+    delete: impl Fn(&mut View, &mut Window, &mut Context<View>) + 'static,
+) -> PopupMenu {
     menu_frame(menu)
         .item(menu_item(ICON_EDIT, "Rename", view, move |v, w, cx| {
-            v.begin_edit_channel(channel, w, cx)
+            v.begin_rename(item, w, cx)
         }))
         .separator()
         .item(destructive_menu_item(
             ICON_DELETE,
             "Delete channel",
             view,
-            move |v, w, cx| {
-                v.delete_channel(channel, w, cx)
-            },
+            delete,
         ))
 }
 
 fn section_label(label: &'static str, action: Control) -> Div {
-    section_label_plain(label).child(action)
-}
-
-/// A section heading without an action.
-fn section_label_plain(label: &'static str) -> Div {
     div()
         .flex()
         .flex_none()
@@ -647,4 +690,5 @@ fn section_label_plain(label: &'static str) -> Div {
         .type_style(Type::Label)
         .text_color(text::muted())
         .child(div().flex_1().child(label))
+        .child(action)
 }

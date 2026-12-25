@@ -5,7 +5,7 @@
 
 use super::order::{GAP, between};
 use super::projects::next_stamp;
-use super::{ChatImage, Error, Result, WorkspaceStore};
+use super::{ChatImage, Error, Result, WorkspaceStore, table_exists};
 use duplex_core::{ChannelId, MessageId, PeerId, PinId, ProjectId, Uuid};
 use rusqlite::{
     Connection, OptionalExtension, Transaction, TransactionBehavior::Immediate, params,
@@ -387,18 +387,11 @@ impl WorkspaceStore {
     /// Adds the table to databases from before there were pins. Versions without them kept
     /// the signed changes they could not read, so whatever was pinned meanwhile is in there.
     pub(crate) fn ensure_pins(&self) -> Result<()> {
-        let exists = |db: &Connection| {
-            db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='pins')",
-                [],
-                |r| r.get::<_, bool>(0),
-            )
-        };
-        if exists(&self.db)? {
+        if table_exists(&self.db, "pins")? {
             return Ok(());
         }
         let tx = Transaction::new_unchecked(&self.db, Immediate)?;
-        if exists(&tx)? {
+        if table_exists(&tx, "pins")? {
             return Ok(());
         }
         tx.execute_batch(

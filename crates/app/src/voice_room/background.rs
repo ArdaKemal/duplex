@@ -1,10 +1,13 @@
-//! Which scene the voice room shows. The whole workspace shares it, because furniture
+//! Which scene each voice room shows. The whole workspace shares it, because furniture
 //! decides where people can stand: everyone keeps the latest pick they have heard of, saves
 //! it, and tells each peer they meet.
 
 use super::*;
 use duplex_sync::VoiceControl;
-use std::{collections::HashSet, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+};
 
 /// A pick from further ahead than this comes from a broken clock and would otherwise beat
 /// every later one.
@@ -38,8 +41,7 @@ impl Background {
         other > self && other.at <= now.saturating_add(MAX_CLOCK_SKEW_MS)
     }
 
-    fn parse(raw: &str) -> Option<Self> {
-        let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    fn parse(value: &serde_json::Value) -> Option<Self> {
         Some(Self {
             at: value.get("at")?.as_u64()?,
             scene: value.get("scene")?.as_u64()?.try_into().ok()?,
@@ -47,30 +49,55 @@ impl Background {
     }
 }
 
+type Picks = HashMap<[u8; 16], Background>;
+
+/// Reads the picks of all rooms. Before there were several, the file held just the Lounge's.
+fn parse(raw: &str) -> Picks {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return Picks::new();
+    };
+    if let Some(pick) = Background::parse(&value) {
+        return Picks::from([(call_of(duplex_chat::lounge()), pick)]);
+    }
+    let rooms = value.as_object().into_iter().flatten();
+    rooms
+        .filter_map(|(room, pick)| {
+            let room = Uuid::parse_str(room).ok()?;
+            Some((room.into_bytes(), Background::parse(pick)?))
+        })
+        .collect()
+}
+
+fn format(picks: &Picks) -> String {
+    let rooms = picks.iter().map(|(&call, pick)| {
+        let Background { at, scene } = pick;
+        let room = Uuid::from_bytes(call).to_string();
+        (room, serde_json::json!({ "scene": scene, "at": at }))
+    });
+    serde_json::Value::Object(rooms.collect()).to_string()
+}
+
 #[derive(Default)]
 pub struct Shared {
-    pub current: Background,
+    /// The latest pick for each room that ever had one.
+    picks: Picks,
     file: SavedFile,
-    /// Peers that have heard the current pick.
-    told: HashSet<PeerId>,
+    /// Peers that have heard a room's current pick.
+    told: HashSet<(PeerId, [u8; 16])>,
 }
 
 impl Shared {
     pub fn load(path: PathBuf) -> Self {
         let (file, raw) = SavedFile::open(path);
         Self {
-            current: raw
-                .and_then(|raw| Background::parse(&raw))
-                .unwrap_or_default(),
+            picks: raw.map(|raw| parse(&raw)).unwrap_or_default(),
             file,
             ..Self::default()
         }
     }
 
-    fn save(&mut self, cx: &App) {
-        let Background { at, scene } = self.current;
-        let raw = serde_json::json!({ "scene": scene, "at": at });
-        self.file.write(raw.to_string(), cx);
+    pub fn current(&self, call: [u8; 16]) -> Background {
+        self.picks.get(&call).copied().unwrap_or_default()
     }
 }
 
@@ -81,68 +108,75 @@ fn now_ms() -> u64 {
 }
 
 impl View {
-    /// Changes the room's background for everyone.
-    pub(super) fn set_room_background(&mut self, kind: Kind, cx: &mut Context<Self>) {
-        let shared = &mut self.voice_room.background;
-        if shared.current.kind() == kind {
-            return;
+    /// Changes a room's background for everyone.
+    pub(super) fn set_room_background(
+        &mut self,
+        call: [u8; 16],
+        kind: Kind,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self.voice_room.background.current(call);
+        if current.kind() != kind {
+            self.room_background_changed(call, current.pick(kind, now_ms()), cx);
         }
-        shared.current = shared.current.pick(kind, now_ms());
-        self.room_background_changed(cx);
     }
 
-    /// Takes a pick heard from a peer if it is newer than ours.
-    pub(crate) fn hear_room_background(&mut self, scene: u8, at: u64, cx: &mut Context<Self>) {
+    /// Takes a pick heard from a peer if it is newer than ours. The room itself may still be
+    /// on its way.
+    pub(crate) fn hear_room_background(
+        &mut self,
+        call: [u8; 16],
+        scene: u8,
+        at: u64,
+        cx: &mut Context<Self>,
+    ) {
         let heard = Background { at, scene };
-        let shared = &mut self.voice_room.background;
-        if shared.current.yields_to(heard, now_ms()) {
-            shared.current = heard;
-            self.room_background_changed(cx);
+        let current = self.voice_room.background.current(call);
+        if current.yields_to(heard, now_ms()) {
+            self.room_background_changed(call, heard, cx);
         }
     }
 
-    fn room_background_changed(&mut self, cx: &mut Context<Self>) {
+    fn room_background_changed(
+        &mut self,
+        call: [u8; 16],
+        pick: Background,
+        cx: &mut Context<Self>,
+    ) {
         self.voice_room.hover = None;
-        self.voice_room.background.told.clear();
-        self.voice_room.background.save(cx);
-        self.tell_room_background(cx);
+        let shared = &mut self.voice_room.background;
+        shared.picks.insert(call, pick);
+        shared.told.retain(|&(_, told)| told != call);
+        shared.file.write(format(&shared.picks), cx);
+        self.tell_room_backgrounds(cx);
         cx.notify();
     }
 
-    /// Tells the current pick to every connected peer that has not heard it.
-    pub(crate) fn tell_room_background(&mut self, cx: &mut Context<Self>) {
+    /// Tells the current picks to every connected peer that has not heard them.
+    pub(crate) fn tell_room_backgrounds(&mut self, cx: &mut Context<Self>) {
         let shared = &mut self.voice_room.background;
-        if shared.current.at == 0 {
-            return;
+        shared.told.retain(|&(peer, _)| self.changes.online(peer));
+        let ready = self.changes.voice_ready_peers();
+        for room in &self.voice_rooms {
+            let call = call_of(room.id);
+            let Some(&Background { at, scene }) = shared.picks.get(&call) else {
+                continue;
+            };
+            let peers = ready.iter().copied();
+            crate::voice::broadcast_voice(
+                self.changes.clone(),
+                peers.filter(|&peer| shared.told.insert((peer, call))).collect(),
+                vec![VoiceControl::Background { call, scene, at }],
+                cx.background_executor().clone(),
+            );
         }
-        shared.told.retain(|&peer| self.changes.online(peer));
-        let peers: Vec<PeerId> = self
-            .changes
-            .voice_ready_peers()
-            .into_iter()
-            .filter(|&peer| shared.told.insert(peer))
-            .collect();
-        if peers.is_empty() {
-            return;
-        }
-        let Background { at, scene } = shared.current;
-        crate::voice::broadcast_voice(
-            self.changes.clone(),
-            peers,
-            vec![VoiceControl::Background {
-                call: lounge().call,
-                scene,
-                at,
-            }],
-            cx.background_executor().clone(),
-        );
     }
 }
 
 #[cfg(test)]
 mod tests {
     // Not `*`: that would bring in GPUI's own `test` attribute.
-    use super::{Background, Kind};
+    use super::{Background, Kind, Picks, call_of, format, parse};
 
     const NOW: u64 = 1_800_000_000_000;
 
@@ -176,11 +210,17 @@ mod tests {
     #[test]
     fn unknown_scenes_and_bad_files_fall_back() {
         assert_eq!(Background { at: 1, scene: 200 }.kind(), Kind::Lounge);
-        assert_eq!(
-            Background::parse(r#"{"scene":1,"at":7}"#),
-            Some(Background { at: 7, scene: 1 })
-        );
-        assert_eq!(Background::parse(r#"{"scene":900,"at":7}"#), None);
-        assert_eq!(Background::parse("nope"), None);
+        assert!(parse("nope").is_empty());
+        assert!(parse(r#"{"scene":900,"at":7}"#).is_empty());
+    }
+
+    #[test]
+    fn every_room_keeps_its_own_pick() {
+        let lounge = call_of(duplex_chat::lounge());
+        let pick = Background { at: 7, scene: 1 };
+        // From when there was only the Lounge.
+        assert_eq!(parse(r#"{"scene":1,"at":7}"#), Picks::from([(lounge, pick)]));
+        let picks = Picks::from([(lounge, Background { at: 9, scene: 0 }), ([3; 16], pick)]);
+        assert_eq!(parse(&format(&picks)), picks);
     }
 }

@@ -55,13 +55,13 @@ impl View {
                 self.users_ui.editing_name = None;
                 cx.notify();
             } else if self.board_ui.editing_root.is_some()
-                || self.board_ui.editing_channel.is_some()
+                || self.board_ui.editing_name.is_some()
                 || self.board_ui.editing_exclusions.is_some()
                 || self.board_ui.creating_file.is_some()
                 || self.board_ui.editing_file.is_some()
             {
                 self.board_ui.editing_root = None;
-                self.board_ui.editing_channel = None;
+                self.board_ui.editing_name = None;
                 self.board_ui.editing_exclusions = None;
                 self.board_ui.creating_file = None;
                 self.board_ui.editing_file = None;

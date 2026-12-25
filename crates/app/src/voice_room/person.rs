@@ -174,6 +174,7 @@ impl View {
         &self,
         card: &PersonCard,
         o: &Occupant,
+        plan: &Plan,
         g: &Geometry,
         cx: &Context<Self>,
     ) -> Div {
@@ -203,7 +204,6 @@ impl View {
             v.set_person_volume(identity, Volume { muted, ..volume }, true, cx);
         }));
 
-        let plan = self.room_plan();
         let (x, y) = plan.origin(o.tile);
         let top = y as f32 - f32::from(plan.lift(o.tile));
         let (center, top) = g.at(x as f32 + TILE as f32 / 2., top);

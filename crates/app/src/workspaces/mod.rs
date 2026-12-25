@@ -9,6 +9,8 @@ mod order_tests;
 mod pin_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod voice_tests;
 
 use super::*;
 use duplex_sync::MemberInfo;

@@ -30,19 +30,6 @@ pub fn voice_call_id(project: Option<&str>, channel: &str) -> [u8; 16] {
         .expect("hash is 32 bytes")
 }
 
-/// The call identifier of a workspace voice room. Voice rooms are separate from chat
-/// channels, so they derive from their own context and never collide with
-/// [`voice_call_id`].
-pub fn voice_room_id(name: &str) -> [u8; 16] {
-    let mut h = blake3::Hasher::new_derive_key("duplex/voice/room/v1");
-    h.update(name.to_ascii_lowercase().as_bytes());
-    h.finalize()
-        .as_bytes()
-        .first_chunk::<16>()
-        .copied()
-        .expect("hash is 32 bytes")
-}
-
 /// Reliable, ordered call control, postcard-encoded on a uni stream.
 /// `call` identifies the room. New variants go last: older peers fail to decode
 /// them and drop the message instead of misreading it.
@@ -241,7 +228,7 @@ impl Changes {
 
 #[cfg(test)]
 mod tests {
-    use super::{VoiceControl, voice_call_id, voice_room_id};
+    use super::{VoiceControl, voice_call_id};
 
     #[test]
     fn voice_call_id_is_deterministic_and_case_insensitive() {
@@ -264,15 +251,8 @@ mod tests {
     }
 
     #[test]
-    fn voice_rooms_never_share_ids_with_channels() {
-        assert_eq!(voice_room_id("Lounge"), voice_room_id("lounge"));
-        assert_ne!(voice_room_id("General"), voice_call_id(None, "General"));
-        assert_ne!(voice_room_id("Lounge"), voice_room_id("Studio"));
-    }
-
-    #[test]
     fn controls_round_trip_and_new_ones_append_to_the_wire_format() {
-        let call = voice_room_id("Lounge");
+        let call = [7; 16];
         // Existing variants keep their tags, so older peers still read them.
         assert_eq!(
             postcard::to_allocvec(&VoiceControl::Join { call }).unwrap()[0],

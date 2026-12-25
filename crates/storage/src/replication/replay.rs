@@ -11,12 +11,7 @@ impl WorkspaceStore {
         marker: &str,
         mut apply: impl FnMut(Change, Option<Uuid>) -> Result<()>,
     ) -> Result<()> {
-        let kept: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='forwarded')",
-            [],
-            |r| r.get(0),
-        )?;
-        if !kept {
+        if !table_exists(tx, "forwarded")? {
             return Ok(());
         }
         let Some(ledger) = self.stored_governance()? else {

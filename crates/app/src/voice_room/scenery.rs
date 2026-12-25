@@ -8,7 +8,7 @@
 use super::*;
 use duplex_rooms::{Anim, Image, Pose as ShapePose, Scene};
 use gpui::{Easing, Task, TimedTransformation, Transformation, radians, size};
-use std::{ops::Range, time::Instant};
+use std::{ops::Range, sync::OnceLock, time::Instant};
 
 /// Pixel art needs few frames; this keeps a lit fire cheap.
 const ANIMATION_FPS: f32 = 12.;

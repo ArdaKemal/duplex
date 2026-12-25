@@ -9,10 +9,24 @@ use duplex_sync::{
 use gpui_component::{Sizable, WindowExt, menu::ContextMenuExt};
 use std::collections::HashSet;
 
-#[derive(Default)]
 pub struct UsersUi {
     pub editing_name: Option<(Entity<InputState>, Subscription)>,
     pub code_modal: Option<CodeModal>,
+    pub scroll: ScrollHandle,
+    scrollbar: Entity<crate::chat::ScrollbarView>,
+}
+
+impl UsersUi {
+    pub fn new(cx: &mut App) -> Self {
+        let scroll = ScrollHandle::new();
+        Self {
+            editing_name: None,
+            code_modal: None,
+            scrollbar: cx
+                .new(|_| crate::chat::ScrollbarView::new(scroll.clone(), "users-scrollbar")),
+            scroll,
+        }
+    }
 }
 
 pub struct CodeModal {
@@ -197,12 +211,13 @@ impl View {
             .bg(surface::workspace())
             .child(self.users_toolbar(summary, can_accept, can_leave, window, cx))
             .children(self.error_bar(cx))
-            .child(
+            .child(crate::chat::scroll_frame(
                 div()
                     .id("users-scroll")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.users_ui.scroll)
                     .px_6()
                     .py_6()
                     .flex()
@@ -242,7 +257,8 @@ impl View {
                                 col.child(self.invites_section(&invites, cx))
                             }),
                     ),
-            )
+                self.users_ui.scrollbar.clone(),
+            ))
     }
 
     fn confirm_leave_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {

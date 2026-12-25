@@ -2,7 +2,8 @@ mod replay;
 mod signed;
 use super::ledger::Ledger;
 use super::pins::PinRecord;
-use super::{Error, ProjectFileRecord, Result, WorkspaceStore, order, required};
+use super::voice_rooms::RoomRecord;
+use super::{Error, ProjectFileRecord, Result, WorkspaceStore, order, required, table_exists};
 use duplex_core::PeerId;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -36,6 +37,8 @@ pub struct Change {
     pub(crate) pin: Option<PinRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) project_position: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) voice_room: Option<RoomRecord>,
     #[serde(default)]
     pub(crate) stamp: i64,
 }
@@ -152,6 +155,7 @@ impl WorkspaceStore {
                 let mut file = None;
                 let mut pin = None;
                 let mut project_position = None;
+                let mut voice_room = None;
                 if let (Some(kind), Some(payload)) = (kind.as_deref(), payload.as_deref()) {
                     match kind {
                         "workspace" => workspace_name = serde_json::from_str(payload).ok(),
@@ -165,6 +169,11 @@ impl WorkspaceStore {
                             file = serde_json::from_str(payload).ok();
                             if let Some(file) = file.as_mut() {
                                 ProjectFileRecord::rename_peer(file, self.peer, self.public);
+                            }
+                        }
+                        "voice_room" => {
+                            if let Ok(id) = Uuid::parse_str(payload) {
+                                voice_room = RoomRecord::read(&self.db, id)?;
                             }
                         }
                         "pin" => {
@@ -194,6 +203,7 @@ impl WorkspaceStore {
                     file,
                     pin,
                     project_position,
+                    voice_room,
                     stamp: r.get::<_, Option<i64>>(7)?.unwrap_or(0),
                 })
             })
@@ -468,6 +478,9 @@ impl WorkspaceStore {
         if let Some(mut pin) = change.pin {
             pin.rename_peer(self.public, self.peer);
             changed |= pin.store(&tx, project)?;
+        }
+        if let Some(room) = change.voice_room {
+            changed |= room.store(&tx)?;
         }
         if let (Some(project), Some(position)) = (project, change.project_position) {
             changed |= order::store(&tx, project, position, change.stamp)?;

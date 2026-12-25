@@ -90,6 +90,7 @@ struct View {
     waiting: std::collections::VecDeque<jobs::Job>,
     pending_refresh: bool,
     channels: Vec<Channel>,
+    voice_rooms: Vec<duplex_chat::VoiceRoom>,
     active: ChannelId,
     /// Chosen last, with its messages still on their way.
     opening: Option<ChannelId>,
@@ -249,7 +250,7 @@ impl View {
             files: files::Files::new(db.files.clone()),
             sync,
             board_ui,
-            users_ui: users::UsersUi::default(),
+            users_ui: users::UsersUi::new(cx),
             settings: None,
             app_settings,
             data_dir,
@@ -259,6 +260,7 @@ impl View {
             peer,
             workspace_id,
 
+            voice_rooms: db.voice_rooms().unwrap_or_default(),
             db: Some(db),
             db_path,
             last_online_at,
