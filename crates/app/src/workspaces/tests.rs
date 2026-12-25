@@ -636,3 +636,48 @@ fn renaming_a_file_moves_it_on_disk_and_in_the_editor(app: &mut TestAppContext) 
     };
     assert_eq!(db.record_observed(project, &observed).unwrap().published, 0);
 }
+
+#[gpui::test]
+fn dialogs_open_in_place_without_sliding_in(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, window) = pin_tests::open(app, dir.path(), |_| {});
+    // Tests reduce motion, which would hide an entrance.
+    window.update(|_, cx| cx.set_reduce_motion(false));
+    click(window, "add-channel");
+    let opened = window.debug_bounds("dialog-0").unwrap();
+    window.executor().advance_clock(std::time::Duration::from_secs(1));
+    window.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    assert_eq!(window.debug_bounds("dialog-0").unwrap(), opened);
+    window.simulate_keystrokes("escape");
+    window.run_until_parked();
+    assert!(window.debug_bounds("dialog-0").is_none());
+}
+
+#[gpui::test]
+fn a_toast_opens_what_it_is_about_but_its_dismiss_button_does_not(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    app.update(|cx| {
+        gpui_component::init(cx);
+        design::apply_theme(None, dir.path(), None, None, cx);
+    });
+    let (toasts, window) = app.add_window_view(|_, _| notifications::ToastCenter::new());
+    let opened = std::rc::Rc::new(std::cell::Cell::new(0));
+    for (from_right, times) in [(26., 0), (120., 1)] {
+        let count = opened.clone();
+        toasts.update(window, |toasts, cx| {
+            toasts.show_link(std::rc::Rc::new(move |_, _| count.set(count.get() + 1)), cx)
+        });
+        window.run_until_parked();
+        let card = window.debug_bounds("toasts").unwrap();
+        let at = point(card.right() - px(from_right), card.top() + px(24.));
+        window.simulate_mouse_move(at, None, Modifiers::default());
+        window.simulate_click(at, Modifiers::default());
+        window.run_until_parked();
+        assert_eq!(opened.get(), times);
+        // Both ways put it away.
+        assert!(window.debug_bounds("toasts").is_none());
+    }
+}

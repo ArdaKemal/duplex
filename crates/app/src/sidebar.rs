@@ -142,7 +142,8 @@ impl View {
                     .pb_3()
                     .child(section_label(
                         "Workspace",
-                        add("add-channel", "New channel", Kind::Channel),
+                        add("add-channel", "New channel", Kind::Channel)
+                            .debug_selector(|| "add-channel".into()),
                     ))
                     .child({
                         let active = active_item == SidebarActive::Board;

@@ -1,5 +1,6 @@
 use super::*;
 use gpui::{App, SharedString, px};
+use gpui_base::Spring;
 use gpui_component::{Theme, ThemeMode};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -222,6 +223,11 @@ pub fn apply_theme(
         theme.radius = radius::POPOVER;
         theme.radius_lg = radius::MODAL;
         theme.mono_font_size = px(13.);
+        // Switches and sliders move like our own selections. By default sliders take 180 ms,
+        // and switches 280 ms with a small bounce.
+        theme.motion.duration_fast = motion::HOVER;
+        theme.motion.spring_control = Spring::new(motion::SELECT);
+        theme.motion.spring_move = Spring::new(motion::SELECT).with_epsilon(0.1);
 
         // Opaque, because long lines scroll underneath it.
         Arc::make_mut(&mut theme.highlight_theme)
@@ -296,6 +302,26 @@ mod tests {
             "Fallback Sans"
         );
         assert_eq!(first_installed(&candidates, &[]), None);
+    }
+
+    #[gpui::test]
+    fn library_widgets_move_like_ours_in_every_theme(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            for theme in ["duplex", "chalk", "duplex"] {
+                apply_theme(Some(theme), Path::new(""), None, None, cx);
+                let motion = Theme::global(cx).motion_tokens();
+                assert_eq!(motion.duration_fast, motion::HOVER);
+                // Critically damped, so nothing bounces.
+                // `Spring` can only be compared by how it prints.
+                let ours = |epsilon| {
+                    format!("{:?}", Spring::new(motion::SELECT).with_epsilon(epsilon))
+                };
+                for spring in [motion.spring_move, motion.spring_control] {
+                    assert_eq!(format!("{spring:?}"), ours(spring.epsilon()));
+                }
+            }
+        });
     }
 
     #[test]

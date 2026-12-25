@@ -193,4 +193,14 @@ Build hierarchy with weight and color before size.
 
 ## Motion
 
-Hover 110 ms, selection 140 ms, panels 180 ms, all eased and never bouncing. Transitions go through `gpui_base`, which honors the system's reduced-motion setting. Nothing animates while idle, except the scene of the voice room on screen.
+The same type of thing always moves the same way. Durations live in `motion` in [`tokens.rs`](crates/app/src/design/tokens.rs); views never pick their own.
+
+| Type | Motion |
+| --- | --- |
+| Hover on anything clickable | 110 ms, eased, through `control` |
+| Selection, switches, sliders | 140 ms, never bouncing |
+| Dialogs, confirmations, menus, viewers, toasts | None: they open and close in place at once. Start dialogs with `dialog_frame` |
+| Row highlights and actions revealed on hover | None |
+| Dropdown fields in Settings | 150 ms, set by the component library |
+
+Transitions go through `gpui_base`, which honors the system's reduced-motion setting. Nothing animates while idle, except the scene of the voice room on screen.

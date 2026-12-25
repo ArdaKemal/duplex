@@ -3,6 +3,7 @@ use gpui::{prelude::*, *};
 use gpui_base::{Transition, TransitionState};
 use gpui_component::{
     WindowExt,
+    dialog::{Dialog, DialogEntrance},
     menu::{PopupMenu, PopupMenuItem},
     tooltip::Tooltip,
 };
@@ -185,6 +186,14 @@ impl Paint {
             rest: Look::new(surface::elevated(), text::primary()).bordered(border::default()),
             hover: Look::new(surface::hover(), text::primary()).bordered(border::strong()),
             pressed: surface::elevated(),
+        }
+    }
+    /// A toast that leads somewhere.
+    pub fn toast() -> Self {
+        Self {
+            rest: Look::new(surface::popover(), text::primary()).bordered(border::default()),
+            hover: Look::new(surface::hover(), text::primary()).bordered(border::strong()),
+            pressed: surface::pressed(),
         }
     }
     /// The frame around a picture.
@@ -537,6 +546,12 @@ pub fn menu_frame(menu: PopupMenu) -> PopupMenu {
     menu.min_w(px(188.))
 }
 
+/// What all dialogs have in common. They open in place at once, like menus and everything
+/// else that opens, instead of sliding in from the top of the window.
+pub fn dialog_frame(dialog: Dialog) -> Dialog {
+    dialog.entrance(DialogEntrance::None)
+}
+
 /// Opens a themed confirmation `AlertDialog` matching Duplex's dialog style.
 pub fn confirm_alert<T: 'static>(
     window: &mut Window,
@@ -571,7 +586,7 @@ pub fn confirm_alert<T: 'static>(
             description.clone(),
         );
         alert
-            .entrance(gpui_component::dialog::DialogEntrance::None)
+            .entrance(DialogEntrance::None)
             .width(px(416.))
             .centered()
             .min_h_0()

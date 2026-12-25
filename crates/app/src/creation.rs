@@ -49,7 +49,7 @@ impl View {
             let close = owner.clone();
             let cancel = owner.clone();
             let confirm = owner.clone();
-            dialog
+            dialog_frame(dialog)
                 .w(px(416.))
                 .title(
                     line()

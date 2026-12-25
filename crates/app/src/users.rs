@@ -1107,7 +1107,7 @@ impl View {
             let link_for_copy = link.clone();
             let code_for_copy = code.clone();
 
-            dialog
+            dialog_frame(dialog)
                 .w(px(420.))
                 .title(title)
                 .close_button(false)

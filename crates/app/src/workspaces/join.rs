@@ -140,7 +140,7 @@ impl Workspaces {
             let cancel_v = owner.clone();
             let submit_v = owner.clone();
             let ok_v = owner.clone();
-            dialog
+            dialog_frame(dialog)
                 .w(px(420.))
                 .title("Join or link device")
                 .close_button(false)

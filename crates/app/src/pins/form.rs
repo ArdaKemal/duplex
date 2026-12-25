@@ -140,7 +140,7 @@ impl View {
             let (submit, close, cancel, confirm) =
                 (owner.clone(), owner.clone(), owner.clone(), owner.clone());
             let more = items.len().saturating_sub(3);
-            dialog
+            dialog_frame(dialog)
                 .w(px(if note_field.is_some() { 480. } else { 416. }))
                 .title(
                     line()

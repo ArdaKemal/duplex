@@ -304,10 +304,10 @@ pub mod metric {
 pub mod motion {
     use std::time::Duration;
 
+    /// The pointer reaching something that can be clicked.
     pub const HOVER: Duration = Duration::from_millis(110);
+    /// Something changing its state: selections, switches and sliders.
     pub const SELECT: Duration = Duration::from_millis(140);
-    #[allow(dead_code)]
-    pub const PANEL: Duration = Duration::from_millis(180);
 }
 
 pub fn node_shadow() -> Vec<BoxShadow> {

@@ -359,6 +359,12 @@ impl ToastCenter {
         self.push(title.clone(), ICON_CHAT, ToastTone::Info, title, body, None, cx);
     }
 
+    #[cfg(test)]
+    pub(super) fn show_link(&mut self, open: ClickAction, cx: &mut Context<Self>) {
+        let (tag, title) = ("link".to_owned(), "Kemal".to_owned());
+        self.push(tag, ICON_CHAT, ToastTone::Info, title, "Hello".into(), Some(open), cx);
+    }
+
     fn push(
         &mut self,
         tag: String,
@@ -449,23 +455,13 @@ impl Render for ToastCenter {
         }
         let cards = self.items.iter().map(|item| {
             let id = item.id;
-            let clickable = item.on_click.is_some();
-            let on_click = item.on_click.clone();
             let has_body = !item.body.is_empty();
 
-            let mut card = div()
+            let card = div()
                 .id(("duplex-toast", id))
                 .w_full()
                 .rounded(radius::POPOVER)
-                .bg(surface::popover())
-                .border_1()
-                .border_color(border::default())
                 .shadow(floating_shadow())
-                .px_4()
-                .py_3()
-                .flex()
-                .items_start()
-                .gap_3()
                 .on_hover(cx.listener(move |this, hovered, _, cx| {
                     this.set_hovered(id, *hovered, cx);
                 }))
@@ -476,28 +472,12 @@ impl Render for ToastCenter {
                     }),
                 );
 
-            if clickable {
-                let center = cx.entity().downgrade();
-                card = card
-                    .cursor_pointer()
-                    .hover(|s| s.bg(surface::hover()).border_color(border::strong()))
-                    .on_click(move |_, window, cx| {
-                        let _ = center.update(cx, |this, cx| {
-                            this.dismiss(id, cx);
-                        });
-                        if let Some(cb) = &on_click {
-                            cb(window, cx);
-                        }
-                    });
-            }
-
-            card.child(
+            let content = [
                 div()
                     .pt(px(2.))
                     .flex_none()
-                    .child(icon(item.glyph).color(item.tone.color())),
-            )
-            .child(
+                    .child(icon(item.glyph).color(item.tone.color()))
+                    .into_any_element(),
                 div()
                     .flex_1()
                     .min_w_0()
@@ -520,9 +500,8 @@ impl Render for ToastCenter {
                                 .overflow_hidden()
                                 .child(item.body.clone()),
                         )
-                    }),
-            )
-            .child(
+                    })
+                    .into_any_element(),
                 icon_button_small(("duplex-toast-close", id), ICON_CLOSE, "Dismiss", Paint::quiet())
                     // Centers the button on the title's line.
                     .mt(px(-2.))
@@ -532,8 +511,41 @@ impl Render for ToastCenter {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.dismiss(id, cx);
-                    })),
-            )
+                    }))
+                    .into_any_element(),
+            ];
+            fn frame<T: Styled>(card: T) -> T {
+                card.w_full()
+                    .rounded(radius::POPOVER)
+                    .px_4()
+                    .py_3()
+                    .flex()
+                    .items_start()
+                    .gap_3()
+            }
+            match item.on_click.clone() {
+                Some(open) => {
+                    let center = cx.entity().downgrade();
+                    card.child(
+                        frame(control(("duplex-toast-open", id), Paint::toast()))
+                            .role(Role::Button)
+                            .on_click(move |_, window, cx| {
+                                let _ = center.update(cx, |this, cx| {
+                                    this.dismiss(id, cx);
+                                });
+                                open(window, cx);
+                            })
+                            .children(content),
+                    )
+                }
+                None => card.child(
+                    frame(div())
+                        .bg(surface::popover())
+                        .border_1()
+                        .border_color(border::default())
+                        .children(content),
+                ),
+            }
         });
 
         deferred(
