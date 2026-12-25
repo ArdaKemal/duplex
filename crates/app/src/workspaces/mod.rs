@@ -13,6 +13,8 @@ mod pin_tests;
 mod tests;
 #[cfg(test)]
 mod voice_tests;
+#[cfg(test)]
+mod screen_tests;
 
 use super::*;
 use duplex_sync::MemberInfo;
@@ -171,6 +173,9 @@ pub fn window_options(before: Option<desktop::Place>, cx: &App) -> WindowOptions
         window_bounds,
         display_id,
         window_min_size: Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1))),
+        // A shared screen stays smooth while you work in another window. Nothing else here
+        // draws more often than it has to.
+        inactive_frame_interval: None,
         ..Default::default()
     }
 }

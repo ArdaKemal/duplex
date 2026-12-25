@@ -10,7 +10,6 @@ const CORE: View = View {
 #[test]
 fn built_in_rooms_leave_plenty_of_places() {
     for kind in Kind::ALL {
-        assert_eq!(Kind::from_id(kind.id()), Some(kind));
         let s = scene(kind);
         let order = s.plan.arrival_order();
         assert!(order.len() >= 60, "{kind:?}: {} free", order.len());
@@ -23,6 +22,20 @@ fn built_in_rooms_leave_plenty_of_places() {
             assert!(f.image.rows().end <= row_top, "{kind:?} row {}", f.row);
         }
         assert_eq!(kind.thumbnail().pixels.len(), 160 * 100);
+    }
+}
+
+#[test]
+fn only_backgrounds_can_be_picked() {
+    let rooms: Vec<Kind> = Kind::BACKGROUNDS
+        .iter()
+        .flat_map(|k| k.rooms())
+        .copied()
+        .collect();
+    for kind in Kind::ALL {
+        let picked = Kind::BACKGROUNDS.contains(&kind);
+        assert_eq!(Kind::from_id(kind.id()).is_some(), picked, "{kind:?}");
+        assert!(rooms.contains(&kind), "no way into {kind:?}");
     }
 }
 

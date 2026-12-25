@@ -17,6 +17,8 @@ duplex-governance = { path = "crates/governance" }
 duplex-relay = { path = "crates/relay" }
 duplex-update = { path = "crates/update" }
 duplex-voice = { path = "crates/voice" }
+duplex-capture = { path = "crates/capture" }
+duplex-screen = { path = "crates/screen" }
 duplex-creature = { path = "crates/creature" }
 duplex-rooms = { path = "crates/rooms" }
 
@@ -25,6 +27,10 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = 0
+
+# Converting every pixel of a screen is far too slow without it.
+[profile.dev.package.duplex-screen]
+opt-level = 3
 
 [profile.release]
 lto = "thin"

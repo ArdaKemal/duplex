@@ -7,12 +7,14 @@ use bytes::Bytes;
 pub(crate) const TYPING: u8 = 1;
 pub(crate) const ACTIVITY: u8 = 2;
 pub(crate) const LIVE_EDIT: u8 = 5;
-/// Typed bidi streams: file transfer and availability probes.
+/// File transfer and availability probes on bidi streams.
 pub(crate) const FILE: u8 = 0x46;
 /// Governance event sync on uni streams.
 pub(crate) const GOVERNANCE: u8 = 0x47;
 /// Voice: call control on uni streams, audio frames in datagrams.
 pub(crate) const VOICE: u8 = 0x56;
+/// Screen share: one frame on each bidi stream.
+pub(crate) const SCREEN: u8 = 0x53;
 
 /// Opens a uni stream on `channel` and writes one length-prefixed frame.
 pub(crate) async fn open_tagged(

@@ -69,6 +69,17 @@ pub enum VoiceControl {
         on: bool,
         at: u64,
     },
+    /// Whether the sender shares their screen in the room.
+    Share {
+        call: [u8; 16],
+        on: bool,
+    },
+    /// Whether the sender watches the screen the receiver shares: only then does it get the
+    /// frames. Sent again to ask for a frame that needs none before it.
+    Watch {
+        call: [u8; 16],
+        on: bool,
+    },
 }
 
 /// One received call control event, attributed to the sending peer.
@@ -283,6 +294,8 @@ mod tests {
                     at: 1 << 41,
                 },
             ),
+            (7, VoiceControl::Share { call, on: true }),
+            (8, VoiceControl::Watch { call, on: true }),
         ] {
             let bytes = postcard::to_allocvec(&control).unwrap();
             assert_eq!(bytes[0], tag);

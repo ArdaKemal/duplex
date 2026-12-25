@@ -326,6 +326,8 @@ impl View {
             away.await;
         })
         .detach();
+        // Nobody looks at it anymore. A screen you share goes on.
+        self.voice.update(cx, |voice, cx| voice.stop_watching(cx));
         // Whatever uses the database right now is not worth waiting for.
         if let Some(db) = self.db.try_lock() {
             let now = chrono::Utc::now().timestamp();

@@ -1,7 +1,7 @@
 //! Whether people can use a room: walk in, find a place, and be seen there.
 
 use crate::{
-    ROWS, Scene,
+    Scene,
     plan::{TILE, Tile},
 };
 use anyhow::{Result, ensure};
@@ -19,10 +19,7 @@ pub fn check(scene: &Scene) -> Result<()> {
         "the floor has {} free tiles, it needs {MIN_PLACES}",
         places.len()
     );
-    let inside = Tile {
-        x: plan.door.x,
-        y: ROWS - 1,
-    };
+    let inside = plan.entrance();
     ensure!(
         plan.walkable(inside),
         "tile [{}, {}] is where people come in, so it must be free",

@@ -115,7 +115,9 @@ fn transport() -> Arc<quinn::TransportConfig> {
     // channel cannot silently lose datagram support.
     cfg.datagram_receive_buffer_size(Some(64 * 1024));
     cfg.max_concurrent_uni_streams(32u8.into())
-        .max_concurrent_bidi_streams(16u8.into())
+        // Files need 16 at most. The rest is for the frames of a shared screen, see
+        // `screen::viewer::MAX_STREAMS`.
+        .max_concurrent_bidi_streams(96u8.into())
         .keep_alive_interval(Some(std::time::Duration::from_secs(5)));
     Arc::new(cfg)
 }

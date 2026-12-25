@@ -21,6 +21,8 @@ pub(crate) const LOUNGE: Embedded = embedded!("lounge":
     "candle.png",
     "cat-awake.png",
     "cat-tail.png",
+    "door-light.png",
+    "door-spill.png",
     "fern.png",
     "firelight-near.png",
     "firelight-wide.png",
@@ -73,9 +75,18 @@ pub(crate) const CAMPFIRE: Embedded = embedded!("campfire":
     "marshmallow-right.png",
     "moonlight-a.png",
     "moonlight-b.png",
+    "mote.png",
     "pine-left.png",
     "pine-right.png",
+    "projector-beam.png",
+    "projector-lens.png",
+    "projector.png",
     "rabbit.png",
+    "sheet-glow.png",
+    "sheet-light-near.png",
+    "sheet-light.png",
+    "sheet-rolled.png",
+    "sheet.png",
     "smoke.png",
     "spark.png",
     "star-small.png",
@@ -84,13 +95,43 @@ pub(crate) const CAMPFIRE: Embedded = embedded!("campfire":
     "tent-glow.png",
     "tent-spill.png",
 );
+pub(crate) const TV_ROOM: Embedded = embedded!("tv-room":
+    "room.toml",
+    "arcade-alien.png",
+    "arcade-light.png",
+    "arcade-ship.png",
+    "arcade-shot.png",
+    "arcade-sign.png",
+    "back.png",
+    "big-z.png",
+    "bulbs-1.png",
+    "bulbs-2.png",
+    "bulbs-3.png",
+    "bulbs-4.png",
+    "cart-light.png",
+    "closed-eye.png",
+    "desktop.png",
+    "door-light.png",
+    "door-spill.png",
+    "fern.png",
+    "halo-near.png",
+    "halo.png",
+    "kernel.png",
+    "led.png",
+    "low-table.png",
+    "screen-light-wide.png",
+    "screen-light.png",
+    "sleepy-mouth.png",
+    "snore.png",
+);
 
 /// A built-in room, read the first time it is asked for.
 pub fn room(kind: Kind) -> &'static Room {
-    static ROOMS: [OnceLock<Room>; 2] = [const { OnceLock::new() }; 2];
+    static ROOMS: [OnceLock<Room>; Kind::ALL.len()] = [const { OnceLock::new() }; Kind::ALL.len()];
     let files = match kind {
         Kind::Lounge => LOUNGE,
         Kind::Campfire => CAMPFIRE,
+        Kind::TvRoom => TV_ROOM,
     };
     ROOMS[kind.id() as usize]
         .get_or_init(|| Room::embedded(files).expect("built-in rooms are tested"))

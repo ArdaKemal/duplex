@@ -31,6 +31,7 @@ anyhow = "1"
 async-channel = "2"
 futures-lite = "2"
 duplex-files.workspace = true
+duplex-screen.workspace = true
 duplex-voice.workspace = true
 duplex-creature.workspace = true
 duplex-rooms.workspace = true

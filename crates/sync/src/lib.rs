@@ -7,6 +7,7 @@ mod punch;
 mod relay_socket;
 mod rendezvous;
 mod replication;
+mod screen;
 mod session;
 mod tls;
 mod transfer;
@@ -26,6 +27,7 @@ pub use duplex_governance::{
 pub use duplex_storage::PendingJoinRequest;
 pub use governance::{JoinStatus, PendingLinkRequest};
 pub use live::{IncomingEdit, LiveEdit, PeerActivity};
+pub use screen::{IncomingScreenFrame, ScreenOut, ScreenOutEvent};
 pub use quinn::{AsyncTimer, AsyncUdpSocket, Runtime, SmolRuntime};
 pub use tls::{Identity, Pin};
 pub use transfer::Progress;
@@ -62,6 +64,7 @@ pub struct Changes {
     typing: typing::TypingMap,
     live: live::SharedLive,
     voice: voice::SharedVoice,
+    screen: Arc<screen::ScreenState>,
     governance: governance::GovHandle,
 }
 

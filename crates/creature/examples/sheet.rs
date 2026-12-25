@@ -1,5 +1,5 @@
 //! Renders a contact sheet of creatures on dark and light surfaces, each from the front, talking,
-//! and from both sides.
+//! from both sides and from the back.
 //!
 //! `cargo run -p duplex-creature --example sheet -- out.png [count] [first] [scale]`
 
@@ -8,12 +8,14 @@ use std::{fs::File, io::BufWriter};
 
 const PAD: usize = 2;
 const COLS: usize = 4;
-const VIEWS: [(Facing, Pose); 5] = [
+const VIEWS: [(Facing, Pose); 7] = [
     (Facing::Front, Pose::Idle),
     (Facing::Front, Pose::Talk),
     (Facing::Front, Pose::Squash),
     (Facing::Right, Pose::Idle),
     (Facing::Left, Pose::Talk),
+    (Facing::Back, Pose::Idle),
+    (Facing::Back, Pose::Talk),
 ];
 
 fn main() {

@@ -1,5 +1,5 @@
 //! The bot generator: a big boxy head with a screen or painted face, a small body, and legs, treads, a wheel
-//! or a hover thruster. The side view turns the same parts, so it is always the same bot.
+//! or a hover thruster. The other views turn the same parts, so it is always the same bot.
 
 use crate::{
     dice::Dice,
@@ -149,12 +149,14 @@ impl Genome {
             return squashed.draw(facing, Pose::Talk);
         }
         match facing {
-            Facing::Front => self.front(pose),
+            Facing::Front => self.upright(false, pose),
+            Facing::Back => self.upright(true, pose),
             Facing::Left | Facing::Right => self.side(facing, pose),
         }
     }
 
-    fn front(&self, pose: Pose) -> Sprite {
+    /// The bot from the front or the back, which share their shape.
+    fn upright(&self, back: bool, pose: Pose) -> Sprite {
         let mut s = Sprite::empty();
         let head_bottom = self.head_bottom();
         let body_top = head_bottom + 1;
@@ -210,6 +212,7 @@ impl Genome {
         }
 
         match self.face {
+            _ if back => self.nape(&mut s, head_top, head_bottom, pose),
             Face::Screen => self.screen(&mut s, head_top, head_bottom, head_left, pose),
             Face::Painted => self.painted(&mut s, head_top, head_bottom, pose),
         }
@@ -227,6 +230,8 @@ impl Genome {
         }
         match self.chest {
             Chest::None => {}
+            // Only a stripe goes all the way around.
+            Chest::Button | Chest::Lights if back => {}
             Chest::Button => s.set2(7, body_top, Pixel::Accent),
             Chest::Lights => {
                 if self.body_hw >= 3 {
@@ -283,6 +288,19 @@ impl Genome {
 
         s.outline();
         s
+    }
+
+    /// The back of the head: a hatch with a lamp that is lit while the bot talks, since its
+    /// mouth is out of sight.
+    fn nape(&self, s: &mut Sprite, top: i32, bottom: i32, pose: Pose) {
+        for y in top + 2..bottom {
+            for x in 6..8 {
+                s.set2(x, y, Pixel::Shade);
+            }
+        }
+        if pose.talks() {
+            s.set2(7, bottom - 1, Pixel::Eye);
+        }
     }
 
     /// The bot in profile: drawn looking right, then mirrored to look left.

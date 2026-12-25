@@ -37,6 +37,8 @@ struct Seat {
     /// How far above the floor it holds you, in art pixels.
     lift: u8,
     facing: Facing,
+    /// Has no back, so whoever sits there can turn around.
+    turns: bool,
 }
 
 /// Which way someone on a tile looks.
@@ -48,6 +50,8 @@ pub enum Facing {
     Front,
     Left,
     Right,
+    /// Away from you, at the wall behind.
+    Back,
 }
 
 impl Plan {
@@ -73,9 +77,14 @@ impl Plan {
         self.blocked |= 1 << bit(tile);
     }
 
-    pub(crate) fn seat(&mut self, tile: Tile, lift: u8, facing: Facing) {
+    pub(crate) fn seat(&mut self, tile: Tile, lift: u8, facing: Facing, turns: bool) {
         debug_assert!(self.walkable(tile));
-        self.seats.push(Seat { tile, lift, facing });
+        self.seats.push(Seat {
+            tile,
+            lift,
+            facing,
+            turns,
+        });
     }
 
     /// How far above the floor someone on this tile sits, in art pixels; zero when they
@@ -84,9 +93,14 @@ impl Plan {
         self.seat_at(tile).map_or(0, |s| s.lift)
     }
 
-    /// Which way someone on this tile looks.
+    /// Which way someone on this tile looks while there is no screen to watch.
     pub fn facing(&self, tile: Tile) -> Facing {
         self.seat_at(tile).map_or(Facing::Front, |s| s.facing)
+    }
+
+    /// Whether someone on this tile can turn to look elsewhere.
+    pub(crate) fn turns(&self, tile: Tile) -> bool {
+        self.seat_at(tile).is_none_or(|s| s.turns)
     }
 
     fn seat_at(&self, tile: Tile) -> Option<&Seat> {
@@ -100,6 +114,14 @@ impl Plan {
     /// A free floor tile someone can stand on.
     pub fn walkable(&self, tile: Tile) -> bool {
         self.on_floor(tile) && self.blocked & (1 << bit(tile)) == 0
+    }
+
+    /// The floor tile in front of the doormat, where people come in.
+    pub(crate) fn entrance(&self) -> Tile {
+        Tile {
+            x: self.door.x,
+            y: self.rows - 1,
+        }
     }
 
     /// Top-left of a tile in art pixels; the doormat counts as the row below the floor.
@@ -236,7 +258,7 @@ mod tests {
     fn seats_can_be_chosen_but_fill_up_last() {
         let mut plan = plan();
         let seat = plan.arrival_order()[0];
-        plan.seat(seat, 5, Facing::Front);
+        plan.seat(seat, 5, Facing::Front, false);
         assert_eq!((plan.lift(seat), plan.lift(Tile { x: 0, y: 0 })), (5, 0));
         assert_eq!(plan.arrival_order().last(), Some(&seat));
         assert_eq!(plan.place(&[('a', Some(seat))]), [('a', seat)]);
@@ -257,8 +279,8 @@ mod tests {
     fn a_seat_behind_another_answers_for_whoever_sits_there() {
         let mut plan = plan();
         let (far, near) = (Tile { x: 2, y: 3 }, Tile { x: 2, y: 4 });
-        plan.seat(far, 5, Facing::Right);
-        plan.seat(near, 5, Facing::Right);
+        plan.seat(far, 5, Facing::Right, false);
+        plan.seat(near, 5, Facing::Right, false);
         assert_eq!(plan.facing(far), Facing::Right);
         assert_eq!(plan.facing(Tile { x: 3, y: 3 }), Facing::Front);
         // The near bot is drawn from 5 px above its tile.

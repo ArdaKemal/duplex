@@ -98,7 +98,7 @@ impl VoiceRoomUi {
             let canvas = self.steps_canvas(frame.clone(), people.clone(), steps);
             elements.push(canvas.into_any_element());
             if let Some(g) = self.geometry.get() {
-                let shapes = moving_shapes(frame.kind, row, &people, &g, cx.reduce_motion());
+                let shapes = moving_shapes(frame.kind, row, frame.now(&people), &g, cx.reduce_motion());
                 elements.extend(shapes.map(IntoElement::into_any_element));
             }
         }
@@ -172,7 +172,7 @@ impl VoiceRoomUi {
                 let Some(p) = pictures.as_ref() else { return };
                 for step in steps {
                     if step % 2 == 0 {
-                        paint_furniture(&g, &frame, p, &people, step / 2, window);
+                        paint_furniture(&g, &frame, p, frame.now(&people), step / 2, window);
                     } else {
                         paint_row(&g, &frame, step / 2, window);
                     }
@@ -192,7 +192,7 @@ impl View {
         if self.voice_room.sprites.next.is_some() || cx.reduce_motion() {
             return;
         }
-        let Some(wait) = scene.next_frame(frame.sprite_ms, &frame.people()) else {
+        let Some(wait) = scene.next_frame(frame.sprite_ms, frame.now(&frame.people())) else {
             return;
         };
         let timer = cx
@@ -228,7 +228,7 @@ pub(super) fn upscale(frames: &[Image], art: u32) -> Arc<RenderImage> {
 
 /// Each room's moving shapes as SVG markup, built once.
 fn shape_svgs(kind: Kind) -> &'static [Vec<u8>] {
-    static SVGS: OnceLock<[Vec<Vec<u8>>; 2]> = OnceLock::new();
+    static SVGS: OnceLock<[Vec<Vec<u8>>; Kind::ALL.len()]> = OnceLock::new();
     let all = SVGS.get_or_init(|| {
         Kind::ALL.map(|k| {
             duplex_rooms::scene(k)
@@ -241,12 +241,12 @@ fn shape_svgs(kind: Kind) -> &'static [Vec<u8>] {
     &all[Kind::ALL.iter().position(|&k| k == kind).unwrap_or(0)]
 }
 
-/// The effects of one floor row, or those over everyone, that show for `people`: SVGs the
+/// The effects of one floor row, or those over everyone, that show right now: SVGs the
 /// window keeps moving without rendering the app.
 fn moving_shapes(
     kind: Kind,
     row: Option<u8>,
-    people: &[(Tile, bool)],
+    now: Now,
     g: &Geometry,
     still: bool,
 ) -> impl Iterator<Item = Svg> {
@@ -254,7 +254,7 @@ fn moving_shapes(
         .anims
         .iter()
         .zip(shape_svgs(kind))
-        .filter(move |(a, _)| a.row == row && a.shows(people))
+        .filter(move |(a, _)| a.row == row && a.shows(now))
         .map(move |(a, data)| {
             let (x, y) = g.at(a.x as f32, a.y as f32);
             svg()
@@ -296,7 +296,7 @@ fn paint_furniture(
     g: &Geometry,
     frame: &Frame,
     p: &Pictures,
-    people: &[(Tile, bool)],
+    now: Now,
     row: u8,
     window: &mut Window,
 ) {
@@ -311,7 +311,7 @@ fn paint_furniture(
         }
     }
     for (s, picture) in scene.sprites.iter().zip(&p.sprites) {
-        if s.row == row && s.shows(people) {
+        if s.row == row && s.shows(now) {
             let index = s.frame(frame.sprite_ms);
             paint(&s.frames[index], picture, index);
         }
@@ -322,19 +322,23 @@ fn paint_furniture(
 fn paint_row(g: &Geometry, frame: &Frame, row: u8, window: &mut Window) {
     let scene = duplex_rooms::scene(frame.kind);
     if let Some((me, tile)) = frame.hover.filter(|(_, tile)| tile.y == row) {
+        let watching = frame.occupants.iter().any(|o| o.local && frame.watches(o));
         paint_bot(
             me,
-            facing(&scene.plan, tile),
+            facing(scene, tile, watching),
             Pose::Idle,
             BotFrame::Full,
             BotLook::Ghost,
-            bot_bounds(g, &scene.plan, tile),
+            {
+                let (x, y) = standing(&scene.plan, tile);
+                art_bounds(g, x, y, TILE as f32, TILE as f32)
+            },
             window,
         );
     }
     for o in &frame.occupants {
         if o.tile.y == row {
-            paint_person(g, scene, o, frame.talk_step, window);
+            paint_person(g, scene, o, frame.watches(o), frame.talk_step, window);
         }
     }
 }

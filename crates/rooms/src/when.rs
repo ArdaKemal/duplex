@@ -15,6 +15,19 @@ pub enum State {
     Occupied,
     /// Nobody is there.
     Empty,
+    /// Someone in the room shares their screen, wherever they are.
+    Presenting,
+    /// Nobody shares their screen.
+    Idle,
+}
+
+/// What goes on in the room, as far as its parts react to it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Now<'a> {
+    /// The tile each person is on, and whether they talk.
+    pub people: &'a [(Tile, bool)],
+    /// Someone shares their screen.
+    pub presenting: bool,
 }
 
 /// When a part of the room shows.
@@ -26,9 +39,10 @@ pub struct When {
 }
 
 impl When {
-    /// Whether it holds for `people`: the tile each one is on, and whether they talk.
-    pub fn holds(&self, people: &[(Tile, bool)]) -> bool {
-        let mut there = people
+    /// Whether it holds right now.
+    pub fn holds(&self, now: Now) -> bool {
+        let mut there = now
+            .people
             .iter()
             .filter(|(tile, _)| self.tiles.is_empty() || self.tiles.contains(tile));
         match self.state {
@@ -36,6 +50,8 @@ impl When {
             State::Quiet => !there.any(|&(_, talks)| talks),
             State::Occupied => there.next().is_some(),
             State::Empty => there.next().is_none(),
+            State::Presenting => now.presenting,
+            State::Idle => !now.presenting,
         }
     }
 }
@@ -49,7 +65,11 @@ mod tests {
         let (a, b) = (Tile { x: 1, y: 1 }, Tile { x: 2, y: 1 });
         let holds = |state, tiles: &[Tile], people: &[(Tile, bool)]| {
             let tiles = tiles.to_vec();
-            When { state, tiles }.holds(people)
+            let now = Now {
+                people,
+                presenting: false,
+            };
+            When { state, tiles }.holds(now)
         };
         let people = [(a, false), (b, true)];
         assert!(holds(State::Talking, &[], &people));

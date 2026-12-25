@@ -3,6 +3,7 @@ use duplex_files::{Hash, Store};
 use std::{
     collections::HashSet,
     io::{Read, Seek, SeekFrom},
+    sync::atomic::AtomicUsize,
 };
 
 const CHUNK: usize = 64 * 1024;
@@ -11,15 +12,31 @@ const PROBE: u64 = u64::MAX;
 const PROBE_BATCH: usize = 256;
 
 impl Node {
-    pub(super) async fn serve_files(&self, c: &Connection) -> Result<()> {
+    /// Takes the bidi streams of a peer: requests for files, and frames of their screen.
+    pub(super) async fn serve_bi(&self, c: &Connection, peer: PeerId) -> Result<()> {
+        let incoming = Arc::new(AtomicUsize::new(0));
         loop {
-            let (send, recv) = c.accept_bi().await?;
+            let (send, mut recv) = c.accept_bi().await?;
             let path = self.path.clone();
+            let changes = self.changes.clone();
+            let gov = self.gov.clone();
+            let incoming = incoming.clone();
             self.runtime.spawn(Box::pin(async move {
+                let work = async {
+                    let mut tag = [0; 1];
+                    recv.read_exact(&mut tag).await?;
+                    match tag[0] {
+                        crate::channel::FILE => upload(path, send, recv).await,
+                        crate::channel::SCREEN if gov.is_member(peer) => {
+                            changes.receive_screen(peer, &mut recv, &incoming).await
+                        }
+                        _ => anyhow::bail!("Unexpected stream"),
+                    }
+                };
                 let _ = crate::wire::with_timeout(
                     Duration::from_secs(1800),
                     "Upload expired",
-                    upload(path, send, recv),
+                    work,
                 )
                 .await;
             }));
@@ -28,9 +45,6 @@ impl Node {
 }
 
 async fn upload(path: PathBuf, mut send: SendStream, mut recv: RecvStream) -> Result<()> {
-    let mut tag = [0; 1];
-    recv.read_exact(&mut tag).await?;
-    ensure!(tag[0] == crate::channel::FILE, "Expected file channel");
     let mut id = [0; 32];
     let mut position = [0; 8];
     recv.read_exact(&mut id).await?;
@@ -66,6 +80,8 @@ async fn upload(path: PathBuf, mut send: SendStream, mut recv: RecvStream) -> Re
         file
     };
     file.seek(SeekFrom::Start(offset))?;
+    // Files take what is left over: people wait for everything else, even a shared screen.
+    send.set_priority(i32::MIN)?;
     send.write_all(&[1]).await?;
     let mut buf = vec![0; CHUNK];
     loop {

@@ -80,6 +80,8 @@ pub enum Facing {
     Front,
     Left,
     Right,
+    /// Away from you.
+    Back,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]

@@ -6,9 +6,11 @@
 //! What only a window needs, like the input meter in the settings, is in [`meter`].
 
 mod meter;
+mod share;
 
 use super::*;
 pub use meter::Meter;
+pub use share::Sharing;
 use crate::voice_room::{Choice, Shared, Volumes};
 use duplex_chat::VoiceRoom;
 use duplex_rooms::Tile;
@@ -27,6 +29,8 @@ pub struct RemoteVoicePeer {
     pub muted: bool,
     pub deafened: bool,
     pub speaking: bool,
+    /// Shares their screen.
+    pub sharing: bool,
     /// Where they said they stand, once they have.
     pub tile: Option<Tile>,
 }
@@ -64,6 +68,7 @@ pub struct Voice {
     event_task: Option<Task<()>>,
     /// Where you last stood in each room, so rejoining puts you back there.
     local_tiles: HashMap<[u8; 16], Tile>,
+    shares: share::Shares,
 }
 
 impl EventEmitter<Failed> for Voice {}
@@ -95,6 +100,7 @@ impl Voice {
             notified_peers: HashSet::new(),
             event_task: None,
             local_tiles: HashMap::new(),
+            shares: Default::default(),
         }
     }
 
@@ -139,6 +145,7 @@ impl Voice {
 impl Drop for Voice {
     fn drop(&mut self) {
         self.changes.set_voice_frame_sink(None);
+        self.changes.set_screen_frame_sink(None);
     }
 }
 
@@ -236,7 +243,8 @@ impl Voice {
         let mut people = others;
         people.push((self.me, remembered));
         if let Some(&(_, tile)) = self
-            .room_plan(call_bytes)
+            .shared
+            .background(call_bytes)
             .place(&people)
             .iter()
             .find(|(p, _)| *p == self.me)
@@ -291,6 +299,7 @@ impl Voice {
             return;
         };
         let call_bytes = active.call;
+        self.leave_shares(cx);
 
         self.changes.set_voice_frame_sink(None);
         self.event_task = None;
@@ -466,6 +475,10 @@ impl Voice {
                 y: tile.y,
             });
         }
+        let sharing = self.sharing() == Sharing::Live;
+        if sharing && self.is_in_call(call) {
+            controls.push(VoiceControl::Share { call, on: true });
+        }
         controls
     }
 
@@ -486,12 +499,12 @@ impl Voice {
         let Some(active) = self.active_call else {
             return;
         };
-        let plan = self.room_plan(active.call);
-        if !plan.walkable(tile) || self.local_tile() == Some(tile) {
+        let background = self.shared.background(active.call);
+        if !background.walkable(tile) || self.local_tile() == Some(tile) {
             return;
         }
         let others = self.room_peers(active.call);
-        if plan.place(&others).iter().any(|&(_, t)| t == tile) {
+        if background.place(&others).iter().any(|&(_, t)| t == tile) {
             return;
         }
         self.local_tiles.insert(active.call, tile);
@@ -606,26 +619,26 @@ impl Voice {
                 VoiceControl::Positional { call, on, at } => {
                     self.hear_room_pick(call, Choice::Positional, on.into(), at, cx);
                 }
+                VoiceControl::Share { call, on } => self.hear_share(peer, call, on, cx),
+                VoiceControl::Watch { call, on } => self.hear_watch(peer, call, on),
                 VoiceControl::Move { call, x, y } => {
                     // Each control has its own stream, so a move can overtake the join it
                     // follows; like mute, it puts the peer in the room.
-                    // Kept as sent: placement skips tiles this build's plan has no room on.
-                    if x < duplex_rooms::MAX_COLS && y < duplex_rooms::MAX_ROWS {
-                        let tile = Tile { x, y };
-                        self.rooms
-                            .entry(call)
-                            .or_default()
-                            .entry(peer)
-                            .or_default()
-                            .tile = Some(tile);
-                        targets_dirty |= self.is_in_call(call);
-                    }
+                    // Kept as sent: placement skips tiles this build has no room on.
+                    self.rooms
+                        .entry(call)
+                        .or_default()
+                        .entry(peer)
+                        .or_default()
+                        .tile = Some(Tile { x, y });
+                    targets_dirty |= self.is_in_call(call);
                 }
             }
         }
         if targets_dirty {
             self.refresh_targets();
             self.apply_person_volumes();
+            self.settle_shares(cx);
         }
         if !reply_peers.is_empty()
             && let Some(active) = self.active_call
@@ -687,6 +700,7 @@ impl Voice {
             self.refresh_targets();
             // Whoever wanted the tile of someone who left stands there now.
             self.apply_person_volumes();
+            self.settle_shares(cx);
         }
 
         if let Some(active) = self.active_call {

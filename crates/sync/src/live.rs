@@ -242,15 +242,7 @@ impl Node {
             if recv.read_exact(&mut tag).await.is_err() {
                 continue;
             }
-            if self
-                .gov
-                .ledger
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .state()
-                .member_by_peer(peer)
-                .is_none()
-            {
+            if !self.gov.is_member(peer) {
                 continue;
             }
             match tag[0] {

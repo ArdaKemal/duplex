@@ -106,6 +106,11 @@ impl GovernanceHub {
         self.authorized(ledger.state(), pin)
     }
 
+    pub(super) fn is_member(&self, peer: PeerId) -> bool {
+        let ledger = self.ledger.read().unwrap_or_else(|e| e.into_inner());
+        ledger.state().member_by_peer(peer).is_some()
+    }
+
     fn authorized(&self, state: &WorkspaceState, pin: &Pin) -> bool {
         state.is_active_pin(&self.local.pin()) && state.is_active_pin(pin)
     }

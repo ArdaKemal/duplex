@@ -219,8 +219,11 @@ impl Voice {
             .retain(|&(_, told, what)| (told, what) != (call, choice));
         shared.file.write(format(&shared.picks), cx);
         self.tell_room_picks(cx);
-        // Other furniture can put people elsewhere.
+        // Other furniture can put people elsewhere, and there may be a screen to present at.
         self.apply_person_volumes();
+        if choice == Choice::Background && self.is_in_call(call) {
+            self.go_on_stage(cx);
+        }
         cx.notify();
     }
 

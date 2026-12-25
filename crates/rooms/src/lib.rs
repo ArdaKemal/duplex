@@ -9,9 +9,11 @@
 
 mod anim;
 mod builtin;
+mod house;
 mod pack;
 mod paint;
 mod plan;
+mod way;
 mod when;
 
 pub use anim::{Anim, Motion, Pose, Run};
@@ -19,17 +21,21 @@ pub use builtin::room;
 pub use pack::{EXTENSION, MAX_PACK_BYTES, pack};
 pub use paint::{CLEAR, Image, Rgba, rgb, rgba};
 pub use plan::{Facing, MAX_COLS, MAX_ROWS, Plan, TILE, Tile};
-pub use when::{State, When};
+pub use way::Point;
+pub use when::{Now, State, When};
 
 use pack::Beyond;
 
-/// The rooms that come with the app.
+/// The rooms that come with the app. Some are only next door to another, see
+/// [`Kind::rooms`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     /// A cozy living room with a fireplace, books and a sleeping cat.
     Lounge,
     /// A night camp in the woods around a fire.
     Campfire,
+    /// A den with a big television and couches on both sides of it.
+    TvRoom,
 }
 
 impl Kind {
@@ -43,18 +49,19 @@ impl Kind {
         room(self).thumbnail()
     }
 
-    pub const ALL: [Kind; 2] = [Kind::Lounge, Kind::Campfire];
+    pub const ALL: [Kind; 3] = [Kind::Lounge, Kind::Campfire, Kind::TvRoom];
 
-    /// The number peers and saved files know this room by. Never reuse one.
+    /// The number peers and saved files know a background by. Never reuse one.
     pub const fn id(self) -> u8 {
         match self {
             Kind::Lounge => 0,
             Kind::Campfire => 1,
+            Kind::TvRoom => 2,
         }
     }
 
     pub fn from_id(id: u8) -> Option<Self> {
-        Self::ALL.into_iter().find(|k| k.id() == id)
+        Self::BACKGROUNDS.into_iter().find(|k| k.id() == id)
     }
 }
 
@@ -111,10 +118,49 @@ impl Sprite {
         Some(due.div_ceil(self.fps.into()) - ms)
     }
 
-    /// Whether it shows for `people`; see [`When::holds`].
-    pub fn shows(&self, people: &[(Tile, bool)]) -> bool {
-        self.when.as_ref().is_none_or(|w| w.holds(people))
+    /// Whether it shows right now; see [`When::holds`].
+    pub fn shows(&self, now: Now) -> bool {
+        self.when.as_ref().is_none_or(|w| w.holds(now))
     }
+}
+
+/// Where a shared screen shows in the room: a television, or a sheet with a projector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Screen {
+    /// The picture area, in art pixels of the room.
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    /// Where whoever shares stands, next to the screen and facing the others.
+    pub presenter: Tile,
+}
+
+impl Screen {
+    /// Which way to look at it from a point on the floor: up at the wall, or along it from
+    /// beside the screen.
+    fn seen_from(&self, x: i32, y: i32) -> Facing {
+        let below = y - (self.y + self.height as i32);
+        if self.x - x > below {
+            Facing::Right
+        } else if x - (self.x + self.width as i32) > below {
+            Facing::Left
+        } else {
+            Facing::Back
+        }
+    }
+}
+
+/// The way to the room next door.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Door {
+    /// What to click, in art pixels of the room.
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    /// Where people come in.
+    pub tile: Tile,
 }
 
 #[derive(Debug)]
@@ -131,40 +177,54 @@ pub struct Scene {
     pub anims: Vec<Anim>,
     /// The soft shadow under each bot.
     pub shadow: Rgba,
+    pub screen: Option<Screen>,
+    pub door: Option<Door>,
 }
 
 impl Scene {
+    /// Which way someone on a tile looks: toward the screen while they watch it, unless they
+    /// sit on something with a back.
+    pub fn facing(&self, tile: Tile, watching: bool) -> Facing {
+        match self.screen {
+            Some(screen) if watching && self.plan.turns(tile) => {
+                let (x, y) = self.plan.origin(tile);
+                screen.seen_from((x + TILE / 2) as i32, (y + TILE) as i32)
+            }
+            _ => self.plan.facing(tile),
+        }
+    }
+
     /// How long after `ms` the next sprite that shows changes its picture, if any ever does.
-    pub fn next_frame(&self, ms: u64, people: &[(Tile, bool)]) -> Option<u64> {
+    pub fn next_frame(&self, ms: u64, now: Now) -> Option<u64> {
         self.sprites
             .iter()
-            .filter(|s| s.frames.len() > 1 && s.shows(people))
+            .filter(|s| s.frames.len() > 1 && s.shows(now))
             .filter_map(|s| s.next_change(ms))
             .min()
     }
 
     /// Draws what stands and moves in one floor row into a still picture; the people of
     /// that row go on top. For previews.
-    pub fn stamp_row(&self, img: &mut Image, row: u8, ms: u64, people: &[(Tile, bool)]) {
+    pub fn stamp_row(&self, img: &mut Image, row: u8, ms: u64, now: Now) {
         for front in self.fronts.iter().filter(|f| f.row == row) {
             img.blit(&front.image);
         }
         for sprite in &self.sprites {
-            if sprite.row == row && sprite.shows(people) {
+            if sprite.row == row && sprite.shows(now) {
                 img.blit(&sprite.frames[sprite.frame(ms)]);
             }
         }
-        self.stamp_effects(img, Some(row), ms, people);
+        self.stamp_effects(img, Some(row), ms, now);
     }
 
     /// Draws the effects that are over everyone into a still picture. For previews.
-    pub fn stamp_over(&self, img: &mut Image, ms: u64, people: &[(Tile, bool)]) {
-        self.stamp_effects(img, None, ms, people);
+    pub fn stamp_over(&self, img: &mut Image, ms: u64, now: Now) {
+        self.stamp_effects(img, None, ms, now);
     }
 
-    fn stamp_effects(&self, img: &mut Image, row: Option<u8>, ms: u64, people: &[(Tile, bool)]) {
+    fn stamp_effects(&self, img: &mut Image, row: Option<u8>, ms: u64, now: Now) {
         for anim in &self.anims {
-            if anim.row == row && anim.shows(people) {
+            if anim.row == row && anim.shows(now) {
                 anim.stamp(img, ms);
             }
         }
@@ -221,9 +281,10 @@ impl Room {
             height,
         });
         for row in 0..self.scene.plan.rows {
-            self.scene.stamp_row(&mut image, row, MOMENT, &[]);
+            self.scene
+                .stamp_row(&mut image, row, MOMENT, Now::default());
         }
-        self.scene.stamp_over(&mut image, MOMENT, &[]);
+        self.scene.stamp_over(&mut image, MOMENT, Now::default());
         image
     }
 }

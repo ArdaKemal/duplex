@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::design::*;
+use duplex_screen::{FrameRate, Quality, Resolution};
 use gpui_component::{
     Disableable, IndexPath, Sizable,
     progress::Progress,
@@ -72,6 +73,8 @@ pub struct AppSettings {
     pub voice_noise_suppression: bool,
     /// Voice activation threshold in dBFS (`-60..=0`, default `-36`).
     pub voice_vad_threshold_db: i8,
+    /// How good a shared screen looks, as chosen last.
+    pub share_quality: Quality,
 }
 
 impl Default for AppSettings {
@@ -92,6 +95,7 @@ impl Default for AppSettings {
             voice_input_gain: DEFAULT_VOICE_INPUT_GAIN,
             voice_noise_suppression: true,
             voice_vad_threshold_db: DEFAULT_VOICE_VAD_THRESHOLD_DB,
+            share_quality: Quality::default(),
         }
     }
 }
@@ -134,6 +138,8 @@ impl AppSettings {
             "voice_input_gain": self.voice_input_gain,
             "voice_noise_suppression": self.voice_noise_suppression,
             "voice_vad_threshold_db": self.voice_vad_threshold_db,
+            "share_resolution": self.share_quality.resolution.height(),
+            "share_fps": self.share_quality.frame_rate.fps(),
         });
         let data = serde_json::to_vec_pretty(&value)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
@@ -154,6 +160,7 @@ impl AppSettings {
                 .filter(|s| !s.is_empty())
                 .map(ToOwned::to_owned)
         };
+        let read_u32 = |key: &str| value.get(key)?.as_u64()?.try_into().ok();
         Self {
             theme: read_str("theme"),
             ui_font: read_str("ui_font"),
@@ -198,6 +205,14 @@ impl AppSettings {
                     ) as i8
                 })
                 .unwrap_or(DEFAULT_VOICE_VAD_THRESHOLD_DB),
+            share_quality: Quality {
+                resolution: read_u32("share_resolution")
+                    .and_then(Resolution::from_height)
+                    .unwrap_or_default(),
+                frame_rate: read_u32("share_fps")
+                    .and_then(FrameRate::from_fps)
+                    .unwrap_or_default(),
+            },
         }
     }
 }
@@ -1884,7 +1899,7 @@ pub(crate) fn parse_context_tokens(raw: &str) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppSettings, parse_context_tokens};
+    use super::{AppSettings, FrameRate, Quality, Resolution, parse_context_tokens};
     use std::fs;
 
     #[::core::prelude::v1::test]
@@ -1915,6 +1930,10 @@ mod tests {
             voice_input_gain: 145,
             voice_noise_suppression: false,
             voice_vad_threshold_db: -28,
+            share_quality: Quality {
+                resolution: Resolution::P2160,
+                frame_rate: FrameRate::Fps60,
+            },
         };
         saved.save(&dir).unwrap();
         assert_eq!(AppSettings::load(&dir), saved);

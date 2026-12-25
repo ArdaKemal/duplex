@@ -249,7 +249,7 @@ impl Node {
             self.replicate(&mut writer, &mut reader, send, recv, pin, after, frontier);
         let sync = future::race(
             future::race(
-                self.serve_files(connection),
+                self.serve_bi(connection, peer),
                 self.receive_uni(connection, peer),
             ),
             replication,

@@ -5,7 +5,8 @@ room can run. The built-in ones in [`rooms/`](rooms) are made the same way, so c
 a good start: between them they use everything described here.
 
 ```sh
-# See it, with bots on the seats and behind the furniture, or `empty`, or with all `talking`:
+# See it, with bots on the seats and behind the furniture, or `empty`, or with all `talking`,
+# or with one `presenting`:
 cargo run -p duplex-rooms --example room -- preview my-room out.png
 cargo run -p duplex-rooms --example room -- preview my-room out.png talking
 # Check it and pack it into one file (a plain zip, with the files at its top):
@@ -38,9 +39,9 @@ floor = [                  # back row first: . is free, # is taken, the rest are
 ]
 
 [seats]                    # lift: how many pixels it holds you up, 1 to 12
-s = { lift = 4 }
-">" = { lift = 4, facing = "right" }
-"<" = { lift = 4, facing = "left" }
+s = { lift = 4, turns = true }                    # turns: has no back, see "A screen"
+">" = { lift = 4, facing = "right", turns = true } # facing: front, left, right or back
+"<" = { lift = 4, facing = "left", turns = true }
 ```
 
 Rows and tiles count from 0: `[0, 0]` is the back left tile, and people come in over `[8, 5]`.
@@ -114,8 +115,49 @@ when = "occupied"
 tiles = [[5, 4]]
 ```
 
+Two more are about the whole room and take no `tiles`: `"presenting"` while someone there shares
+their screen, and `"idle"` while nobody does.
+
+## A screen
+
+A room can have a television, a projector or anything else that shows what someone shares.
+Without this table it has none:
+
+```toml
+[screen]
+at = [336, 199]            # where the picture is
+size = [96, 54]            # 48×27 or more, and about 16:9
+presenter = [12, 0]        # the free tile whoever shares stands on
+
+[[sprite]]                 # what is on it meanwhile, seen from across the room
+image = "desktop.png"
+at = [336, 199]
+row = 0
+when = "presenting"
+```
+
+Clicking the picture opens the real one. Paint the screen switched off into the back, or
+show it with `when = "idle"`, and light the room with effects while someone is `"presenting"`.
+
+Everyone turns to the screen meanwhile, except whoever shares. Whoever sits stays as they are
+unless the seat `turns`: give that to stools, logs and cushions, but not to what has a back.
+
+## A door
+
+A background can have more than one room, side by side. A door leads to the next one, and
+bots walk there around the furniture. So far only the built-in rooms can be connected, in
+[`house.rs`](src/house.rs).
+
+```toml
+[door]
+at = [491, 195]            # what to click: the doorway
+size = [27, 61]
+tile = [15, 0]             # the free tile in front of it, where people come in
+```
+
 ## What is refused
 
 The tile in front of the door must be free, there must be at least 24 places, and furniture
-may not hide someone on a free tile, whether or not it is there all the time. A packed room is at most 4 MB, props and sprites have at
+may not hide someone on a free tile, whether or not it is there all the time. A screen must be
+inside the room, and its presenter on free floor away from the door. A packed room is at most 4 MB, props and sprites have at
 most 262,144 pixels together, and there are at most 128 props, 32 sprites and 128 effects.

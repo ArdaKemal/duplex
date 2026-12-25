@@ -2,12 +2,12 @@
 
 use super::{
     check,
-    manifest::{Manifest, Seat},
+    manifest::{self, Manifest, Seat},
     picture,
     source::Source,
 };
 use crate::{
-    COLS, Front, HEIGHT, ROWS, Room, Scene, Sprite, WALL, WIDTH,
+    COLS, Door, Front, HEIGHT, ROWS, Room, Scene, Screen, Sprite, WALL, WIDTH,
     anim::{Anim, Motion},
     paint::Image,
     plan::{Plan, TILE, Tile},
@@ -30,6 +30,8 @@ const MAX_EFFECT_RUNS: usize = 8 * 1024;
 const MAX_PROPS: usize = 128;
 const MAX_SPRITES: usize = 32;
 const MAX_EFFECTS: usize = 128;
+/// Smaller than this, nobody would see that something is on it.
+const MIN_SCREEN: (u32, u32) = (48, 27);
 const MAX_FRAMES: u32 = 16;
 const MAX_FPS: u32 = 12;
 const MAX_TURN: f32 = 180.;
@@ -122,6 +124,14 @@ fn build(m: Manifest, files: &mut Files) -> Result<Room> {
     };
 
     let plan = plan(&m.floor, &m.seats)?;
+    let screen = match &m.screen {
+        Some(s) => Some(screen(s, m.room, &plan).context("[screen]")?),
+        None => None,
+    };
+    let door = match &m.door {
+        Some(d) => Some(door(d, m.room, &plan).context("[door]")?),
+        None => None,
+    };
     let mut pixels = 0;
     let mut props = Vec::with_capacity(m.props.len());
     for p in &m.props {
@@ -211,6 +221,8 @@ fn build(m: Manifest, files: &mut Files) -> Result<Room> {
             sprites,
             anims,
             shadow: m.shadow.0,
+            screen,
+            door,
         },
     };
     check::check(&room.scene)?;
@@ -245,12 +257,78 @@ fn plan(floor: &[String], seats: &BTreeMap<char, Seat>) -> Result<Plan> {
                     let seat = seats.get(&c).with_context(|| {
                         format!("floor row {y} has {c:?}, which is not in [seats]")
                     })?;
-                    plan.seat(Tile { x, y }, seat.lift, seat.facing);
+                    plan.seat(Tile { x, y }, seat.lift, seat.facing, seat.turns);
                 }
             }
         }
     }
     Ok(plan)
+}
+
+/// Moves the door into the room's own pixels.
+fn door(d: &manifest::Door, (rx, ry): (i32, i32), plan: &Plan) -> Result<Door> {
+    let ((x, y), (width, height), (tx, ty)) = (d.at, d.size, d.tile);
+    let tile = Tile { x: tx, y: ty };
+    ensure!(width > 0 && height > 0, "it needs a size");
+    ensure!(
+        inside(x, rx, width, WIDTH) && inside(y, ry, height, HEIGHT),
+        "it must be inside the room"
+    );
+    ensure!(
+        plan.walkable(tile) && plan.lift(tile) == 0,
+        "tile [{tx}, {ty}] must be free floor"
+    );
+    Ok(Door {
+        x: x - rx,
+        y: y - ry,
+        width,
+        height,
+        tile,
+    })
+}
+
+/// Whether something `len` long at `at` is within a room that starts at `from`.
+fn inside(at: i32, from: i32, len: u32, room: u32) -> bool {
+    let start = i64::from(at) - i64::from(from);
+    start >= 0 && start + i64::from(len) <= i64::from(room)
+}
+
+/// Moves the screen into the room's own pixels.
+fn screen(s: &manifest::Screen, (rx, ry): (i32, i32), plan: &Plan) -> Result<Screen> {
+    let (width, height) = s.size;
+    let ((x, y), (px, py)) = (s.at, s.presenter);
+    ensure!(
+        (MIN_SCREEN.0..=WIDTH).contains(&width) && (MIN_SCREEN.1..=HEIGHT).contains(&height),
+        "{width}×{height} is not a size from {}×{} up to the room's",
+        MIN_SCREEN.0,
+        MIN_SCREEN.1
+    );
+    // Within a tenth of 16:9, so what people share fills it.
+    let (wide, narrow) = (u64::from(width) * 90, u64::from(height) * 160);
+    ensure!(
+        wide.abs_diff(narrow) * 10 <= narrow,
+        "{width}×{height} is not close to 16:9"
+    );
+    ensure!(
+        inside(x, rx, width, WIDTH) && inside(y, ry, height, HEIGHT),
+        "it is not inside the room"
+    );
+    let presenter = Tile { x: px, y: py };
+    ensure!(
+        plan.walkable(presenter) && plan.lift(presenter) == 0,
+        "the presenter's tile [{px}, {py}] must be free floor"
+    );
+    ensure!(
+        presenter != plan.entrance(),
+        "the presenter's tile [{px}, {py}] is where people come in"
+    );
+    Ok(Screen {
+        x: x - rx,
+        y: y - ry,
+        width,
+        height,
+        presenter,
+    })
 }
 
 /// The floor row a picture stands on: the one its lowest drawn pixel is in. Outside the
@@ -312,6 +390,10 @@ fn when(state: Option<State>, tiles: &[(u8, u8)]) -> Result<Option<When>> {
         ensure!(tiles.is_empty(), "tiles need a when");
         return Ok(None);
     };
+    ensure!(
+        tiles.is_empty() || !matches!(state, State::Presenting | State::Idle),
+        "presenting and idle are about the whole room, without tiles"
+    );
     for &(x, y) in tiles {
         ensure!(x < COLS && y < ROWS, "tile [{x}, {y}] is not on the floor");
     }

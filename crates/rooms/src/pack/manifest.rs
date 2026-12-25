@@ -32,6 +32,8 @@ pub struct Manifest {
     pub floor: Vec<String>,
     #[serde(default)]
     pub seats: BTreeMap<char, Seat>,
+    pub screen: Option<Screen>,
+    pub door: Option<Door>,
     #[serde(default, rename = "prop")]
     pub props: Vec<Prop>,
     #[serde(default, rename = "sprite")]
@@ -117,6 +119,30 @@ pub struct Seat {
     pub lift: u8,
     #[serde(default)]
     pub facing: Facing,
+    /// Has no back, so whoever sits there turns to the screen while someone presents.
+    #[serde(default)]
+    pub turns: bool,
+}
+
+/// Where a shared screen shows.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Screen {
+    pub at: (i32, i32),
+    /// Width and height of the picture, close to 16:9.
+    pub size: (u32, u32),
+    /// The floor tile whoever shares stands on.
+    pub presenter: (u8, u8),
+}
+
+/// The way to the room next door.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Door {
+    pub at: (i32, i32),
+    pub size: (u32, u32),
+    /// The floor tile people come in on.
+    pub tile: (u8, u8),
 }
 
 /// Something that stands on the floor and hides whoever is behind it.

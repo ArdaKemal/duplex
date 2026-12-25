@@ -408,7 +408,7 @@ impl View {
             }
         }
 
-        const MAX_SHOWN: usize = 4;
+        const MAX_SHOWN: usize = 3;
         const VOICE_AVATAR: f32 = 24.;
 
         let extra = participants.len().saturating_sub(MAX_SHOWN);
@@ -462,7 +462,7 @@ impl View {
                 )
             });
 
-        let [mute_btn, deafen_btn, leave_btn] = self.voice_call_controls(cx);
+        let [mute_btn, deafen_btn, share_btn, leave_btn] = self.voice_call_controls(cx);
 
         Some(
             div()
@@ -502,6 +502,7 @@ impl View {
                                         .child(room.name.clone()),
                                 ),
                         )
+                        .children(self.watch_button(cx))
                         .child(leave_btn),
                 )
                 .child(
@@ -512,7 +513,8 @@ impl View {
                         .h(px(metric::CONTROL))
                         .child(avatars)
                         .child(mute_btn)
-                        .child(deafen_btn),
+                        .child(deafen_btn)
+                        .child(share_btn),
                 ),
         )
     }

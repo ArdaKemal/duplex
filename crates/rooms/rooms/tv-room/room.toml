@@ -1,0 +1,268 @@
+format = 1
+name = "TV Room"
+back = "back.png"
+room = [248, 192]
+beyond = "#2a1a17"
+thumbnail = [304, 192]
+shadow = "#120a0e64"
+
+floor = [
+  "##...#######...##",
+  "...#.........#...",
+  "...>..}.#.{..<...",
+  "...>.........<...",
+  "##.>.).....(.<..#",
+  "................#",
+]
+
+[seats]
+# The couches stand sideways to the television. Bean bags and cushions have no back, so
+# whoever sits there turns to it when it is on.
+">" = { lift = 5, facing = "right" }
+"<" = { lift = 5, facing = "left" }
+"}" = { lift = 5, facing = "right", turns = true }
+"{" = { lift = 5, facing = "left", turns = true }
+")" = { lift = 3, facing = "right", turns = true }
+"(" = { lift = 3, facing = "left", turns = true }
+
+[screen]
+at = [336, 199]
+size = [96, 54]
+presenter = [12, 0]
+
+[door]
+at = [291, 195]
+size = [27, 61]
+tile = [3, 0]
+
+[[prop]]
+image = "low-table.png"
+at = [372, 282]
+
+[[prop]]
+image = "fern.png"
+at = [506, 321]
+
+[[sprite]]
+image = "desktop.png"
+at = [336, 199]
+row = 0
+when = "presenting"
+
+[[effect]]
+mask = "bulbs-1.png"
+at = [0, 196]
+color = "#ff7a5a"
+motion = { kind = "pulse", period_ms = 1900, from = 1.0, to = 0.35 }
+row = 0
+
+[[effect]]
+mask = "bulbs-2.png"
+at = [0, 196]
+color = "#ffd25a"
+motion = { kind = "pulse", period_ms = 2270, from = 1.0, to = 0.35 }
+row = 0
+
+[[effect]]
+mask = "bulbs-3.png"
+at = [0, 196]
+color = "#6fe0a0"
+motion = { kind = "pulse", period_ms = 2640, from = 1.0, to = 0.35 }
+row = 0
+
+[[effect]]
+mask = "bulbs-4.png"
+at = [0, 196]
+color = "#6fc0ff"
+motion = { kind = "pulse", period_ms = 3010, from = 1.0, to = 0.35 }
+row = 0
+
+[[effect]]
+mask = "closed-eye.png"
+at = [362, 220]
+color = "#8fb0e8"
+motion = { kind = "pulse", period_ms = 3600, from = 0.7, to = 0.4 }
+row = 0
+when = "idle"
+
+[[effect]]
+mask = "closed-eye.png"
+at = [395, 220]
+color = "#8fb0e8"
+motion = { kind = "pulse", period_ms = 3600, from = 0.7, to = 0.4 }
+row = 0
+when = "idle"
+
+[[effect]]
+mask = "sleepy-mouth.png"
+at = [382, 227]
+color = "#8fb0e8"
+motion = { kind = "pulse", period_ms = 3600, from = 0.7, to = 0.4 }
+row = 0
+when = "idle"
+
+[[effect]]
+mask = "big-z.png"
+at = [408, 214]
+color = "#8fb0e8"
+motion = { kind = "rise", period_ms = 3600, dx = 6, dy = -10, from = 0.8, to = 0.0 }
+row = 0
+when = "idle"
+
+[[effect]]
+mask = "snore.png"
+at = [404, 218]
+color = "#8fb0e8"
+motion = { kind = "rise", period_ms = 2900, dx = 8, dy = -12, from = 0.8, to = 0.0 }
+row = 0
+when = "idle"
+
+[[effect]]
+mask = "led.png"
+at = [383, 253]
+color = "#ff5a4a"
+motion = { kind = "pulse", period_ms = 2600, from = 1.0, to = 0.25 }
+row = 0
+when = "idle"
+
+[[effect]]
+mask = "led.png"
+at = [383, 253]
+color = "#6fe0a0"
+motion = { kind = "pulse", period_ms = 5000, from = 1.0, to = 0.8 }
+row = 0
+when = "presenting"
+
+[[effect]]
+mask = "halo.png"
+at = [315, 186]
+color = "#8fc0ff1c"
+motion = { kind = "pulse", period_ms = 2300, from = 1.0, to = 0.7 }
+row = 0
+when = "presenting"
+
+[[effect]]
+mask = "halo-near.png"
+at = [325, 192]
+color = "#8fc0ff24"
+motion = { kind = "pulse", period_ms = 1700, from = 0.7, to = 1.0 }
+row = 0
+when = "presenting"
+
+[[effect]]
+mask = "screen-light-wide.png"
+at = [286, 272]
+color = "#8fc0ff14"
+motion = { kind = "pulse", period_ms = 2900, from = 1.0, to = 0.6 }
+when = "presenting"
+
+[[effect]]
+mask = "screen-light.png"
+at = [309, 272]
+color = "#a8d0ff1c"
+motion = { kind = "pulse", period_ms = 1700, from = 0.65, to = 1.0 }
+when = "presenting"
+
+[[effect]]
+mask = "cart-light.png"
+at = [248, 222]
+color = "#ffd88a1c"
+motion = { kind = "pulse", period_ms = 2700, from = 1.0, to = 0.7 }
+row = 0
+
+[[effect]]
+mask = "kernel.png"
+at = [259, 242]
+color = "#fff6dc"
+motion = { kind = "rise", period_ms = 900, dx = -2, dy = -8, from = 1.0, to = 0.2 }
+row = 0
+
+[[effect]]
+mask = "kernel.png"
+at = [262, 242]
+color = "#fff6dc"
+motion = { kind = "rise", period_ms = 1300, dx = 1, dy = -8, from = 1.0, to = 0.2 }
+row = 0
+
+[[effect]]
+mask = "kernel.png"
+at = [265, 242]
+color = "#fff6dc"
+motion = { kind = "rise", period_ms = 1070, dx = 2, dy = -8, from = 1.0, to = 0.2 }
+row = 0
+
+[[effect]]
+mask = "kernel.png"
+at = [268, 242]
+color = "#fff6dc"
+motion = { kind = "rise", period_ms = 1510, dx = -1, dy = -8, from = 1.0, to = 0.2 }
+row = 0
+
+[[effect]]
+mask = "kernel.png"
+at = [264, 242]
+color = "#fff6dc"
+motion = { kind = "rise", period_ms = 1730, dx = -3, dy = -8, from = 1.0, to = 0.2 }
+row = 0
+
+[[effect]]
+mask = "arcade-alien.png"
+at = [498, 229]
+color = "#6fd08a"
+motion = { kind = "wander", period_ms = 1600, dx = 2, dy = 0, from = 1.0, to = 1.0 }
+row = 0
+
+[[effect]]
+mask = "arcade-alien.png"
+at = [498, 232]
+color = "#ff8ab0"
+motion = { kind = "wander", period_ms = 1600, dx = 2, dy = 0, from = 1.0, to = 1.0 }
+row = 0
+
+[[effect]]
+mask = "arcade-ship.png"
+at = [499, 237]
+color = "#8fc8f0"
+motion = { kind = "wander", period_ms = 2300, dx = 6, dy = 0, from = 1.0, to = 1.0 }
+row = 0
+
+[[effect]]
+mask = "arcade-shot.png"
+at = [504, 236]
+color = "#ffd25a"
+motion = { kind = "rise", period_ms = 800, dx = 0, dy = -8, from = 1.0, to = 0.4 }
+row = 0
+
+[[effect]]
+mask = "arcade-sign.png"
+at = [496, 218]
+color = "#ffffff50"
+motion = { kind = "pulse", period_ms = 1100, from = 0.0, to = 1.0 }
+row = 0
+
+[[effect]]
+mask = "arcade-light.png"
+at = [489, 222]
+color = "#8a7aff18"
+motion = { kind = "pulse", period_ms = 2100, from = 1.0, to = 0.6 }
+row = 0
+
+[[effect]]
+mask = "snore.png"
+at = [254, 322]
+color = "#ffffff96"
+motion = { kind = "rise", period_ms = 3300, dx = -3, dy = -10, from = 0.9, to = 0.0 }
+
+[[effect]]
+mask = "door-light.png"
+at = [294, 209]
+color = "#ffb0601c"
+motion = { kind = "pulse", period_ms = 2300, from = 1.0, to = 0.6 }
+row = 0
+
+[[effect]]
+mask = "door-spill.png"
+at = [282, 258]
+color = "#ffb06014"
+motion = { kind = "pulse", period_ms = 2300, from = 1.0, to = 0.6 }
+row = 0

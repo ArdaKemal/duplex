@@ -22,7 +22,7 @@ const CONTEXT: &str = "duplex 2026-12-24 creature v1";
 #[derive(Clone, Debug)]
 pub struct Creature {
     /// Every pose, for each way of facing.
-    sprites: [[Sprite; 3]; 3],
+    sprites: [[Sprite; 3]; 4],
     hues: color::Hues,
     portrait: Range<usize>,
 }
@@ -34,7 +34,7 @@ impl Creature {
         let mut dice = dice::Dice::new(CONTEXT, identity);
         let genome = bot::Genome::roll(&mut dice);
         let hues = color::Hues::roll(&mut dice);
-        let sprites = [Facing::Front, Facing::Left, Facing::Right].map(|facing| {
+        let sprites = [Facing::Front, Facing::Left, Facing::Right, Facing::Back].map(|facing| {
             [Pose::Idle, Pose::Talk, Pose::Squash].map(|pose| genome.draw(facing, pose))
         });
         let idle = &sprites[0][0];
@@ -116,11 +116,19 @@ mod tests {
         assert_eq!(side, EXPECTED_SIDE, "side view changed");
     }
 
+    /// Pins the back view, which can be redrawn like the side view.
+    #[test]
+    fn back_view_is_pinned() {
+        let back = hash(&[Facing::Back], false);
+        assert_eq!(back, EXPECTED_BACK, "back view changed");
+    }
+
     const EXPECTED: &str = "53f077afb8ab7ef979459b45d3c4e6cf5221b0d49fbc4e7f8a246f760f9f0939";
     const EXPECTED_SIDE: &str = "6f641f370d1f8acf3288c6113e0217dc66a32545302afad9b4d2440f8aa41cc3";
+    const EXPECTED_BACK: &str = "9f1a5897cfd8163d49a4de2bc828a04e7c5761cb2193b8a6d9d19e00b07d0502";
     const POSES: [Pose; 3] = [Pose::Idle, Pose::Talk, Pose::Squash];
     const SIDES: [Facing; 2] = [Facing::Left, Facing::Right];
-    const FACINGS: [Facing; 3] = [Facing::Front, Facing::Left, Facing::Right];
+    const FACINGS: [Facing; 4] = [Facing::Front, Facing::Left, Facing::Right, Facing::Back];
 
     fn all(n: u32) -> impl Iterator<Item = (u32, Creature)> {
         (0..n).map(|i| (i, Creature::from_identity(&key(i))))
@@ -131,16 +139,32 @@ mod tests {
         // The head shine is the only deliberate asymmetry.
         let ignorable = |p| p == Pixel::Light;
         for (i, c) in all(500) {
-            let s = c.sprite(Facing::Front, Pose::Talk);
-            for y in 0..SIZE {
-                for x in 0..SIZE / 2 {
-                    let (l, r) = (s.get(x, y), s.get(SIZE - 1 - x, y));
-                    assert!(
-                        l == r || ignorable(l) || ignorable(r),
-                        "bot {i} at ({x},{y})"
-                    );
+            for facing in [Facing::Front, Facing::Back] {
+                let s = c.sprite(facing, Pose::Talk);
+                for y in 0..SIZE {
+                    for x in 0..SIZE / 2 {
+                        let (l, r) = (s.get(x, y), s.get(SIZE - 1 - x, y));
+                        assert!(
+                            l == r || ignorable(l) || ignorable(r),
+                            "bot {i} at ({x},{y}), {facing:?}"
+                        );
+                    }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_back_has_the_same_shape_and_no_face() {
+        for (i, c) in all(500) {
+            for pose in POSES {
+                let (front, back) = (c.sprite(Facing::Front, pose), c.sprite(Facing::Back, pose));
+                let shape = |s: &Sprite| s.rows().map(|row| row.map(|p| p == Pixel::Empty));
+                assert_eq!(shape(front), shape(back), "bot {i}, {pose:?}");
+            }
+            let idle = c.sprite(Facing::Back, Pose::Idle);
+            let eyes = |p| matches!(p, Pixel::Pupil | Pixel::Eye);
+            assert!(!idle.pixels().any(|(_, _, p)| eyes(p)), "bot {i} looks back");
         }
     }
 
@@ -169,8 +193,10 @@ mod tests {
             for facing in FACINGS {
                 let idle = c.sprite(facing, Pose::Idle);
                 assert!(
-                    idle.pixels()
-                        .any(|(_, _, p)| matches!(p, Pixel::Pupil | Pixel::Eye)),
+                    facing == Facing::Back
+                        || idle
+                            .pixels()
+                            .any(|(_, _, p)| matches!(p, Pixel::Pupil | Pixel::Eye)),
                     "bot {i} has no eyes, {facing:?}"
                 );
                 let talk = c.sprite(facing, Pose::Talk);

@@ -22,6 +22,11 @@ s = { lift = 5 }
 "<" = { lift = 5, facing = "left" }
 c = { lift = 3 }
 
+[door]
+at = [491, 195]
+size = [27, 61]
+tile = [15, 0]
+
 [[prop]]
 image = "sofa.png"
 at = [355, 281]
@@ -81,30 +86,6 @@ motion = { kind = "pulse", period_ms = 3160, from = 0.1, to = 1.0 }
 [[effect]]
 mask = "star-small.png"
 at = [295, 223]
-color = "#ffffff"
-motion = { kind = "pulse", period_ms = 3890, from = 0.1, to = 1.0 }
-
-[[effect]]
-mask = "star.png"
-at = [505, 203]
-color = "#ffffff"
-motion = { kind = "pulse", period_ms = 1700, from = 0.1, to = 1.0 }
-
-[[effect]]
-mask = "star-small.png"
-at = [514, 212]
-color = "#ffffff"
-motion = { kind = "pulse", period_ms = 2430, from = 0.1, to = 1.0 }
-
-[[effect]]
-mask = "star.png"
-at = [491, 221]
-color = "#ffffff"
-motion = { kind = "pulse", period_ms = 3160, from = 0.1, to = 1.0 }
-
-[[effect]]
-mask = "star-small.png"
-at = [511, 223]
 color = "#ffffff"
 motion = { kind = "pulse", period_ms = 3890, from = 0.1, to = 1.0 }
 
@@ -262,3 +243,19 @@ at = [297, 329]
 color = "#dfe4ffe6"
 motion = { kind = "rise", period_ms = 4100, dx = -2, dy = -14, from = 0.9, to = 0.0 }
 when = "quiet"
+
+[[effect]]
+mask = "door-light.png"
+at = [494, 209]
+color = "#8fc0ff30"
+motion = { kind = "pulse", period_ms = 2300, from = 1.0, to = 0.6 }
+row = 0
+when = "presenting"
+
+[[effect]]
+mask = "door-spill.png"
+at = [482, 258]
+color = "#8fc0ff1c"
+motion = { kind = "pulse", period_ms = 2300, from = 1.0, to = 0.6 }
+row = 0
+when = "presenting"

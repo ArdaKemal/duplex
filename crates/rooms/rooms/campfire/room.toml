@@ -17,9 +17,14 @@ floor = [
 
 [seats]
 # A log or a stump, and logs beside the fire.
-s = { lift = 4 }
-">" = { lift = 4, facing = "right" }
-"<" = { lift = 4, facing = "left" }
+s = { lift = 4, turns = true }
+">" = { lift = 4, facing = "right", turns = true }
+"<" = { lift = 4, facing = "left", turns = true }
+
+[screen]
+at = [344, 202]
+size = [80, 45]
+presenter = [5, 0]
 
 [[prop]]
 image = "backpack.png"
@@ -28,6 +33,11 @@ at = [314, 268]
 [[prop]]
 image = "lantern.png"
 at = [430, 256]
+
+[[prop]]
+image = "projector.png"
+at = [422, 259]
+row = 1
 
 [[prop]]
 image = "string-lights.png"
@@ -41,6 +51,19 @@ at = [248, 307]
 [[prop]]
 image = "pine-right.png"
 at = [504, 307]
+
+# The sheet between the poles, rolled up until someone presents.
+[[sprite]]
+image = "sheet-rolled.png"
+at = [341, 195]
+row = 0
+when = "idle"
+
+[[sprite]]
+image = "sheet.png"
+at = [341, 196]
+row = 0
+when = "presenting"
 
 [[sprite]]
 image = "fish.png"
@@ -81,13 +104,13 @@ motion = { kind = "pulse", period_ms = 2113, from = 0.15, to = 1.0 }
 
 [[effect]]
 mask = "star.png"
-at = [343, 203]
+at = [320, 203]
 color = "#ffffff"
 motion = { kind = "pulse", period_ms = 2726, from = 0.15, to = 1.0 }
 
 [[effect]]
 mask = "star.png"
-at = [375, 195]
+at = [375, 192]
 color = "#ffffff"
 motion = { kind = "pulse", period_ms = 3339, from = 0.15, to = 1.0 }
 
@@ -414,3 +437,76 @@ mask = "firefly.png"
 at = [536, 320]
 color = "#eaffa0"
 motion = { kind = "wander", period_ms = 6093, dx = -10, dy = 10, from = 0.2, to = 1.0 }
+
+[[effect]]
+mask = "sheet-glow.png"
+at = [332, 189]
+color = "#cfe0ff18"
+motion = { kind = "pulse", period_ms = 2300, from = 1.0, to = 0.7 }
+row = 0
+when = "presenting"
+
+[[effect]]
+mask = "sheet-light.png"
+at = [322, 250]
+color = "#cfe0ff14"
+motion = { kind = "pulse", period_ms = 2700, from = 1.0, to = 0.65 }
+row = 1
+when = "presenting"
+
+[[effect]]
+mask = "sheet-light-near.png"
+at = [338, 254]
+color = "#cfe0ff1a"
+motion = { kind = "pulse", period_ms = 1700, from = 0.65, to = 1.0 }
+row = 1
+when = "presenting"
+
+[[effect]]
+mask = "projector-beam.png"
+at = [344, 202]
+color = "#e4ecff2c"
+motion = { kind = "pulse", period_ms = 1900, from = 1.0, to = 0.7 }
+when = "presenting"
+
+[[effect]]
+mask = "projector-lens.png"
+at = [423, 263]
+color = "#ffffff"
+motion = { kind = "pulse", period_ms = 900, from = 1.0, to = 0.7 }
+when = "presenting"
+
+[[effect]]
+mask = "mote.png"
+at = [408, 254]
+color = "#ffffffc0"
+motion = { kind = "wander", period_ms = 3100, dx = -9, dy = -7, from = 0.1, to = 0.9 }
+when = "presenting"
+
+[[effect]]
+mask = "mote.png"
+at = [394, 244]
+color = "#ffffffc0"
+motion = { kind = "wander", period_ms = 4300, dx = -6, dy = 5, from = 0.1, to = 0.9 }
+when = "presenting"
+
+[[effect]]
+mask = "mote.png"
+at = [400, 232]
+color = "#ffffffc0"
+motion = { kind = "wander", period_ms = 3700, dx = 5, dy = -8, from = 0.1, to = 0.9 }
+when = "presenting"
+
+[[effect]]
+mask = "mote.png"
+at = [378, 238]
+color = "#ffffffc0"
+motion = { kind = "wander", period_ms = 5100, dx = -10, dy = -4, from = 0.1, to = 0.9 }
+when = "presenting"
+
+[[effect]]
+mask = "mote.png"
+at = [366, 226]
+color = "#ffffffc0"
+motion = { kind = "wander", period_ms = 4700, dx = 7, dy = 6, from = 0.1, to = 0.9 }
+when = "presenting"

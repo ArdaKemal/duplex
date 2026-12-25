@@ -49,6 +49,13 @@ jobs:
             libvulkan-dev \
             xvfb
 
+      - name: Install NASM
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install nasm --no-progress -y
+          "$env:ProgramFiles\NASM" >> $env:GITHUB_PATH
+
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 

@@ -1,0 +1,7 @@
+[env]
+# Building libaom needs Perl. Git for Windows comes with one, but keeps it off the PATH;
+# other systems have it on theirs, and this folder does not exist there.
+CMAKE_PROGRAM_PATH = "C:/Program Files/Git/usr/bin"
+# Only Microsoft's compiler reads this. The cmake crate drops the optimization flags there,
+# which would make libaom about four times slower. What a library asks for itself still wins.
+CL = "-O2 -DNDEBUG"

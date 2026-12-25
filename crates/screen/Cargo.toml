@@ -1,0 +1,13 @@
+[package]
+name = "duplex-screen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+duplex-core.workspace = true
+duplex-capture.workspace = true
+anyhow = "1"
+bytes = "1"
+crossbeam-channel = "0.5"
+libaom-sys = "0.18.1"

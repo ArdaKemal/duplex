@@ -7,19 +7,23 @@
 //! The still picture fills the pane and is painted once per size as a crisp upscaled image;
 //! see [`scenery`] for it and for everything that moves.
 
+mod door;
 mod layout;
 mod manage;
 mod person;
 mod saved;
 mod scenery;
+mod share;
 mod shared;
+mod walk;
+mod watch;
 
 use super::*;
 use crate::voice::Voice;
 use crate::design::*;
 use duplex_chat::VoiceRoom;
 use duplex_creature::{Facing, Pose, talking};
-use duplex_rooms::{Kind, Plan, TILE, Tile};
+use duplex_rooms::{Kind, Now, Plan, TILE, Tile};
 use gpui::RenderImage;
 use layout::Geometry;
 use person::PersonCard;
@@ -27,6 +31,7 @@ use saved::SavedFile;
 use scenery::{Pictures, upscale};
 pub use person::Volumes;
 pub use shared::{Choice, Shared};
+pub use watch::ScreenPicture;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -47,7 +52,12 @@ pub fn call_of(room: VoiceRoomId) -> [u8; 16] {
 
 /// What the room shows in one frame.
 struct Frame {
+    /// The room of the background you see.
     kind: Kind,
+    /// Where its door leads.
+    next_door: Option<Kind>,
+    /// The accounts of those in the background's other rooms.
+    elsewhere: Vec<PeerId>,
     occupants: Vec<Occupant>,
     joined: bool,
     /// You, and the free tile under the pointer, while you can go there.
@@ -57,6 +67,8 @@ struct Frame {
     talk_step: Option<usize>,
     /// How far the room's sprites are into their loops, in milliseconds.
     sprite_ms: u64,
+    /// Someone in the room shares their screen.
+    presenting: bool,
 }
 
 impl Frame {
@@ -68,6 +80,18 @@ impl Frame {
             .filter(|o| self.joined || !o.local)
             .map(|o| (o.tile, o.speaking))
             .collect()
+    }
+
+    /// Whether they look at the shared screen; whoever shares looks at the others.
+    fn watches(&self, o: &Occupant) -> bool {
+        self.presenting && !o.presenting
+    }
+
+    fn now<'a>(&self, people: &'a [(Tile, bool)]) -> Now<'a> {
+        Now {
+            people,
+            presenting: self.presenting,
+        }
     }
 }
 
@@ -84,7 +108,32 @@ struct Occupant {
     deafened: bool,
     /// You turned them all the way down.
     silenced: bool,
+    /// Shares their screen.
+    presenting: bool,
     local: bool,
+    /// On their way somewhere; `tile` is what they walk over.
+    walking: Option<walk::Spot>,
+}
+
+impl Occupant {
+    /// The top-left of their bot in art pixels: on the floor, up on their seat, or between.
+    fn at(&self, plan: &Plan) -> (f32, f32) {
+        match self.walking {
+            Some(spot) => (spot.x, spot.y),
+            None => standing(plan, self.tile),
+        }
+    }
+
+    fn bounds(&self, g: &Geometry, plan: &Plan) -> Bounds<Pixels> {
+        let (x, y) = self.at(plan);
+        art_bounds(g, x, y, TILE as f32, TILE as f32)
+    }
+}
+
+/// Where the bot on a tile is drawn: on the floor, or up on its seat.
+fn standing(plan: &Plan, tile: Tile) -> (f32, f32) {
+    let (x, y) = plan.origin(tile);
+    (x as f32, y as f32 - f32::from(plan.lift(tile)))
 }
 
 #[derive(Default)]
@@ -105,22 +154,30 @@ pub struct VoiceRoomUi {
     ticker: Option<Task<()>>,
     pictures: Rc<RefCell<Option<Pictures>>>,
     sprites: scenery::SpriteClock,
+    /// What a click opened about shared screens.
+    float: Option<share::Float>,
+    /// The screen you watch fills the window.
+    full: Option<watch::Full>,
+    walks: walk::Walks,
+    /// Takes the keys while a screen or a panel about one is open, for Escape.
+    keys: Option<FocusHandle>,
 }
 
 impl VoiceRoomUi {
     /// Closes whatever floats over the room, and says whether anything did.
     pub fn close_panels(&mut self) -> bool {
         let picking = std::mem::take(&mut self.picking);
-        self.card.take().is_some() || picking
+        let card = self.card.take().is_some();
+        self.close_float() || card || picking
+    }
+
+    /// Closes what is open about shared screens, which can be anywhere in the window.
+    pub fn close_float(&mut self) -> bool {
+        self.float.take().is_some()
     }
 }
 
 impl Voice {
-    /// Where people can stand and sit in a room as it looks now.
-    pub(crate) fn room_plan(&self, call: [u8; 16]) -> &'static Plan {
-        &duplex_rooms::scene(self.shared.background(call)).plan
-    }
-
     /// The tile of everyone on the floor of a room, you included once you joined.
     pub(crate) fn room_tiles(&self, call: [u8; 16]) -> Vec<(PeerId, Tile)> {
         let mut people = self.room_peers(call);
@@ -128,7 +185,7 @@ impl Voice {
             people.push((self.me, self.local_tile()));
             people.sort_by_key(|(peer, _)| peer.0);
         }
-        self.room_plan(call).place(&people)
+        self.shared.background(call).place(&people)
     }
 }
 
@@ -139,24 +196,36 @@ impl View {
         self.voice_rooms.iter().find(|room| room.id == shown)
     }
 
-    /// Everyone in a room on their tile, you included: on the floor once joined, on the
-    /// doormat before.
-    fn occupants(&self, call: [u8; 16], cx: &App) -> Vec<Occupant> {
+    /// Everyone in the room you see on their tile there, you included: on the floor once
+    /// joined, on the doormat before. Then the accounts of those next door.
+    fn occupants(&self, call: [u8; 16], cx: &App) -> (Vec<Occupant>, Vec<PeerId>) {
         let voice = self.voice.read(cx);
-        let plan = voice.room_plan(call);
+        let background = voice.shared.background(call);
+        let here = self.room_in_view(call, cx);
         let joined = voice.is_in_call(call);
         let remote = voice.rooms.get(&call);
+        let presenters = voice.presenters(call);
+        let mut elsewhere = Vec::new();
         let mut occupants: Vec<Occupant> = voice
             .room_tiles(call)
             .into_iter()
-            .map(|(peer, tile)| {
+            .filter_map(|(peer, tile)| {
+                let walking = self.voice_room.walks.spot(peer, cx);
+                let (room, tile) = match walking {
+                    Some(spot) => (spot.room, spot.tile),
+                    None => background.locate(tile)?,
+                };
+                if room != here {
+                    elsewhere.push(self.member_identity(peer));
+                    return None;
+                }
                 let local = peer == self.peer;
                 let state = remote
                     .and_then(|r| r.get(&peer))
                     .copied()
                     .unwrap_or_default();
                 let identity = self.member_identity(peer);
-                Occupant {
+                Some(Occupant {
                     peer,
                     identity,
                     name: self.member_display_name(peer).into(),
@@ -173,8 +242,10 @@ impl View {
                         state.deafened
                     },
                     silenced: !local && voice.volumes.get(identity).silent(),
+                    presenting: presenters.contains(&peer),
                     local,
-                }
+                    walking,
+                })
             })
             .collect();
         if !joined {
@@ -182,15 +253,17 @@ impl View {
                 peer: self.peer,
                 identity: self.member_identity(self.peer),
                 name: self.member_display_name(self.peer).into(),
-                tile: plan.door,
+                tile: duplex_rooms::scene(here).plan.door,
                 speaking: false,
                 muted: false,
                 deafened: false,
                 silenced: false,
+                presenting: false,
                 local: true,
+                walking: None,
             });
         }
-        occupants
+        (occupants, elsewhere)
     }
 
     fn voice_room_talking(&self, cx: &App) -> bool {
@@ -208,6 +281,9 @@ impl View {
     /// Moves talking bots while the room is on screen and someone talks, and stops as soon
     /// as nobody does. Under reduced motion they only hold their mouths open.
     pub(super) fn sync_voice_room_ticker(&mut self, cx: &mut Context<Self>) {
+        if self.screen != Screen::Voice {
+            self.voice_room.walks = walk::Walks::default();
+        }
         if !self.voice_room_animates(cx) {
             self.voice_room.ticker = None;
             self.voice_room.talk_step = None;
@@ -245,8 +321,8 @@ impl View {
         self.screen == Screen::Voice && !cx.reduce_motion() && self.voice_room_talking(cx)
     }
 
-    /// Mute, deafen and leave, shared by the room and the sidebar's call bar.
-    pub(super) fn voice_call_controls(&self, cx: &Context<Self>) -> [Control; 3] {
+    /// Mute, deafen, share and leave, shared by the room and the sidebar's call bar.
+    pub(super) fn voice_call_controls(&self, cx: &Context<Self>) -> [Control; 4] {
         let voice = self.voice.read(cx);
         let (muted, deafened) = (voice.muted, voice.deafened);
         let mute = icon_button_with(
@@ -282,21 +358,28 @@ impl View {
             Paint::danger(),
         )
         .on_click(cx.listener(|v, _, _, cx| v.voice.update(cx, |voice, cx| voice.leave(cx))));
-        [mute, deafen, leave]
+        [mute, deafen, self.share_button(cx), leave]
     }
 
     pub(super) fn voice_room_view(&mut self, cx: &mut Context<Self>) -> Div {
         let Some(VoiceRoom { id, name }) = self.shown_voice_room().cloned() else {
             return div();
         };
+        if let Some(watching) = self.watch_view(cx) {
+            self.voice_room.walks = walk::Walks::default();
+            return watching;
+        }
         let call = call_of(id);
+        self.sync_walks(call, cx);
         let voice = self.voice.read(cx);
-        let kind = voice.shared.background(call);
+        let background = voice.shared.background(call);
+        let kind = self.room_in_view(call, cx);
+        let presenting = !voice.presenters(call).is_empty();
         let positional = voice.shared.positional(call);
-        let plan = voice.room_plan(call);
+        let plan = &duplex_rooms::scene(kind).plan;
         let joined = voice.is_in_call(call);
-        let occupants = self.occupants(call, cx);
-        let count = occupants.iter().filter(|o| o.tile != plan.door).count();
+        let count = voice.participant_count(call);
+        let (occupants, elsewhere) = self.occupants(call, cx);
         let hover = self
             .voice_room
             .hover
@@ -323,6 +406,9 @@ impl View {
         }
         let frame = Rc::new(Frame {
             kind,
+            next_door: background.next_door(kind),
+            elsewhere,
+            presenting,
             occupants,
             joined,
             hover,
@@ -412,6 +498,17 @@ impl View {
             .zip(carded)
             .zip(self.voice_room.geometry.get())
             .map(|((card, o), g)| self.person_card(card, &o, plan, &g, cx));
+        let marks = self
+            .voice_room
+            .geometry
+            .get()
+            .map(|g| self.screen_marks(&frame, &g, cx))
+            .unwrap_or_default();
+        let door = self
+            .voice_room
+            .geometry
+            .get()
+            .and_then(|g| self.door_mark(&frame, &g, cx));
         let stage = div()
             .id("voice-room")
             .relative()
@@ -428,7 +525,7 @@ impl View {
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|v, ev: &MouseDownEvent, _, cx| {
+                cx.listener(move |v, ev: &MouseDownEvent, _, cx| {
                     let tile = v.voice_room_tile_at(ev.position, cx);
                     let was_open = v.voice_room.card.as_ref().map(|c| c.peer);
                     let closed = v.voice_room.close_panels();
@@ -438,15 +535,20 @@ impl View {
                     } else if closed {
                         cx.notify();
                     } else if let Some(tile) = tile {
-                        v.voice.update(cx, |voice, cx| voice.move_to(tile, cx));
+                        v.voice.update(cx, |voice, cx| {
+                            let background = voice.shared.background(call);
+                            voice.move_to(background.tile_in(kind, tile), cx);
+                        });
                     }
                 }),
             )
             .children(self.voice_room.stage_layers(&frame, cx))
             .child(self.overlay_canvas(frame))
+            .children(door)
+            .children(marks)
             .child(controls)
             .children(card)
-            .when(picking, |d| d.child(self.background_picker(call, kind, cx)));
+            .when(picking, |d| d.child(self.background_picker(call, background, cx)));
 
         div()
             .flex_1()
@@ -476,7 +578,7 @@ impl View {
 
     fn load_thumbnails(&mut self, scale: f32) {
         if self.voice_room.thumbnails.is_empty() {
-            self.voice_room.thumbnails = Kind::ALL
+            self.voice_room.thumbnails = Kind::BACKGROUNDS
                 .map(|k| (k, upscale(&[k.thumbnail()], scale.ceil() as u32)))
                 .into();
         }
@@ -538,10 +640,12 @@ impl View {
             ))
     }
 
+    /// The tile under the pointer, in the room you see.
     fn voice_room_tile_at(&self, position: Point<Pixels>, cx: &App) -> Option<Tile> {
         let g = self.voice_room.geometry.get()?;
         let (x, y) = g.to_art(f32::from(position.x), f32::from(position.y));
-        self.voice.read(cx).room_plan(call_of(self.voice_room.shown?)).pick(x, y)
+        let room = self.room_in_view(call_of(self.voice_room.shown?), cx);
+        duplex_rooms::scene(room).plan.pick(x, y)
     }
 
     /// Someone else standing on a tile, once you are in the room with them.
@@ -550,8 +654,8 @@ impl View {
         if !self.voice.read(cx).is_in_call(call) {
             return None;
         }
-        self.occupants(call, cx)
-            .into_iter()
+        let (here, _) = self.occupants(call, cx);
+        here.into_iter()
             .find(|o| o.tile == tile && !o.local)
             .map(|o| o.peer)
     }
@@ -581,19 +685,17 @@ fn pane_corners() -> Corners<Pixels> {
     }
 }
 
-/// Where the bot on a tile is drawn: on the floor, or up on its seat.
-fn bot_bounds(g: &Geometry, plan: &Plan, tile: Tile) -> Bounds<Pixels> {
-    let (x, y) = plan.origin(tile);
-    let y = y as f32 - f32::from(plan.lift(tile));
-    art_bounds(g, x as f32, y, TILE as f32, TILE as f32)
+/// Seats can face sideways and everyone else looks at you, until there is a screen to watch.
+fn facing(scene: &duplex_rooms::Scene, tile: Tile, watching: bool) -> Facing {
+    look(scene.facing(tile, watching))
 }
 
-/// Seats can face sideways; everyone else looks at you.
-fn facing(plan: &Plan, tile: Tile) -> Facing {
-    match plan.facing(tile) {
+fn look(facing: duplex_rooms::Facing) -> Facing {
+    match facing {
         duplex_rooms::Facing::Front => Facing::Front,
         duplex_rooms::Facing::Left => Facing::Left,
         duplex_rooms::Facing::Right => Facing::Right,
+        duplex_rooms::Facing::Back => Facing::Back,
     }
 }
 
@@ -601,27 +703,31 @@ fn paint_person(
     g: &Geometry,
     scene: &duplex_rooms::Scene,
     o: &Occupant,
+    watching: bool,
     talk_step: Option<usize>,
     window: &mut Window,
 ) {
-    let (x, y) = scene.plan.origin(o.tile);
-    let y = y as f32 - f32::from(scene.plan.lift(o.tile));
+    let (x, y) = o.at(&scene.plan);
     let (pose, hop) = match (o.speaking, talk_step) {
         // Everyone starts somewhere else in the loop.
         (true, Some(step)) => talking(step.wrapping_add(o.identity.0.as_bytes()[0].into())),
         (true, None) => (Pose::Talk, 0),
         (false, _) => (Pose::Idle, 0),
     };
+    let (hop, facing) = match o.walking {
+        Some(spot) => (hop.max(spot.hop), look(spot.facing)),
+        None => (hop, facing(scene, o.tile, watching)),
+    };
     let hop = f32::from(hop);
     // The shadow stays on the ground and shrinks under a hop.
     let (inset, tile) = (3. + hop, TILE as f32);
-    let oval = art_bounds(g, x as f32 + inset, y + tile - 3., tile - 2. * inset, 3.);
+    let oval = art_bounds(g, x + inset, y + tile - 3., tile - 2. * inset, 3.);
     window.paint_quad(fill(oval, art_color(scene.shadow)).corner_radii(px(g.len(1.5))));
-    let mut bot = bot_bounds(g, &scene.plan, o.tile);
+    let mut bot = o.bounds(g, &scene.plan);
     bot.origin.y -= px(g.len(hop));
     paint_bot(
         o.identity,
-        facing(&scene.plan, o.tile),
+        facing,
         pose,
         BotFrame::Full,
         BotLook::Normal,
@@ -651,7 +757,7 @@ fn paint_overlay(
         window.paint_quad(veil.corner_radii(pane_corners()));
     }
     for o in waiting {
-        paint_person(g, scene, o, None, window);
+        paint_person(g, scene, o, false, None, window);
         paint_label(g, &scene.plan, o, false, window, cx);
     }
 }
@@ -707,15 +813,19 @@ fn paint_label(
     let height = px(16.);
     // Under the feet or the seat. On a log running away from you, behind the back instead,
     // so it never covers whoever sits next along.
-    let (x, y) = plan.origin(o.tile);
-    let (x, y, tile) = (x as f32, y as f32, TILE as f32);
-    let beside = y + tile / 2. - f32::from(plan.lift(o.tile));
-    let in_line = [o.tile.y.wrapping_sub(1), o.tile.y + 1]
+    let ((x, top), tile) = (o.at(plan), TILE as f32);
+    let beside = top + tile / 2.;
+    let y = match o.walking {
+        Some(_) => top,
+        None => plan.origin(o.tile).1 as f32,
+    };
+    let in_line = o.walking.is_none()
+        && [o.tile.y.wrapping_sub(1), o.tile.y + 1]
         .into_iter()
         .any(|y| plan.lift(Tile { y, ..o.tile }) > 0);
-    let ((x, y), left, up) = match facing(plan, o.tile) {
-        Facing::Right if in_line => (g.at(x, beside), width, height / 2.),
-        Facing::Left if in_line => (g.at(x + tile, beside), px(0.), height / 2.),
+    let ((x, y), left, up) = match plan.facing(o.tile) {
+        duplex_rooms::Facing::Right if in_line => (g.at(x, beside), width, height / 2.),
+        duplex_rooms::Facing::Left if in_line => (g.at(x + tile, beside), px(0.), height / 2.),
         _ => (g.at(x + tile / 2., y + tile), width / 2., px(1.)),
     };
     let label = Bounds::new(point(px(x) - left, px(y) - up), size(width, height));

@@ -104,9 +104,8 @@ fn every_room_shows_its_own_background(app: &mut TestAppContext) {
             let call = |i: usize| crate::voice_room::call_of(v.listed[i].id);
             let (lounge, studio) = (call(0), call(1));
             v.hear_room_pick(studio, Choice::Background, Kind::Campfire.id(), 1, cx);
-            let plan = |kind| &duplex_rooms::scene(kind).plan;
-            assert_eq!(v.room_plan(studio), plan(Kind::Campfire));
-            assert_eq!(v.room_plan(lounge), plan(Kind::Lounge));
+            assert_eq!(v.inside(studio), Kind::Campfire);
+            assert_eq!(v.inside(lounge), Kind::Lounge);
         })
     });
 }
@@ -123,7 +122,7 @@ fn positional_audio_follows_where_people_stand(app: &mut TestAppContext) {
         view.read(cx).voice.clone().update(cx, |v, _| {
             v.active_call = Some(ActiveCall { call });
             // The longest row of floor to walk along.
-            let plan = v.room_plan(call);
+            let plan = &duplex_rooms::scene(v.inside(call)).plan;
             let row = |y| {
                 let tiles = (0..duplex_rooms::MAX_COLS).map(move |x| Tile { x, y });
                 tiles.filter(|&t| plan.walkable(t)).collect::<Vec<_>>()

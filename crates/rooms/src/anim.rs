@@ -3,8 +3,7 @@
 
 use crate::{
     paint::{Image, Rgba},
-    plan::Tile,
-    when::When,
+    when::{Now, When},
 };
 use serde::Deserialize;
 
@@ -255,9 +254,9 @@ impl Anim {
         self.height = (2 * top + my) as u32;
     }
 
-    /// Whether it shows for `people`; see [`When::holds`].
-    pub fn shows(&self, people: &[(Tile, bool)]) -> bool {
-        self.when.as_ref().is_none_or(|w| w.holds(people))
+    /// Whether it shows right now; see [`When::holds`].
+    pub fn shows(&self, now: Now) -> bool {
+        self.when.as_ref().is_none_or(|w| w.holds(now))
     }
 
     /// Draws the shape into a still picture as it looks `ms` into its loop.

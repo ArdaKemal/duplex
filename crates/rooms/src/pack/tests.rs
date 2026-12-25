@@ -1,10 +1,18 @@
 use super::*;
 use crate::{
-    CLEAR, HEIGHT, Image, Kind, Rgba, TILE, Tile, View, WALL, WIDTH,
-    builtin::{CAMPFIRE, LOUNGE},
+    CLEAR, HEIGHT, Image, Kind, Now, Rgba, Screen, TILE, Tile, View, WALL, WIDTH,
+    builtin::{CAMPFIRE, LOUNGE, TV_ROOM},
     rgb, room,
 };
 use std::path::PathBuf;
+
+/// One person in the room, and nobody presenting.
+fn at(person: &(Tile, bool)) -> Now<'_> {
+    Now {
+        people: std::slice::from_ref(person),
+        presenting: false,
+    }
+}
 
 const ROOM: &str = r##"
 format = 1
@@ -77,6 +85,7 @@ fn built_in_rooms_embed_their_whole_folder_and_survive_packing() {
     for (kind, name, files) in [
         (Kind::Lounge, "lounge", LOUNGE),
         (Kind::Campfire, "campfire", CAMPFIRE),
+        (Kind::TvRoom, "tv-room", TV_ROOM),
     ] {
         let mut there: Vec<_> = std::fs::read_dir(folder(name))
             .unwrap()
@@ -162,16 +171,16 @@ fn sprites_split_into_frames_and_loop() {
     assert_eq!(sprite.frames[sprite.frame(0)].get(10, 10), rgb(0xff0000));
     assert_eq!(sprite.frames[sprite.frame(250)].get(10, 10), CLEAR);
     assert_eq!(sprite.frame(500), 0);
-    assert_eq!(room.scene.next_frame(0, &[]), Some(250));
-    assert_eq!(room.scene.next_frame(260, &[]), Some(240));
+    assert_eq!(room.scene.next_frame(0, Now::default()), Some(250));
+    assert_eq!(room.scene.next_frame(260, Now::default()), Some(240));
     // Two frames that look the same count as one.
     let mut wide = solid(16, 4, CLEAR);
     wide.rect(0, 0, 8, 4, rgb(0xff0000));
     let held = read(&toml(4), &[("s.png", wide)]).unwrap();
-    assert_eq!(held.scene.next_frame(0, &[]), Some(500));
-    assert_eq!(held.scene.next_frame(600, &[]), Some(400));
+    assert_eq!(held.scene.next_frame(0, Now::default()), Some(500));
+    assert_eq!(held.scene.next_frame(600, Now::default()), Some(400));
     let still = read(&toml(1), &files).unwrap();
-    assert_eq!(still.scene.next_frame(0, &[]), None);
+    assert_eq!(still.scene.next_frame(0, Now::default()), None);
     assert!(error(&toml(3), &files).contains("do not divide"));
     assert!(error(&toml(0), &files).contains("1 to 16 frames"));
 }
@@ -334,9 +343,9 @@ fn parts_come_and_go_with_people_and_keep_their_row() {
     let room = read(&toml("row = 2\nwhen = \"talking\""), &files).unwrap();
     let (sprite, effect) = (&room.scene.sprites[0], &room.scene.anims[0]);
     let (seat, elsewhere) = (Tile { x: 3, y: 2 }, Tile { x: 5, y: 5 });
-    assert!(sprite.shows(&[(seat, false)]) && !sprite.shows(&[(elsewhere, true)]));
+    assert!(sprite.shows(at(&(seat, false))) && !sprite.shows(at(&(elsewhere, true))));
     assert_eq!(effect.row, Some(2));
-    assert!(effect.shows(&[(elsewhere, true)]) && !effect.shows(&[(seat, false)]));
+    assert!(effect.shows(at(&(elsewhere, true))) && !effect.shows(at(&(seat, false))));
     // It turns around the middle of room pixel 11, 70.
     let middle = |at: i32, len: u32| at as f32 + len as f32 / 2.;
     assert_eq!(middle(effect.x, effect.width), 11.5);
@@ -344,6 +353,7 @@ fn parts_come_and_go_with_people_and_keep_their_row() {
     for (part, says) in [
         ("row = 6", "row must be"),
         ("tiles = [[1, 1]]", "need a when"),
+        ("when = \"idle\"\ntiles = [[1, 1]]", "whole room"),
         ("when = \"empty\"\ntiles = [[17, 0]]", "not on the floor"),
         ("when = \"loud\"", "loud"),
     ] {
@@ -352,6 +362,162 @@ fn parts_come_and_go_with_people_and_keep_their_row() {
     }
     let far = toml("").replace("[21, 90]", "[9000, 90]");
     assert!(error(&far, &files).contains("outside"));
+}
+
+#[test]
+fn a_screen_is_read_and_checked() {
+    let with = |at: &str, size: &str, presenter: &str| {
+        let toml =
+            format!("{ROOM}\n[screen]\nat = [{at}]\nsize = [{size}]\npresenter = [{presenter}]");
+        read(&toml, &[]).map_err(|e| format!("{e:#}"))
+    };
+    assert_eq!(read(ROOM, &[]).unwrap().scene.screen, None);
+    let screen = |x, y, width, height| Screen {
+        x,
+        y,
+        width,
+        height,
+        presenter: Tile { x: 4, y: 0 },
+    };
+    let room = with("98, 26", "96, 54", "4, 0").unwrap();
+    assert_eq!(room.scene.screen, Some(screen(88, 6, 96, 54)));
+    // Up to the room's corners, and only about 16:9.
+    let corner = with("10, 20", "48, 27", "4, 0").unwrap();
+    assert_eq!(corner.scene.screen, Some(screen(0, 0, 48, 27)));
+    assert!(with("186, 146", "96, 54", "4, 0").is_ok());
+    assert!(with("98, 26", "96, 50", "4, 0").is_ok());
+    for (at, size, presenter, says) in [
+        ("9, 20", "96, 54", "4, 0", "inside the room"),
+        ("187, 20", "96, 54", "4, 0", "inside the room"),
+        ("10, 147", "96, 54", "4, 0", "inside the room"),
+        ("-2147483648, 20", "96, 54", "4, 0", "inside the room"),
+        ("98, 26", "32, 18", "4, 0", "is not a size"),
+        ("98, 26", "4294967295, 54", "4, 0", "is not a size"),
+        ("98, 26", "96, 72", "4, 0", "16:9"),
+        ("98, 26", "96, 40", "4, 0", "16:9"),
+        ("98, 26", "96, 54", "3, 2", "must be free floor"),
+        ("98, 26", "96, 54", "16, 3", "must be free floor"),
+        ("98, 26", "96, 54", "17, 0", "must be free floor"),
+        ("98, 26", "96, 54", "8, 5", "come in"),
+        ("98, 26", "96, 54", "4, 0]\nglow = [1", "glow"),
+    ] {
+        let error = with(at, size, presenter).unwrap_err();
+        assert!(error.contains(says), "{says:?} is not in {error:?}");
+    }
+}
+
+#[test]
+fn a_door_is_read_and_checked() {
+    let with = |at: &str, size: &str, tile: &str| {
+        let toml = format!("{ROOM}\n[door]\nat = [{at}]\nsize = [{size}]\ntile = [{tile}]");
+        read(&toml, &[]).map_err(|e| format!("{e:#}"))
+    };
+    let door = with("30, 40", "20, 50", "1, 0").unwrap().scene.door.unwrap();
+    assert_eq!((door.x, door.y, door.width, door.height), (20, 20, 20, 50));
+    assert_eq!(door.tile, Tile { x: 1, y: 0 });
+    for (at, size, tile, says) in [
+        ("9, 40", "20, 50", "1, 0", "inside the room"),
+        ("30, 40", "20, 4294967295", "1, 0", "inside the room"),
+        ("30, 40", "0, 50", "1, 0", "needs a size"),
+        ("30, 40", "20, 50", "3, 2", "free floor"),
+        ("30, 40", "20, 50", "17, 0", "free floor"),
+    ] {
+        let error = with(at, size, tile).unwrap_err();
+        assert!(error.contains(says), "{says:?} is not in {error:?}");
+    }
+}
+
+#[test]
+fn rooms_with_a_screen_light_it_up_while_someone_presents() {
+    let presenting = Now {
+        presenting: true,
+        ..Now::default()
+    };
+    for kind in [Kind::Campfire, Kind::TvRoom] {
+        let scene = &room(kind).scene;
+        let screen = scene.screen.unwrap();
+        // One picture covers the screen then, and none does before.
+        let covers = |now: Now| {
+            scene
+                .sprites
+                .iter()
+                .filter(|s| s.shows(now))
+                .filter(|s| {
+                    let (right, bottom) = (
+                        screen.x + screen.width as i32 - 1,
+                        screen.y + screen.height as i32 - 1,
+                    );
+                    [(screen.x, screen.y), (right, bottom)]
+                        .iter()
+                        .all(|&(x, y)| s.frames[0].get(x, y)[3] == 255)
+                })
+                .count()
+        };
+        assert_eq!(covers(presenting), 1, "{kind:?}");
+        assert_eq!(covers(Now::default()), 0, "{kind:?}");
+        let glows = scene
+            .anims
+            .iter()
+            .filter(|a| a.shows(presenting) && !a.shows(Now::default()));
+        assert!(glows.count() >= 3, "{kind:?}");
+        // Nothing that stands in the room covers it.
+        let clear = |image: &Image| {
+            (screen.y..screen.y + screen.height as i32).all(|y| {
+                (screen.x..screen.x + screen.width as i32).all(|x| image.get(x, y)[3] == 0)
+            })
+        };
+        assert!(scene.fronts.iter().all(|f| clear(&f.image)), "{kind:?}");
+    }
+}
+
+#[test]
+fn people_in_the_tv_room_sit_toward_the_television() {
+    let scene = &room(Kind::TvRoom).scene;
+    let screen = scene.screen.unwrap();
+    let middle = screen.x + screen.width as i32 / 2;
+    let mut seats = 0;
+    for y in 0..scene.plan.rows {
+        for x in 0..scene.plan.cols {
+            let tile = Tile { x, y };
+            if scene.plan.lift(tile) == 0 {
+                continue;
+            }
+            seats += 1;
+            let left = i32::from(x) * (TILE as i32) < middle;
+            let toward = if left {
+                crate::Facing::Right
+            } else {
+                crate::Facing::Left
+            };
+            assert_eq!(scene.plan.facing(tile), toward, "{tile:?}");
+        }
+    }
+    assert_eq!(seats, 10);
+}
+
+#[test]
+fn people_turn_to_the_screen_while_they_watch_it() {
+    use crate::Facing::{Back, Front, Left, Right};
+    let scene = &room(Kind::TvRoom).scene;
+    let looks = |x, y, watching| scene.facing(Tile { x, y }, watching);
+    // The couches have backs; bean bags, cushions and the floor do not.
+    for (x, y, idle, watching) in [
+        (3, 2, Right, Right),
+        (13, 2, Left, Left),
+        (6, 2, Right, Back),
+        (10, 2, Left, Back),
+        (5, 4, Right, Back),
+        (8, 5, Front, Back),
+        // Beside the television rather than in front of it.
+        (0, 0, Front, Right),
+        (16, 0, Front, Left),
+    ] {
+        assert_eq!(looks(x, y, false), idle, "{x}, {y}");
+        assert_eq!(looks(x, y, true), watching, "{x}, {y}");
+    }
+    // Without a screen there is nothing to turn to.
+    let lounge = &room(Kind::Lounge).scene;
+    assert_eq!(lounge.facing(Tile { x: 8, y: 5 }, true), Front);
 }
 
 /// The built-in rooms are the examples people start from, so between them they use
@@ -363,7 +529,7 @@ fn built_in_rooms_show_every_feature() {
     use std::collections::BTreeSet;
 
     let mut used = BTreeSet::new();
-    for files in [LOUNGE, CAMPFIRE] {
+    for files in [LOUNGE, CAMPFIRE, TV_ROOM] {
         let text = std::str::from_utf8(files[0].1).unwrap();
         let m = Manifest::parse(text).unwrap();
         used.insert(match m.beyond {
@@ -371,10 +537,14 @@ fn built_in_rooms_show_every_feature() {
             Beyond::Color(_) => "beyond color",
         });
         used.extend(m.thumbnail.map(|_| "thumbnail"));
+        used.extend(m.screen.map(|_| "screen"));
+        used.extend(m.door.map(|_| "door"));
+        used.extend(m.seats.values().filter(|s| s.turns).map(|_| "seat turns"));
         used.extend(m.seats.values().map(|s| match s.facing {
             Facing::Front => "seat front",
             Facing::Left => "seat left",
             Facing::Right => "seat right",
+            Facing::Back => "seat back",
         }));
         for p in &m.props {
             used.insert("prop");
@@ -386,6 +556,8 @@ fn built_in_rooms_show_every_feature() {
                 State::Quiet => "quiet",
                 State::Occupied => "occupied",
                 State::Empty => "empty",
+                State::Presenting => "presenting",
+                State::Idle => "idle",
             }));
             used.extend((!tiles.is_empty()).then_some("tiles"));
         };
@@ -414,15 +586,20 @@ fn built_in_rooms_show_every_feature() {
         "beyond mirror",
         "beyond color",
         "thumbnail",
+        "screen",
+        "door",
         "seat front",
         "seat left",
         "seat right",
+        "seat turns",
         "prop",
         "prop row",
         "talking",
         "quiet",
         "occupied",
         "empty",
+        "presenting",
+        "idle",
         "tiles",
         "frames",
         "one frame",

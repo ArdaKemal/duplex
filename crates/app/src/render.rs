@@ -43,8 +43,11 @@ impl View {
         } else if e.keystroke.key == "escape" {
             if self.screen == Screen::Settings {
                 self.run(Command::ShowBoard, window, cx);
-            } else if self.screen == Screen::Voice && self.voice_room.close_panels() {
+            } else if self.voice_room.close_float()
+                || self.screen == Screen::Voice && self.voice_room.close_panels()
+            {
                 cx.notify();
+            } else if self.close_screen(window, cx) {
             } else if self.images.lightbox.is_some() {
                 self.images.lightbox = None;
                 cx.notify();
@@ -82,6 +85,7 @@ impl Render for View {
             self.prepare_board(window, cx);
         }
         self.broadcast_activity(cx);
+        self.sync_screen(window, cx);
         div()
             .relative()
             .size_full()
@@ -158,6 +162,9 @@ impl Render for View {
                         ),
                     }),
             )
+            .children(self.key_target())
+            .children(self.full_screen(cx))
+            .children(self.screen_float(window, cx))
             .children(self.image_lightbox(cx))
             .children(self.conflict_dialog(cx))
     }

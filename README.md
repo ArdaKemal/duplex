@@ -41,6 +41,8 @@ cargo run --release -p duplex-relay
 cargo build --release -p duplex-replicant
 ```
 
+On Windows, install CMake, NASM and Git for Windows, whose Perl the build uses. On macOS, install CMake.
+
 On Linux, install the system development libraries required by GPUI and `aws-lc-rs` first (on Debian/Ubuntu: `pkg-config`, `cmake`, `nasm`, `libclang-dev`, `libasound2-dev`, `libpipewire-0.3-dev`, `libfontconfig1-dev`, `libfreetype-dev`, `libxkbcommon-dev`, `libxkbcommon-x11-dev`, `libxcb1-dev`, `libxcb-shape0-dev`, `libxcb-xfixes0-dev`, `libxcb-render0-dev`, `libx11-dev`, `libwayland-dev`, `libvulkan-dev`).
 
 ## Connecting peers
