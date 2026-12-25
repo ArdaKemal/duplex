@@ -24,7 +24,7 @@ impl View {
             self.run(Command::ShowBoard, window, cx);
         }
         // A pick that someone made before may be for a room that only now arrived.
-        self.tell_room_backgrounds(cx);
+        self.tell_room_picks(cx);
     }
 
     /// Asks before deleting a voice room for everyone, whoever is in it.

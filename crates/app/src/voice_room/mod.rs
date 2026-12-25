@@ -7,12 +7,12 @@
 //! The still picture fills the pane and is painted once per size as a crisp upscaled image;
 //! see [`scenery`] for it and for everything that moves.
 
-mod background;
 mod layout;
 mod manage;
 mod person;
 mod saved;
 mod scenery;
+mod shared;
 
 use super::*;
 use crate::design::*;
@@ -24,6 +24,7 @@ use layout::Geometry;
 use person::{PersonCard, Volumes};
 use saved::SavedFile;
 use scenery::{Pictures, upscale};
+pub use shared::Choice;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -88,7 +89,7 @@ struct Occupant {
 pub struct VoiceRoomUi {
     /// The room on screen, or the one that was last.
     pub shown: Option<VoiceRoomId>,
-    background: background::Shared,
+    shared: shared::Shared,
     /// Whether the background picker is open.
     pub picking: bool,
     thumbnails: Vec<(Kind, Arc<RenderImage>)>,
@@ -107,12 +108,12 @@ pub struct VoiceRoomUi {
 }
 
 impl VoiceRoomUi {
-    /// Starts with the backgrounds and volumes saved for a workspace in `dir`.
+    /// Starts with the shared picks and the volumes saved for a workspace in `dir`.
     pub fn load(dir: &std::path::Path, workspace: impl std::fmt::Display) -> Self {
-        let background = dir.join(format!("voice-room-{workspace}.json"));
+        let shared = dir.join(format!("voice-room-{workspace}.json"));
         let volumes = dir.join(format!("voice-volumes-{workspace}.json"));
         Self {
-            background: background::Shared::load(background),
+            shared: shared::Shared::load(shared),
             volumes: Volumes::load(volumes),
             ..Self::default()
         }
@@ -134,7 +135,17 @@ impl View {
 
     /// Where people can stand and sit in a room as it looks now.
     pub(super) fn room_plan(&self, call: [u8; 16]) -> &'static Plan {
-        &duplex_rooms::scene(self.voice_room.background.current(call).kind()).plan
+        &duplex_rooms::scene(self.voice_room.shared.background(call)).plan
+    }
+
+    /// The tile of everyone on the floor of a room, you included once you joined.
+    fn room_tiles(&self, call: [u8; 16]) -> Vec<(PeerId, Tile)> {
+        let mut people = self.voice_room_peers(call);
+        if self.voice.is_in_call(call) {
+            people.push((self.peer, self.voice.local_tile()));
+            people.sort_by_key(|(peer, _)| peer.0);
+        }
+        self.room_plan(call).place(&people)
     }
 
     /// Everyone in a room on their tile, you included: on the floor once joined, on the
@@ -142,14 +153,9 @@ impl View {
     fn occupants(&self, call: [u8; 16]) -> Vec<Occupant> {
         let plan = self.room_plan(call);
         let joined = self.voice.is_in_call(call);
-        let mut people = self.voice_room_peers(call);
-        if joined {
-            people.push((self.peer, self.voice.local_tile()));
-            people.sort_by_key(|(peer, _)| peer.0);
-        }
         let remote = self.voice.rooms.get(&call);
-        let mut occupants: Vec<Occupant> = plan
-            .place(&people)
+        let mut occupants: Vec<Occupant> = self
+            .room_tiles(call)
             .into_iter()
             .map(|(peer, tile)| {
                 let local = peer == self.peer;
@@ -292,7 +298,7 @@ impl View {
             return div();
         };
         let call = call_of(id);
-        let kind = self.voice_room.background.current(call).kind();
+        let kind = self.voice_room.shared.background(call);
         let plan = self.room_plan(call);
         let joined = self.voice.is_in_call(call);
         let occupants = self.occupants(call);
@@ -333,6 +339,7 @@ impl View {
         self.schedule_sprites(&frame, cx);
 
         let picking = self.voice_room.picking;
+        let positional = self.voice_room.shared.positional(call);
         let header = toolbar(surface::workspace())
             .child(icon(ICON_HEADPHONES).color(text::muted()))
             .child(
@@ -352,6 +359,14 @@ impl View {
                 )
             })
             .child(div().flex_1())
+            .child(
+                icon_button("room-positional", ICON_EAR, "Positional audio")
+                    .debug_selector(|| "room-positional".into())
+                    .selected(positional, Paint::selected())
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.toggle_room_positional(call, cx);
+                    })),
+            )
             .child(
                 icon_button("room-background", ICON_IMAGE, "Change background")
                     .selected(picking, Paint::selected())

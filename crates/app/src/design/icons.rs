@@ -68,6 +68,7 @@ icons! {
     ICON_HEADPHONE_OFF = "headphone-off",
     ICON_PHONE_OFF = "phone-off",
     ICON_IMAGE = "image",
+    ICON_EAR = "ear",
     ICON_VOLUME = "volume",
     ICON_VOLUME_OFF = "volume-off",
     PROJ_WAVE = "proj-wave",

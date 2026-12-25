@@ -3,9 +3,10 @@
 //! on GPUI's background executor so the UI thread never blocks.
 
 use super::*;
+use crate::voice_room::Choice;
 use duplex_rooms::Tile;
 use duplex_sync::VoiceControl;
-use duplex_voice::{InputLevelMonitor, VoiceConfig, VoiceEngine, VoiceEvent};
+use duplex_voice::{Ears, InputLevelMonitor, VoiceConfig, VoiceEngine, VoiceEvent};
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, RwLock},
@@ -98,10 +99,10 @@ impl VoiceState {
             .flat_map(|room| room.keys().copied())
     }
 
-    /// How loud a peer plays for you, `1.0` being as sent.
-    pub fn set_peer_gain(&self, peer: PeerId, gain: f32) {
+    /// How loud peers play in each of your ears, `1.0` being as sent.
+    pub fn set_peer_gains(&self, gains: Vec<(PeerId, Ears)>) {
         if let Some(engine) = &self.engine {
-            engine.set_peer_gain(peer, gain);
+            engine.set_peer_gains(gains);
         }
     }
 
@@ -673,6 +674,7 @@ impl View {
             return;
         }
         self.voice.local_tiles.insert(active.call, tile);
+        self.apply_person_volumes();
         broadcast_voice(
             self.changes.clone(),
             self.changes.voice_ready_peers(),
@@ -782,7 +784,10 @@ impl View {
                     }
                 }
                 VoiceControl::Background { call, scene, at } => {
-                    self.hear_room_background(call, scene, at, cx);
+                    self.hear_room_pick(call, Choice::Background, scene, at, cx);
+                }
+                VoiceControl::Positional { call, on, at } => {
+                    self.hear_room_pick(call, Choice::Positional, on.into(), at, cx);
                 }
                 VoiceControl::Move { call, x, y } => {
                     // Each control has its own stream, so a move can overtake the join it
@@ -797,6 +802,7 @@ impl View {
                             .entry(peer)
                             .or_default()
                             .tile = Some(tile);
+                        targets_dirty |= self.voice.is_in_call(call);
                     }
                 }
             }
@@ -820,7 +826,7 @@ impl View {
     }
 
     pub(super) fn sync_voice_presence(&mut self, cx: &mut Context<Self>) {
-        self.tell_room_backgrounds(cx);
+        self.tell_room_picks(cx);
         let mut offline_peers = HashSet::new();
         for room in self.voice.rooms.values() {
             for &peer in room.keys() {
@@ -864,6 +870,8 @@ impl View {
         }
         if targets_dirty {
             self.voice.refresh_targets();
+            // Whoever wanted the tile of someone who left stands there now.
+            self.apply_person_volumes();
         }
 
         if let Some(active) = self.voice.active_call {

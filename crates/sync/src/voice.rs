@@ -62,6 +62,13 @@ pub enum VoiceControl {
         scene: u8,
         at: u64,
     },
+    /// Whether voices in the room come from where people stand, shared like its background.
+    /// Each listener works that out from the tiles they already know.
+    Positional {
+        call: [u8; 16],
+        on: bool,
+        at: u64,
+    },
 }
 
 /// One received call control event, attributed to the sending peer.
@@ -265,6 +272,14 @@ mod tests {
                 VoiceControl::Background {
                     call,
                     scene: 1,
+                    at: 1 << 41,
+                },
+            ),
+            (
+                6,
+                VoiceControl::Positional {
+                    call,
+                    on: true,
                     at: 1 << 41,
                 },
             ),

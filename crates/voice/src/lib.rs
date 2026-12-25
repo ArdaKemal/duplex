@@ -6,6 +6,7 @@ pub mod mixer;
 pub mod monitor;
 pub mod resample;
 mod slot;
+mod spatial;
 
 pub use audio::{AudioDevice, list_input_devices, list_output_devices};
 pub use codec::{AudioCodec, AudioDecoder, DEFAULT_OPUS_BITRATE, MAX_OPUS_PACKET_BYTES, OpusCodec};
@@ -14,3 +15,4 @@ pub use engine::{
 };
 pub use monitor::InputLevelMonitor;
 pub use resample::{FRAME_DURATION_MS, FRAME_SAMPLES, INTERNAL_SAMPLE_RATE};
+pub use spatial::{Ears, ears};

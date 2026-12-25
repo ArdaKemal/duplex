@@ -3,6 +3,7 @@
 
 use super::*;
 use gpui_component::slider::{Slider, SliderEvent, SliderState};
+use duplex_voice::{Ears, ears};
 use std::{collections::HashMap, path::PathBuf};
 
 const MAX_PERCENT: u8 = 200;
@@ -147,11 +148,7 @@ impl View {
     ) {
         if self.voice_room.volumes.get(identity) != volume {
             self.voice_room.volumes.set(identity, volume);
-            for peer in self.voice.peers_in_call() {
-                if self.member_identity(peer) == identity {
-                    self.voice.set_peer_gain(peer, volume.gain());
-                }
-            }
+            self.apply_person_volumes();
             cx.notify();
         }
         if save {
@@ -159,14 +156,37 @@ impl View {
         }
     }
 
-    /// Hands the audio engine the volumes of everyone in the call that you changed.
+    /// Hands the audio engine how loud everyone else in the call is for you.
     pub(crate) fn apply_person_volumes(&self) {
-        for peer in self.voice.peers_in_call() {
-            let volume = self.voice_room.volumes.get(self.member_identity(peer));
-            if volume != Volume::default() {
-                self.voice.set_peer_gain(peer, volume.gain());
-            }
-        }
+        self.voice.set_peer_gains(self.person_ears());
+    }
+
+    /// How loud everyone else in the call is in each of your ears: the volume you gave them,
+    /// from where they stand if the room has positional audio.
+    pub(crate) fn person_ears(&self) -> Vec<(PeerId, Ears)> {
+        let Some(active) = self.voice.active_call else {
+            return Vec::new();
+        };
+        let tiles: HashMap<PeerId, Tile> = if self.voice_room.shared.positional(active.call) {
+            self.room_tiles(active.call).into_iter().collect()
+        } else {
+            HashMap::new()
+        };
+        let you = tiles.get(&self.peer);
+        self.voice
+            .peers_in_call()
+            .map(|peer| {
+                let volume = self.voice_room.volumes.get(self.member_identity(peer));
+                let ears = match you.zip(tiles.get(&peer)) {
+                    Some((you, them)) => {
+                        let ahead = |to: u8, from: u8| f32::from(to) - f32::from(from);
+                        ears(ahead(them.x, you.x), ahead(them.y, you.y))
+                    }
+                    None => [1.; 2],
+                };
+                (peer, ears.map(|ear| ear * volume.gain()))
+            })
+            .collect()
     }
 
     /// The card over the person's bot, or under it near the top of the room.

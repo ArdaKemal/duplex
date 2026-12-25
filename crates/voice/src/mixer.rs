@@ -8,6 +8,7 @@ use duplex_core::PeerId;
 use crate::codec::{AudioDecoder, OpusDecoder};
 use crate::jitter::{DEFAULT_TARGET_DELAY_FRAMES, JitterBuffer, JitterPop};
 use crate::resample::FRAME_SAMPLES;
+use crate::spatial::Ears;
 
 /// Default RMS threshold for considering a stream to be actively speaking.
 pub const DEFAULT_SPEAKING_THRESHOLD: f32 = 0.015;
@@ -18,8 +19,8 @@ pub const SPEAKING_HOLD_TICKS: u32 = 12;
 /// Default idle timeout after which silent peers are removed from the mixer.
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Loudest a listener can turn one person up: 200%.
-pub const MAX_PEER_GAIN: f32 = 2.0;
+/// Loudest a person can get in one ear: turned up to 200%, and all of it on that side.
+pub const MAX_EAR_GAIN: f32 = 2.0 * std::f32::consts::SQRT_2;
 
 /// Factory returning a fresh per-peer [`AudioDecoder`].
 pub type DecoderFactory = Box<dyn Fn() -> Result<Box<dyn AudioDecoder>> + Send>;
@@ -57,7 +58,7 @@ struct PeerStream {
     jitter: JitterBuffer,
     muted: bool,
     /// Gain the last frame ended on, so changes fade in instead of clicking.
-    gain: f32,
+    gain: Ears,
     speaking: bool,
     hold_ticks: u32,
     level: f32,
@@ -68,8 +69,8 @@ struct PeerStream {
 pub struct Mixer {
     streams: HashMap<PeerId, PeerStream>,
     muted_peers: HashSet<PeerId>,
-    /// How loud the listener wants each peer; anyone missing plays as sent.
-    gains: HashMap<PeerId, f32>,
+    /// How loud the listener hears each peer; anyone missing plays as sent.
+    gains: HashMap<PeerId, Ears>,
     target_delay_frames: usize,
     speaking_threshold: f32,
     idle_timeout: Duration,
@@ -162,17 +163,18 @@ impl Mixer {
         }
     }
 
-    /// Sets how loud a peer plays for this listener, from `0.0` to [`MAX_PEER_GAIN`]. It
-    /// changes neither [`Self::is_speaking`] nor [`Self::peer_level`], and outlives the
-    /// peer's stream, so someone who reconnects is as loud as before.
-    pub fn set_peer_gain(&mut self, peer: PeerId, gain: f32) {
-        if gain.is_finite() {
-            self.gains.insert(peer, gain.clamp(0.0, MAX_PEER_GAIN));
+    /// Sets how loud a peer plays in each of this listener's ears, from `0.0` to
+    /// [`MAX_EAR_GAIN`]. It changes neither [`Self::is_speaking`] nor [`Self::peer_level`],
+    /// and outlives the peer's stream, so someone who reconnects is as loud as before.
+    pub fn set_peer_gain(&mut self, peer: PeerId, gain: Ears) {
+        if gain.iter().all(|g| g.is_finite()) {
+            let gain = gain.map(|g| g.clamp(0.0, MAX_EAR_GAIN));
+            self.gains.insert(peer, gain);
         }
     }
 
-    pub fn peer_gain(&self, peer: PeerId) -> f32 {
-        self.gains.get(&peer).copied().unwrap_or(1.0)
+    pub fn peer_gain(&self, peer: PeerId) -> Ears {
+        self.gains.get(&peer).copied().unwrap_or([1.0; 2])
     }
 
     pub fn is_peer_muted(&self, peer: PeerId) -> bool {
@@ -211,12 +213,18 @@ impl Mixer {
         removed
     }
 
-    /// Advances all peers by one 20 ms frame, mixes unmuted audio into `out`,
-    /// applies soft clipping to `[-1.0, 1.0]`, and appends any speaking-state
-    /// transitions to `speaking_changes`.
-    pub fn mix_frame(&mut self, out: &mut [f32], speaking_changes: &mut Vec<(PeerId, bool)>) {
-        out.fill(0.0);
-        let frames = out.len().min(self.scratch.len());
+    /// Advances all peers by one 20 ms frame, mixes unmuted audio into `out` for the left
+    /// and the right ear, applies soft clipping to `[-1.0, 1.0]`, and appends any
+    /// speaking-state transitions to `speaking_changes`.
+    pub fn mix_frame(
+        &mut self,
+        out: &mut [[f32; FRAME_SAMPLES]; 2],
+        speaking_changes: &mut Vec<(PeerId, bool)>,
+    ) {
+        for ear in out.iter_mut() {
+            ear.fill(0.0);
+        }
+        let frames = FRAME_SAMPLES;
         let threshold = self.speaking_threshold;
 
         for (&peer, stream) in &mut self.streams {
@@ -262,18 +270,20 @@ impl Mixer {
             }
 
             let from = stream.gain;
-            let to = self.gains.get(&peer).copied().unwrap_or(1.0);
+            let to = self.gains.get(&peer).copied().unwrap_or([1.0; 2]);
             stream.gain = to;
             if !stream.muted && decoded_len > 0 {
                 let n = decoded_len.min(frames);
-                let step = (to - from) / n as f32;
-                for (i, (dst, &src)) in out[..n].iter_mut().zip(&self.scratch[..n]).enumerate() {
-                    *dst += src * (from + step * (i + 1) as f32);
+                for ((out, from), to) in out.iter_mut().zip(from).zip(to) {
+                    let step = (to - from) / n as f32;
+                    for (i, (dst, &src)) in out.iter_mut().zip(&self.scratch[..n]).enumerate() {
+                        *dst += src * (from + step * (i + 1) as f32);
+                    }
                 }
             }
         }
 
-        for sample in &mut out[..frames] {
+        for sample in out.as_flattened_mut() {
             *sample = soft_clip(*sample);
         }
     }
@@ -327,11 +337,11 @@ mod tests {
         mixer.push_frame(p1, 0, const_packet(0.25)).unwrap();
         mixer.push_frame(p2, 0, const_packet(0.30)).unwrap();
 
-        let mut out = vec![0.0; FRAME_SAMPLES];
+        let mut out = [[0.0; FRAME_SAMPLES]; 2];
         let mut changes = Vec::new();
         mixer.mix_frame(&mut out, &mut changes);
 
-        for &s in &out {
+        for &s in out.as_flattened() {
             assert!((s - 0.55).abs() < 1e-5, "expected 0.55, got {s}");
         }
         assert_eq!(changes.len(), 2);
@@ -348,11 +358,11 @@ mod tests {
         mixer.push_frame(p1, 0, const_packet(0.9)).unwrap();
         mixer.push_frame(p2, 0, const_packet(0.9)).unwrap();
 
-        let mut out = vec![0.0; FRAME_SAMPLES];
+        let mut out = [[0.0; FRAME_SAMPLES]; 2];
         let mut changes = Vec::new();
         mixer.mix_frame(&mut out, &mut changes);
 
-        for &s in &out {
+        for &s in out.as_flattened() {
             assert!((-1.0..=1.0).contains(&s), "sample out of bounds: {s}");
             assert!(s > 0.9, "expected clipped peak near 1.0, got {s}");
         }
@@ -373,11 +383,11 @@ mod tests {
         mixer.push_frame(p2, 0, const_packet(0.3)).unwrap();
         mixer.set_peer_muted(p1, true);
 
-        let mut out = vec![0.0; FRAME_SAMPLES];
+        let mut out = [[0.0; FRAME_SAMPLES]; 2];
         let mut changes = Vec::new();
         mixer.mix_frame(&mut out, &mut changes);
 
-        for &s in &out {
+        for &s in out.as_flattened() {
             assert!((s - 0.3).abs() < 1e-5, "muted peer should be excluded, got {s}");
         }
 
@@ -390,23 +400,25 @@ mod tests {
     fn peer_gain_scales_one_peer_and_outlives_the_stream() {
         let mut mixer = test_mixer();
         let (loud, quiet) = (PeerId::generate(), PeerId::generate());
-        let mut out = vec![0.0; FRAME_SAMPLES];
+        let mut out = [[0.0; FRAME_SAMPLES]; 2];
         let mut changes = Vec::new();
         let mut play = |mixer: &mut Mixer, seq: u32| {
             mixer.push_frame(loud, seq, const_packet(0.2)).unwrap();
             mixer.push_frame(quiet, seq, const_packet(0.2)).unwrap();
             mixer.mix_frame(&mut out, &mut changes);
-            (out[0], out[FRAME_SAMPLES - 1])
+            // Alike in both ears, as the gains are here.
+            assert_eq!(out[0], out[1]);
+            (out[0][0], out[0][FRAME_SAMPLES - 1])
         };
         let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
 
         // Set before the first packet: right from the start, with no fade.
-        mixer.set_peer_gain(quiet, 0.5);
+        mixer.set_peer_gain(quiet, [0.5; 2]);
         let (first, last) = play(&mut mixer, 0);
         assert!(near(first, 0.3) && near(last, 0.3), "{first} {last}");
 
         // A change fades over one frame, then holds.
-        mixer.set_peer_gain(quiet, 0.0);
+        mixer.set_peer_gain(quiet, [0.0; 2]);
         let (first, last) = play(&mut mixer, 1);
         assert!(near(first, 0.3) && near(last, 0.2), "{first} {last}");
         let (first, last) = play(&mut mixer, 2);
@@ -418,10 +430,25 @@ mod tests {
         let (first, _) = play(&mut mixer, 3);
         assert!(near(first, 0.2), "{first}");
 
-        mixer.set_peer_gain(quiet, 99.0);
-        assert_eq!(mixer.peer_gain(quiet), MAX_PEER_GAIN);
-        mixer.set_peer_gain(quiet, f32::NAN);
-        assert_eq!(mixer.peer_gain(quiet), MAX_PEER_GAIN);
+        mixer.set_peer_gain(quiet, [99.0; 2]);
+        assert_eq!(mixer.peer_gain(quiet), [MAX_EAR_GAIN; 2]);
+        mixer.set_peer_gain(quiet, [0.5, f32::NAN]);
+        assert_eq!(mixer.peer_gain(quiet), [MAX_EAR_GAIN; 2]);
+    }
+
+    #[test]
+    fn each_ear_hears_its_own_side() {
+        let mut mixer = test_mixer();
+        let (left, right) = (PeerId::generate(), PeerId::generate());
+        mixer.set_peer_gain(left, [1.0, 0.25]);
+        mixer.set_peer_gain(right, [0.0, 0.5]);
+        mixer.push_frame(left, 0, const_packet(0.2)).unwrap();
+        mixer.push_frame(right, 0, const_packet(0.4)).unwrap();
+        let mut out = [[0.0; FRAME_SAMPLES]; 2];
+        mixer.mix_frame(&mut out, &mut Vec::new());
+        for (ear, expected) in out.iter().zip([0.2, 0.25]) {
+            assert!(ear.iter().all(|s| (s - expected).abs() < 1e-5), "{}", ear[0]);
+        }
     }
 
     #[test]
@@ -431,7 +458,7 @@ mod tests {
         let p1 = PeerId::generate();
         mixer.push_frame(p1, 0, const_packet(0.2)).unwrap();
 
-        let mut out = vec![0.0; FRAME_SAMPLES];
+        let mut out = [[0.0; FRAME_SAMPLES]; 2];
         let mut changes = Vec::new();
         mixer.mix_frame(&mut out, &mut changes);
         changes.clear();
@@ -454,17 +481,17 @@ mod tests {
         assert!(mixer.is_peer_muted(p1));
 
         mixer.push_frame(p1, 0, const_packet(0.4)).unwrap();
-        let mut out = vec![0.0; FRAME_SAMPLES];
+        let mut out = [[0.0; FRAME_SAMPLES]; 2];
         let mut changes = Vec::new();
         mixer.mix_frame(&mut out, &mut changes);
-        assert!(out.iter().all(|&s| s == 0.0));
+        assert!(out.as_flattened().iter().all(|&s| s == 0.0));
 
         // Idle cleanup removes stream, but mute preference stays until remove_peer.
         mixer.cleanup_idle(Instant::now() + Duration::from_secs(1), &mut changes);
         assert!(mixer.is_peer_muted(p1));
         mixer.push_frame(p1, 1, const_packet(0.4)).unwrap();
         mixer.mix_frame(&mut out, &mut changes);
-        assert!(out.iter().all(|&s| s == 0.0));
+        assert!(out.as_flattened().iter().all(|&s| s == 0.0));
 
         mixer.remove_peer(p1);
         assert!(!mixer.is_peer_muted(p1));

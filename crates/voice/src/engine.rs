@@ -16,6 +16,7 @@ use crate::jitter::DEFAULT_TARGET_DELAY_FRAMES;
 use crate::mixer::{DEFAULT_SPEAKING_THRESHOLD, Mixer, SPEAKING_HOLD_TICKS, rms, soft_clip};
 use crate::resample::{FRAME_DURATION_MS, FRAME_SAMPLES, INTERNAL_SAMPLE_RATE, Resampler};
 use crate::slot::{DeviceSlot, SlotChange};
+use crate::spatial::Ears;
 
 /// Default linear microphone input gain (100%).
 pub const DEFAULT_INPUT_GAIN: f32 = 1.0;
@@ -116,7 +117,7 @@ enum Command {
     SetMuted(bool),
     SetDeafened(bool),
     SetPeerMuted(PeerId, bool),
-    SetPeerGain(PeerId, f32),
+    SetPeerGains(Vec<(PeerId, Ears)>),
     RemovePeer(PeerId),
     SetInputDevice(Option<String>),
     SetOutputDevice(Option<String>),
@@ -234,9 +235,10 @@ impl VoiceEngine {
         let _ = self.control_tx.try_send(Command::SetPeerMuted(peer, muted));
     }
 
-    /// How loud a peer plays here, `1.0` being as sent; see [`Mixer::set_peer_gain`].
-    pub fn set_peer_gain(&self, peer: PeerId, gain: f32) {
-        let _ = self.control_tx.try_send(Command::SetPeerGain(peer, gain));
+    /// How loud peers play here in each ear, `1.0` being as sent; see
+    /// [`Mixer::set_peer_gain`]. One step for all of them, because a move changes them all.
+    pub fn set_peer_gains(&self, gains: Vec<(PeerId, Ears)>) {
+        let _ = self.control_tx.try_send(Command::SetPeerGains(gains));
     }
 
     pub fn remove_peer(&self, peer: PeerId) {
@@ -301,8 +303,9 @@ struct CaptureState {
 
 struct PlaybackState {
     stream: OutputStream,
-    prod: ringbuf::HeapProd<f32>,
-    resampler: Resampler,
+    prod: ringbuf::HeapProd<Ears>,
+    /// One for each ear, always in step.
+    resamplers: [Resampler; 2],
 }
 
 fn open_capture(device_id: Option<&str>, error_tx: &Sender<String>) -> Result<CaptureState> {
@@ -321,7 +324,7 @@ fn open_playback(device_id: Option<&str>, error_tx: &Sender<String>) -> Result<P
     Ok(PlaybackState {
         stream,
         prod,
-        resampler,
+        resamplers: [resampler.clone(), resampler],
     })
 }
 
@@ -390,7 +393,11 @@ impl WorkerState {
             }
             Command::SetDeafened(d) => self.deafened = d,
             Command::SetPeerMuted(peer, m) => self.mixer.set_peer_muted(peer, m),
-            Command::SetPeerGain(peer, gain) => self.mixer.set_peer_gain(peer, gain),
+            Command::SetPeerGains(gains) => {
+                for (peer, gain) in gains {
+                    self.mixer.set_peer_gain(peer, gain);
+                }
+            }
             Command::RemovePeer(peer) => {
                 if self.mixer.remove_peer(peer) == Some(true) {
                     let _ = self.event_tx.try_send(VoiceEvent::Speaking {
@@ -444,8 +451,8 @@ fn run_worker(
     let mut frame_buf = [0.0f32; FRAME_SAMPLES];
     let mut encode_buf = [0u8; MAX_OPUS_PACKET_BYTES];
 
-    let mut mix_buf = vec![0.0f32; FRAME_SAMPLES];
-    let mut out_resampled_buf = Vec::<f32>::with_capacity(FRAME_SAMPLES * 2);
+    let mut mix_buf = [[0.0f32; FRAME_SAMPLES]; 2];
+    let mut out_resampled = [(); 2].map(|()| Vec::<f32>::with_capacity(FRAME_SAMPLES * 2));
     let mut speaking_changes = Vec::<(PeerId, bool)>::with_capacity(8);
 
     let mut next_tick = Instant::now() + FRAME_TICK;
@@ -564,11 +571,17 @@ fn run_worker(
 
         if let Some(pb) = state.playback.stream_mut() {
             if state.deafened {
-                mix_buf.fill(0.0);
+                mix_buf.as_flattened_mut().fill(0.0);
             }
-            out_resampled_buf.clear();
-            pb.resampler.process(&mix_buf, &mut out_resampled_buf);
-            pb.prod.push_slice(&out_resampled_buf);
+            for ((ear, resampler), out) in
+                mix_buf.iter().zip(&mut pb.resamplers).zip(&mut out_resampled)
+            {
+                out.clear();
+                resampler.process(ear, out);
+            }
+            let [left, right] = &out_resampled;
+            pb.prod
+                .push_iter(left.iter().zip(right).map(|(&l, &r)| [l, r]));
         }
 
         // Periodically prune idle peers.

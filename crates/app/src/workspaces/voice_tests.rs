@@ -3,6 +3,7 @@
 use super::pin_tests::{center, open};
 use super::*;
 use crate::voice::ActiveCall;
+use crate::voice_room::Choice;
 use ::core::prelude::v1::test;
 
 fn names(view: &Entity<View>, window: &mut VisualTestContext) -> Vec<String> {
@@ -103,12 +104,83 @@ fn every_room_shows_its_own_background(app: &mut TestAppContext) {
         view.update(cx, |v, cx| {
             let call = |i: usize| crate::voice_room::call_of(v.voice_rooms[i].id);
             let (lounge, studio) = (call(0), call(1));
-            v.hear_room_background(studio, Kind::Campfire.id(), 1, cx);
+            v.hear_room_pick(studio, Choice::Background, Kind::Campfire.id(), 1, cx);
             let plan = |kind| &duplex_rooms::scene(kind).plan;
             assert_eq!(v.room_plan(studio), plan(Kind::Campfire));
             assert_eq!(v.room_plan(lounge), plan(Kind::Lounge));
         })
     });
+}
+
+#[gpui::test]
+fn positional_audio_follows_where_people_stand(app: &mut TestAppContext) {
+    use duplex_rooms::Tile;
+    let dir = tempfile::tempdir().unwrap();
+    let (view, window) = open(app, dir.path(), |_| {});
+    click(window, "voice row Lounge", MouseButton::Left);
+    let peer = PeerId::generate();
+    let (call, floor) = window.update(|_, cx| {
+        view.update(cx, |v, _| {
+            let call = crate::voice_room::call_of(v.voice_room.shown.unwrap());
+            v.voice.active_call = Some(ActiveCall { call });
+            // The longest row of floor to walk along.
+            let plan = v.room_plan(call);
+            let row = |y| {
+                let tiles = (0..duplex_rooms::MAX_COLS).map(move |x| Tile { x, y });
+                tiles.filter(|&t| plan.walkable(t)).collect::<Vec<_>>()
+            };
+            let rows = (0..duplex_rooms::MAX_ROWS).map(row);
+            (call, rows.max_by_key(Vec::len).unwrap())
+        })
+    });
+    let (left, right) = (floor[0], *floor.last().unwrap());
+    assert!(right.x - left.x > 4);
+    let place = |window: &mut VisualTestContext, them: Tile| {
+        window.update(|_, cx| {
+            view.update(cx, |v, _| {
+                v.voice.rooms.entry(call).or_default().entry(peer).or_default().tile = Some(them)
+            })
+        });
+    };
+    let walk = |window: &mut VisualTestContext, tile: Tile| {
+        window.update(|_, cx| view.update(cx, |v, cx| v.move_in_voice_room(tile, cx)));
+    };
+    let ears = |window: &mut VisualTestContext| {
+        window.read(|cx| {
+            let ears = view.read(cx).person_ears();
+            assert_eq!(ears.len(), 1);
+            assert_eq!(ears[0].0, peer);
+            ears[0].1
+        })
+    };
+    place(window, right);
+    walk(window, left);
+    assert_eq!(ears(window), [1.; 2], "on before anyone turned it on");
+
+    click(window, "room-positional", MouseButton::Left);
+    let [l, r] = ears(window);
+    assert!(l < r && r < 1., "{l} {r}");
+    // Next to them, at full volume, and still on the right.
+    walk(window, floor[floor.len() - 2]);
+    let [l, r] = ears(window);
+    assert!(l < r && r > 1., "{l} {r}");
+    // On their other side.
+    place(window, left);
+    let [l, r] = ears(window);
+    assert!(l > r && l < 1., "{l} {r}");
+
+    click(window, "room-positional", MouseButton::Left);
+    assert_eq!(ears(window), [1.; 2]);
+    // Someone else turns it on, and an older word from before does not turn it off again.
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+            let later = later.duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+            v.hear_room_pick(call, Choice::Positional, 1, later, cx);
+            v.hear_room_pick(call, Choice::Positional, 0, later - 1, cx);
+        })
+    });
+    assert!(ears(window)[0] > ears(window)[1]);
 }
 
 #[gpui::test]
