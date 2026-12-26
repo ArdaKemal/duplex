@@ -4,8 +4,9 @@
 use super::*;
 use crate::voice::Voice;
 use gpui_component::slider::{Slider, SliderEvent, SliderState};
+use duplex_rooms::Point;
 use duplex_voice::{Ears, ears};
-use std::{collections::HashMap, path::PathBuf};
+use std::{collections::HashMap, path::PathBuf, time::Instant};
 
 const MAX_PERCENT: u8 = 200;
 const CARD_WIDTH: f32 = 224.;
@@ -111,7 +112,7 @@ impl Voice {
     ) {
         if self.volumes.get(identity) != volume {
             self.volumes.set(identity, volume);
-            self.apply_person_volumes();
+            self.apply_person_volumes(cx);
             cx.notify();
         }
         if save {
@@ -120,30 +121,33 @@ impl Voice {
     }
 
     /// Hands the audio engine how loud everyone else in the call is for you.
-    pub(crate) fn apply_person_volumes(&self) {
-        self.set_peer_gains(self.person_ears());
+    pub(crate) fn apply_person_volumes(&mut self, cx: &mut Context<Self>) {
+        self.follow(cx);
+        self.set_peer_gains(self.person_ears(cx.background_executor().now()));
     }
 
     /// How loud everyone else in the call is in each of your ears: the volume you gave them,
-    /// from where they stand if the room has positional audio.
-    pub(crate) fn person_ears(&self) -> Vec<(PeerId, Ears)> {
+    /// from where they stand or walk if the room has positional audio.
+    pub(crate) fn person_ears(&self, now: Instant) -> Vec<(PeerId, Ears)> {
         let Some(active) = self.active_call else {
             return Vec::new();
         };
-        let tiles: HashMap<PeerId, Tile> = if self.shared.positional(active.call) {
-            self.room_tiles(active.call).into_iter().collect()
+        let places: HashMap<PeerId, Point> = if self.shared.positional(active.call) {
+            let background = self.shared.background(active.call);
+            let place = |(peer, tile): (PeerId, Tile)| {
+                let walking = self.walks.spot(peer, now).map(|spot| spot.point());
+                Some((peer, walking.or_else(|| background.point(tile))?))
+            };
+            self.room_tiles(active.call).into_iter().filter_map(place).collect()
         } else {
             HashMap::new()
         };
-        let you = tiles.get(&self.me);
+        let you = places.get(&self.me);
         self.peers_in_call()
             .map(|peer| {
                 let volume = self.volumes.get(users::identity(&self.changes, self.me, peer));
-                let ears = match you.zip(tiles.get(&peer)) {
-                    Some((you, them)) => {
-                        let ahead = |to: u8, from: u8| f32::from(to) - f32::from(from);
-                        ears(ahead(them.x, you.x), ahead(them.y, you.y))
-                    }
+                let ears = match you.zip(places.get(&peer)).and_then(|(you, them)| you.hear(*them)) {
+                    Some(heard) => ears(heard.from, heard.distance, heard.wall),
                     None => [1.; 2],
                 };
                 (peer, ears.map(|ear| ear * volume.gain()))

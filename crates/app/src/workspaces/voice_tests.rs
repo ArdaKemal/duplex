@@ -135,17 +135,27 @@ fn positional_audio_follows_where_people_stand(app: &mut TestAppContext) {
     assert!(right.x - left.x > 4);
     let place = |window: &mut VisualTestContext, them: Tile| {
         window.update(|_, cx| {
-            view.read(cx).voice.clone().update(cx, |v, _| {
-                v.rooms.entry(call).or_default().entry(peer).or_default().tile = Some(them)
+            view.read(cx).voice.clone().update(cx, |v, cx| {
+                v.rooms.entry(call).or_default().entry(peer).or_default().tile = Some(them);
+                v.apply_person_volumes(cx);
             })
         });
+    };
+    let wait = |window: &mut VisualTestContext, ms: u64| {
+        for _ in 0..ms.div_ceil(33) {
+            window.executor().advance_clock(std::time::Duration::from_millis(33));
+            window.run_until_parked();
+        }
     };
     let walk = |window: &mut VisualTestContext, tile: Tile| {
         window.update(|_, cx| view.read(cx).voice.clone().update(cx, |v, cx| v.move_to(tile, cx)));
     };
     let ears = |window: &mut VisualTestContext| {
         window.read(|cx| {
-            let ears = view.read(cx).voice.read(cx).person_ears();
+            let ears = {
+                let now = cx.background_executor().now();
+                view.read(cx).voice.read(cx).person_ears(now)
+            };
             assert_eq!(ears.len(), 1);
             assert_eq!(ears[0].0, peer);
             ears[0].1
@@ -153,6 +163,7 @@ fn positional_audio_follows_where_people_stand(app: &mut TestAppContext) {
     };
     place(window, right);
     walk(window, left);
+    wait(window, 2500);
     assert_eq!(ears(window), [1.; 2], "on before anyone turned it on");
 
     click(window, "room-positional", MouseButton::Left);
@@ -160,15 +171,55 @@ fn positional_audio_follows_where_people_stand(app: &mut TestAppContext) {
     assert!(l < r && r < 1., "{l} {r}");
     // Next to them, at full volume, and still on the right.
     walk(window, floor[floor.len() - 2]);
+    // They get louder with every step, not all at once.
+    let mut before = [l, r];
+    assert_eq!(ears(window), before, "there before you walked");
+    for step in 1..4 {
+        wait(window, 300);
+        let now = ears(window);
+        assert!(now[1] > before[1], "step {step}: {before:?} to {now:?}");
+        before = now;
+    }
+    assert!(before[1] < 1., "there too soon: {before:?}");
+    wait(window, 2500);
     let [l, r] = ears(window);
+    assert!(window.read(|cx| view.read(cx).voice.read(cx).walking.is_none()), "never stops");
     assert!(l < r && r > 1., "{l} {r}");
     // On their other side.
     place(window, left);
+    // Their steps are heard too.
+    assert!(ears(window)[1] > 1.);
+    wait(window, 2500);
     let [l, r] = ears(window);
     assert!(l > r && l < 1., "{l} {r}");
 
     click(window, "room-positional", MouseButton::Left);
     assert_eq!(ears(window), [1.; 2]);
+    // Next door you hear them through the door, and nothing jumps on the way there.
+    click(window, "room-positional", MouseButton::Left);
+    place(window, Tile { x: 12, y: 4 });
+    walk(window, Tile { x: 12, y: 3 });
+    wait(window, 2500);
+    let mut before = ears(window);
+    assert!(before[0] > 0.9 && before[1] > 0.9, "{before:?}");
+    walk(window, Tile { x: 17 + 14, y: 4 });
+    for step in 0..80 {
+        wait(window, 33);
+        let now = ears(window);
+        for (a, b) in before.into_iter().zip(now) {
+            assert!((b / a).log2().abs() < 0.35, "step {step}: {before:?} to {now:?}");
+        }
+        before = now;
+    }
+    assert!(before[0] > before[1] && before[0] < 0.6, "{before:?}");
+    // Right behind the wall is further away than it looks.
+    walk(window, Tile { x: 17, y: 4 });
+    place(window, Tile { x: 16, y: 4 });
+    wait(window, 2500);
+    let [l, r] = ears(window);
+    assert!(l < 0.7 && r < 0.7, "{l} {r}");
+    click(window, "room-positional", MouseButton::Left);
+
     // Someone else turns it on, and an older word from before does not turn it off again.
     window.update(|_, cx| {
         view.read(cx).voice.clone().update(cx, |v, cx| {

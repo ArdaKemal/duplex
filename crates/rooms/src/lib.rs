@@ -9,6 +9,7 @@
 
 mod anim;
 mod builtin;
+mod hear;
 mod house;
 mod pack;
 mod paint;
@@ -18,6 +19,7 @@ mod when;
 
 pub use anim::{Anim, Motion, Pose, Run};
 pub use builtin::room;
+pub use hear::Heard;
 pub use pack::{EXTENSION, MAX_PACK_BYTES, pack};
 pub use paint::{CLEAR, Image, Rgba, rgb, rgba};
 pub use plan::{Facing, MAX_COLS, MAX_ROWS, Plan, TILE, Tile};

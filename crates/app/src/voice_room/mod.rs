@@ -31,6 +31,7 @@ use saved::SavedFile;
 use scenery::{Pictures, upscale};
 pub use person::Volumes;
 pub use shared::{Choice, Shared};
+pub(crate) use walk::Walks;
 pub use watch::ScreenPicture;
 use std::{
     cell::{Cell, RefCell},
@@ -158,7 +159,10 @@ pub struct VoiceRoomUi {
     float: Option<share::Float>,
     /// The screen you watch fills the window.
     full: Option<watch::Full>,
-    walks: walk::Walks,
+    /// Who is on their way in a room you are not in.
+    walks: Walks,
+    /// Renders the next step of whoever walks.
+    next_step: Option<Task<()>>,
     /// Takes the keys while a screen or a panel about one is open, for Escape.
     keys: Option<FocusHandle>,
 }
@@ -202,6 +206,8 @@ impl View {
         let voice = self.voice.read(cx);
         let background = voice.shared.background(call);
         let here = self.room_in_view(call, cx);
+        let walks = self.walks(call, cx);
+        let now = cx.background_executor().now();
         let joined = voice.is_in_call(call);
         let remote = voice.rooms.get(&call);
         let presenters = voice.presenters(call);
@@ -210,7 +216,7 @@ impl View {
             .room_tiles(call)
             .into_iter()
             .filter_map(|(peer, tile)| {
-                let walking = self.voice_room.walks.spot(peer, cx);
+                let walking = walks.spot(peer, now);
                 let (room, tile) = match walking {
                     Some(spot) => (spot.room, spot.tile),
                     None => background.locate(tile)?,
@@ -282,7 +288,7 @@ impl View {
     /// as nobody does. Under reduced motion they only hold their mouths open.
     pub(super) fn sync_voice_room_ticker(&mut self, cx: &mut Context<Self>) {
         if self.screen != Screen::Voice {
-            self.voice_room.walks = walk::Walks::default();
+            self.voice_room.walks = Walks::default();
         }
         if !self.voice_room_animates(cx) {
             self.voice_room.ticker = None;
@@ -366,7 +372,7 @@ impl View {
             return div();
         };
         if let Some(watching) = self.watch_view(cx) {
-            self.voice_room.walks = walk::Walks::default();
+            self.voice_room.walks = Walks::default();
             return watching;
         }
         let call = call_of(id);

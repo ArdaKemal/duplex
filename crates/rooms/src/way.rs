@@ -17,6 +17,11 @@ pub struct Point {
 }
 
 impl Kind {
+    /// Someone on a tile of this background, unless it has no such tile.
+    pub fn point(self, tile: Tile) -> Option<Point> {
+        self.locate(tile).map(|(room, tile)| Point::on(room, tile))
+    }
+
     /// The points to go through in a straight line each, or none if either tile is not in
     /// this background. The doormat of the first room is a tile to come from too.
     pub fn way(self, from: Tile, to: Tile) -> Vec<Point> {
@@ -36,8 +41,21 @@ impl Kind {
     }
 }
 
+impl Point {
+    /// Someone standing or sitting on a tile of a room.
+    fn on(room: Kind, tile: Tile) -> Self {
+        let plan = &scene(room).plan;
+        let (x, y) = plan.origin(tile);
+        Self {
+            room,
+            x: x as f32,
+            y: y as f32 - f32::from(plan.lift(tile)),
+        }
+    }
+}
+
 /// The tile in front of a room's door, and the point in the door.
-fn doorway(room: Kind) -> Option<(Tile, Point)> {
+pub(crate) fn doorway(room: Kind) -> Option<(Tile, Point)> {
     let door = scene(room).door?;
     let tile = TILE as f32;
     let point = Point {
@@ -51,15 +69,8 @@ fn doorway(room: Kind) -> Option<(Tile, Point)> {
 
 fn walk(room: Kind, from: Tile, to: Tile) -> Vec<Point> {
     let plan = &scene(room).plan;
-    let point = |tile| {
-        let (x, y) = plan.origin(tile);
-        Point {
-            room,
-            x: x as f32,
-            y: y as f32 - f32::from(plan.lift(tile)),
-        }
-    };
-    path(plan, from, to).into_iter().map(point).collect()
+    let on = |tile| Point::on(room, tile);
+    path(plan, from, to).into_iter().map(on).collect()
 }
 
 /// How hard a tile is to cross. Some floor is closed off by furniture, so nothing is

@@ -220,7 +220,7 @@ impl Voice {
         shared.file.write(format(&shared.picks), cx);
         self.tell_room_picks(cx);
         // Other furniture can put people elsewhere, and there may be a screen to present at.
-        self.apply_person_volumes();
+        self.apply_person_volumes(cx);
         if choice == Choice::Background && self.is_in_call(call) {
             self.go_on_stage(cx);
         }

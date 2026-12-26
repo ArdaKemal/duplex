@@ -11,7 +11,7 @@ mod share;
 use super::*;
 pub use meter::Meter;
 pub use share::Sharing;
-use crate::voice_room::{Choice, Shared, Volumes};
+use crate::voice_room::{Choice, Shared, Volumes, Walks};
 use duplex_chat::VoiceRoom;
 use duplex_rooms::Tile;
 use duplex_sync::VoiceControl;
@@ -68,6 +68,10 @@ pub struct Voice {
     event_task: Option<Task<()>>,
     /// Where you last stood in each room, so rejoining puts you back there.
     local_tiles: HashMap<[u8; 16], Tile>,
+    /// Who is on their way in your call.
+    pub(crate) walks: Walks,
+    /// Moves the voices of whoever walks.
+    pub(crate) walking: Option<Task<()>>,
     shares: share::Shares,
 }
 
@@ -100,6 +104,8 @@ impl Voice {
             notified_peers: HashSet::new(),
             event_task: None,
             local_tiles: HashMap::new(),
+            walks: Default::default(),
+            walking: None,
             shares: Default::default(),
         }
     }
@@ -280,7 +286,7 @@ impl Voice {
         }));
 
         self.engine = Some(engine);
-        self.apply_person_volumes();
+        self.apply_person_volumes(cx);
 
         let peers = self.changes.voice_ready_peers();
         self.notified_peers.extend(peers.iter().copied());
@@ -300,6 +306,7 @@ impl Voice {
         };
         let call_bytes = active.call;
         self.leave_shares(cx);
+        self.follow(cx);
 
         self.changes.set_voice_frame_sink(None);
         self.event_task = None;
@@ -508,7 +515,7 @@ impl Voice {
             return;
         }
         self.local_tiles.insert(active.call, tile);
-        self.apply_person_volumes();
+        self.apply_person_volumes(cx);
         broadcast_voice(
             self.changes.clone(),
             self.changes.voice_ready_peers(),
@@ -637,7 +644,7 @@ impl Voice {
         }
         if targets_dirty {
             self.refresh_targets();
-            self.apply_person_volumes();
+            self.apply_person_volumes(cx);
             self.settle_shares(cx);
         }
         if !reply_peers.is_empty()
@@ -699,7 +706,7 @@ impl Voice {
         if targets_dirty {
             self.refresh_targets();
             // Whoever wanted the tile of someone who left stands there now.
-            self.apply_person_volumes();
+            self.apply_person_volumes(cx);
             self.settle_shares(cx);
         }
 

@@ -1,10 +1,9 @@
 //! Bots on their way. Peers only say which tile they are on, so every window walks everyone
 //! from the tile they were on to the new one by itself, around the furniture and through
-//! the door.
+//! the door. In your call, their voices walk with them.
 
 use super::*;
 use duplex_rooms::Point as Stop;
-use gpui::Task;
 use std::{collections::HashMap, time::Instant};
 
 /// Art pixels per second, more when it would take longer than [`LONGEST`].
@@ -15,18 +14,16 @@ const STEP: Duration = Duration::from_millis(33);
 const STRIDE: f32 = 5.;
 
 #[derive(Default)]
-pub(super) struct Walks {
+pub(crate) struct Walks {
     /// The room and background `stood` is about.
     place: Option<([u8; 16], Kind)>,
     stood: HashMap<PeerId, Tile>,
     going: HashMap<PeerId, Walk>,
-    /// Renders the next step.
-    next: Option<Task<()>>,
 }
 
 /// Where someone is on their way.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Spot {
+pub(crate) struct Spot {
     pub room: Kind,
     /// Top-left of their bot, on whole art pixels.
     pub x: f32,
@@ -35,6 +32,16 @@ pub(super) struct Spot {
     pub tile: Tile,
     pub facing: duplex_rooms::Facing,
     pub hop: u8,
+}
+
+impl Spot {
+    pub fn point(&self) -> Stop {
+        Stop {
+            room: self.room,
+            x: self.x,
+            y: self.y,
+        }
+    }
 }
 
 struct Walk {
@@ -108,8 +115,23 @@ fn length(a: Stop, b: Stop) -> f32 {
 }
 
 impl Walks {
-    pub fn spot(&self, peer: PeerId, cx: &App) -> Option<Spot> {
-        self.going.get(&peer)?.at(cx.background_executor().now())
+    pub fn spot(&self, peer: PeerId, now: Instant) -> Option<Spot> {
+        self.going.get(&peer)?.at(now)
+    }
+
+    pub fn any(&self, now: Instant) -> bool {
+        self.going.values().any(|walk| walk.at(now).is_some())
+    }
+
+    /// Everyone is where they are, and nobody on their way.
+    fn settle(&mut self, call: [u8; 16], background: Kind, tiles: &[(PeerId, Tile)]) {
+        self.place = Some((call, background));
+        self.stood = tiles.iter().copied().collect();
+        self.going.clear();
+    }
+
+    fn shows(&self, call: [u8; 16], background: Kind) -> bool {
+        self.place == Some((call, background))
     }
 
     /// Starts whoever is somewhere else than before, and forgets who arrived. Whoever is
@@ -137,41 +159,101 @@ impl Walks {
     }
 }
 
+impl Voice {
+    /// Starts whoever changed their tile in your call, and lets the sound follow them. Under
+    /// reduced motion they are there at once, and so is their voice.
+    pub(crate) fn follow(&mut self, cx: &mut Context<Self>) {
+        let Some(call) = self.active_call.map(|a| a.call) else {
+            self.walks = Walks::default();
+            self.walking = None;
+            return;
+        };
+        let background = self.shared.background(call);
+        let mut tiles = self.room_tiles(call);
+        if cx.reduce_motion() {
+            self.walks.settle(call, background, &tiles);
+            return;
+        }
+        if !self.walks.shows(call, background) {
+            let joined = self.walks.place.is_none_or(|(before, _)| before != call);
+            if joined {
+                // You come in from the doormat; the others are here already.
+                tiles.retain(|&(peer, _)| peer != self.me);
+            }
+            self.walks.settle(call, background, &tiles);
+            if joined {
+                tiles = self.room_tiles(call);
+            }
+        }
+        let now = cx.background_executor().now();
+        self.walks.update(background, &tiles, now);
+        if self.walking.is_some() || !self.shared.positional(call) || !self.walks.any(now) {
+            return;
+        }
+        self.walking = Some(cx.spawn(async move |weak, cx| {
+            loop {
+                cx.background_executor().timer(STEP).await;
+                let on = weak.update(cx, |voice, cx| {
+                    let now = cx.background_executor().now();
+                    voice.set_peer_gains(voice.person_ears(now));
+                    let on = voice.walks.any(now);
+                    if !on {
+                        voice.walking = None;
+                    }
+                    on
+                });
+                if !matches!(on, Ok(true)) {
+                    break;
+                }
+            }
+        }));
+    }
+}
+
 impl View {
+    /// Who is on their way in a room: in your call, exactly where you hear them.
+    pub(super) fn walks<'a>(&'a self, call: [u8; 16], cx: &'a App) -> &'a Walks {
+        let voice = self.voice.read(cx);
+        if voice.is_in_call(call) {
+            &voice.walks
+        } else {
+            &self.voice_room.walks
+        }
+    }
+
     /// The room you see: the one your bot is in, while it walks too.
     pub(super) fn room_in_view(&self, call: [u8; 16], cx: &App) -> Kind {
         let voice = self.voice.read(cx);
-        let walking = self.voice_room.walks.spot(self.peer, cx);
+        let now = cx.background_executor().now();
+        let walking = self.walks(call, cx).spot(self.peer, now);
         walking
             .filter(|_| voice.is_in_call(call))
             .map_or_else(|| voice.inside(call), |spot| spot.room)
     }
 
-    /// Keeps everyone walking while the room is on screen. Under reduced motion, and when
-    /// the room or its background just came up, everyone is where they are.
+    /// Keeps everyone walking on screen. Under reduced motion, and when the room or its
+    /// background just came up, everyone is where they are.
     pub(super) fn sync_walks(&mut self, call: [u8; 16], cx: &mut Context<Self>) {
         let voice = self.voice.read(cx);
         let background = voice.shared.background(call);
         let tiles = voice.room_tiles(call);
         let now = cx.background_executor().now();
-        let walks = &mut self.voice_room.walks;
-        if walks.place != Some((call, background)) || cx.reduce_motion() {
-            *walks = Walks {
-                place: Some((call, background)),
-                stood: tiles.into_iter().collect(),
-                ..Walks::default()
-            };
-            return;
+        if voice.is_in_call(call) {
+            self.voice_room.walks = Walks::default();
+            self.voice.update(cx, |voice, cx| voice.follow(cx));
+        } else if !self.voice_room.walks.shows(call, background) || cx.reduce_motion() {
+            self.voice_room.walks.settle(call, background, &tiles);
+        } else {
+            self.voice_room.walks.update(background, &tiles, now);
         }
-        walks.update(background, &tiles, now);
-        if walks.going.is_empty() || walks.next.is_some() {
+        if self.voice_room.next_step.is_some() || !self.walks(call, cx).any(now) {
             return;
         }
         let timer = cx.background_executor().timer(STEP);
-        walks.next = Some(cx.spawn(async move |weak, cx| {
+        self.voice_room.next_step = Some(cx.spawn(async move |weak, cx| {
             timer.await;
             let _ = weak.update(cx, |view, cx| {
-                view.voice_room.walks.next = None;
+                view.voice_room.next_step = None;
                 cx.notify();
             });
         }));
