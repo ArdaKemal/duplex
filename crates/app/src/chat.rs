@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::design::*;
-use chrono::{DateTime, Local};
+use jiff::{Timestamp, tz::TimeZone};
 use gpui_component::{
     menu::ContextMenuExt,
     scroll::{Scrollbar, ScrollbarAxis},
@@ -254,10 +254,11 @@ impl View {
         for m in self.messages.iter().rev() {
             let first = starts_group(previous, m.author, m.created);
             previous = Some((m.author, m.created));
-            let time = DateTime::from_timestamp(m.created, 0)
+            let time = Timestamp::from_second(m.created)
+                .ok()
                 .map(|t| {
-                    t.with_timezone(&Local)
-                        .format(if first { "%b %e, %H:%M" } else { "%H:%M" })
+                    t.to_zoned_datetime(TimeZone::system())
+                        .strftime(if first { "%b %e, %H:%M" } else { "%H:%M" })
                         .to_string()
                 })
                 .unwrap_or_default();

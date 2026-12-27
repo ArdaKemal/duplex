@@ -10,10 +10,12 @@ use std::{
 };
 
 pub fn supported(ext: &str) -> bool {
-    Img::extensions()
-        .iter()
-        .any(|x| x.eq_ignore_ascii_case(ext))
-        || ext.eq_ignore_ascii_case("pnm")
+    // GPUI lists AVIF, but is built without a decoder for it.
+    !ext.eq_ignore_ascii_case("avif")
+        && Img::extensions()
+            .iter()
+            .chain(&["pnm"])
+            .any(|x| x.eq_ignore_ascii_case(ext))
 }
 
 pub fn format(path: &Path) -> Option<String> {
@@ -102,57 +104,6 @@ pub fn load(
     })
 }
 
-fn decode_avif(path: &Path) -> anyhow::Result<raster::DynamicImage> {
-    let mut file = std::fs::File::open(path)?;
-    let decoded = avif_decode::Decoder::from_reader(&mut file)?.to_image()?;
-    let image = match decoded {
-        avif_decode::Image::Rgb8(img) => {
-            let (buf, w, h) = img.into_contiguous_buf();
-            raster::RgbImage::from_raw(w as u32, h as u32, bytemuck::cast_slice(&buf).to_vec())
-                .map(raster::DynamicImage::ImageRgb8)
-        }
-        avif_decode::Image::Rgba8(img) => {
-            let (buf, w, h) = img.into_contiguous_buf();
-            raster::RgbaImage::from_raw(w as u32, h as u32, bytemuck::cast_slice(&buf).to_vec())
-                .map(raster::DynamicImage::ImageRgba8)
-        }
-        avif_decode::Image::Gray8(img) => {
-            let (buf, w, h) = img.into_contiguous_buf();
-            raster::GrayImage::from_raw(w as u32, h as u32, bytemuck::cast_slice(&buf).to_vec())
-                .map(raster::DynamicImage::ImageLuma8)
-        }
-        avif_decode::Image::Rgb16(img) => {
-            let (buf, w, h) = img.into_contiguous_buf();
-            raster::ImageBuffer::<raster::Rgb<u16>, _>::from_raw(
-                w as u32,
-                h as u32,
-                bytemuck::cast_slice(&buf).to_vec(),
-            )
-            .map(raster::DynamicImage::ImageRgb16)
-        }
-        avif_decode::Image::Rgba16(img) => {
-            let (buf, w, h) = img.into_contiguous_buf();
-            raster::ImageBuffer::<raster::Rgba<u16>, _>::from_raw(
-                w as u32,
-                h as u32,
-                bytemuck::cast_slice(&buf).to_vec(),
-            )
-            .map(raster::DynamicImage::ImageRgba16)
-        }
-        avif_decode::Image::Gray16(img) => {
-            let (buf, w, h) = img.into_contiguous_buf();
-            raster::ImageBuffer::<raster::Luma<u16>, _>::from_raw(
-                w as u32,
-                h as u32,
-                bytemuck::cast_slice(&buf).to_vec(),
-            )
-            .map(raster::DynamicImage::ImageLuma16)
-        }
-    };
-    image.ok_or_else(|| anyhow::anyhow!("Invalid AVIF image dimensions"))
-}
-
-// GPUI guesses raster formats by magic bytes (no TGA) and does not enable AVIF decoding.
 const INLINE_WIDTH: Pixels = px(448.);
 const INLINE_HEIGHT: Pixels = px(320.);
 
@@ -169,17 +120,15 @@ fn inline_size(width: u32, height: u32) -> Size<Pixels> {
     )
 }
 
+// GPUI guesses raster formats by magic bytes, and TGA has none.
 fn display_path(store: &Store, image: &ChatImage) -> anyhow::Result<PathBuf> {
     let path = store.path(image.digest());
-    let bitmap = match image.format.as_str() {
-        "tga" => {
-            let mut reader = raster::ImageReader::open(path)?;
-            reader.set_format(raster::ImageFormat::Tga);
-            reader.decode()?
-        }
-        "avif" => decode_avif(&path)?,
-        _ => return Ok(path),
-    };
+    if image.format != "tga" {
+        return Ok(path);
+    }
+    let mut reader = raster::ImageReader::open(path)?;
+    reader.set_format(raster::ImageFormat::Tga);
+    let bitmap = reader.decode()?;
     let mut png = std::io::Cursor::new(Vec::new());
     bitmap.write_to(&mut png, raster::ImageFormat::Png)?;
     let (hash, _) = store.import_reader(png.into_inner().as_slice())?;
@@ -188,7 +137,7 @@ fn display_path(store: &Store, image: &ChatImage) -> anyhow::Result<PathBuf> {
 
 /// The format guessed from an image's own bytes, with the extension to save
 /// it under. Cached images live under their hash with no extension (and
-/// tga/avif are the PNG conversions `display_path` made), so the bytes are
+/// tga are the PNG conversions `display_path` made), so the bytes are
 /// the only place the format still is. SVG has no raster magic to guess.
 fn sniff_format(bytes: &[u8]) -> Option<(ImageFormat, &'static str)> {
     if let Ok(reader) = raster::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()
@@ -658,13 +607,14 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn supports_all_gpui_extensions_and_converts_tga() -> anyhow::Result<()> {
-        for ext in Img::extensions() {
+        for ext in Img::extensions().iter().filter(|ext| **ext != "avif") {
             assert!(supported(ext), "missing extension {ext}");
             assert!(supported(&ext.to_ascii_uppercase()));
         }
         assert!(supported("pnm"));
         assert!(!supported("txt"));
-        assert_eq!(format(Path::new("photo.AVIF")).as_deref(), Some("avif"));
+        assert_eq!(format(Path::new("photo.PNG")).as_deref(), Some("png"));
+        assert_eq!(format(Path::new("photo.AVIF")), None);
 
         let dir = std::env::temp_dir().join(format!("duplex-tga-{}", Uuid::new_v4()));
         let store = Store::new(dir.clone());

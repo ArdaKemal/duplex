@@ -12,7 +12,7 @@ mod pins;
 mod workspace;
 
 use super::project_sync::ProjectSync;
-use chrono::{DateTime, Local};
+use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
 use duplex_agent::ToolSpec;
 use duplex_chat::Chat;
 use duplex_core::{PeerId, ProjectId};
@@ -374,13 +374,18 @@ pub(super) fn short_hash(hex: &str) -> &str {
 }
 
 pub(super) fn local_tz() -> String {
-    Local::now().format("%:z").to_string()
+    ZonedDateTime::now().strftime("%:z").to_string()
 }
 
 /// Compact local timestamp without repeating the timezone offset on every row.
 pub(super) fn format_ts_short(secs: i64) -> String {
-    DateTime::from_timestamp(secs, 0)
-        .map(|dt| dt.with_timezone(&Local).format("%Y-%m-%d %H:%M:%S").to_string())
+    Timestamp::from_second(secs)
+        .ok()
+        .map(|dt| {
+            dt.to_zoned_datetime(TimeZone::system())
+                .strftime("%Y-%m-%d %H:%M:%S")
+                .to_string()
+        })
         .unwrap_or_else(|| secs.to_string())
 }
 

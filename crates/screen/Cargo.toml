@@ -7,7 +7,7 @@ license.workspace = true
 [dependencies]
 duplex-core.workspace = true
 duplex-capture.workspace = true
-anyhow = "1"
-bytes = "1"
-crossbeam-channel = "0.5"
+anyhow.workspace = true
+bytes.workspace = true
+crossbeam-channel.workspace = true
 libaom-sys = "0.18.1"

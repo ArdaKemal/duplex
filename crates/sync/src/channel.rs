@@ -42,7 +42,7 @@ fn remote_peer(connection: &Connection) -> Result<PeerId> {
 impl Node {
     /// Spawns the single reader of connection datagrams. Punch offers (at
     /// most 96 bytes) are forwarded to the punch task through `offers`; voice
-    /// frames enter the shared inbox. Exits when the connection closes.
+    /// frames go to the registered sink. Exits when the connection closes.
     pub(crate) fn spawn_datagram_demux(
         &self,
         connection: &Connection,
@@ -50,7 +50,6 @@ impl Node {
     ) {
         let connection = connection.clone();
         let changes = self.changes.clone();
-        let received = self.received.clone();
         self.runtime.spawn(Box::pin(async move {
             let Ok(peer) = remote_peer(&connection) else {
                 return;
@@ -65,9 +64,8 @@ impl Node {
                             .get(17..21)
                             .and_then(|s| <[u8; 4]>::try_from(s).ok())
                             .map(u32::from_be_bytes)
-                        && changes.push_voice_frame(peer, call, seq, bytes.slice(21..))
                     {
-                        received(Update::Voice);
+                        changes.push_voice_frame(peer, call, seq, bytes.slice(21..));
                     }
                 } else if bytes.len() <= 96
                     && let Some(offers) = &offers

@@ -8,18 +8,62 @@ use anyhow::{Context, Result, bail};
 use async_channel::Receiver;
 use duplex_governance::UserId;
 use duplex_sync::{
-    Changes, Identity, InviteCode, JoinStatus, Node, Runtime, SmolRuntime, Timer, Update,
+    AsyncTimer, AsyncUdpSocket, Changes, Identity, InviteCode, JoinStatus, Node, Runtime, Timer,
+    Update,
 };
 use futures_lite::future;
 use std::{
     fs,
+    future::Future,
+    io,
+    net::UdpSocket,
     path::{Path, PathBuf},
+    pin::Pin,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
+
+/// Lightweight multi-threaded executor for the headless replicant binary (no GPUI).
+#[derive(Debug)]
+pub struct ReplicantRuntime(Arc<async_executor::Executor<'static>>);
+
+impl ReplicantRuntime {
+    pub fn global() -> Arc<Self> {
+        static EXEC: OnceLock<Arc<ReplicantRuntime>> = OnceLock::new();
+        EXEC.get_or_init(|| {
+            let ex = Arc::new(async_executor::Executor::new());
+            let threads = std::thread::available_parallelism()
+                .map_or(2, |n| n.get().clamp(2, 4));
+            for i in 0..threads {
+                let ex = ex.clone();
+                let _ = std::thread::Builder::new()
+                    .name(format!("replicant-{i}"))
+                    .spawn(move || {
+                        futures_lite::future::block_on(ex.run(std::future::pending::<()>()));
+                    });
+            }
+            Arc::new(Self(ex))
+        })
+        .clone()
+    }
+}
+
+impl Runtime for ReplicantRuntime {
+    fn spawn(&self, task: Pin<Box<dyn Future<Output = ()> + Send>>) {
+        self.0.spawn(task).detach();
+    }
+
+    fn new_timer(&self, t: Instant) -> Pin<Box<dyn AsyncTimer>> {
+        Box::pin(Timer::at(t))
+    }
+
+    fn wrap_udp_socket(&self, socket: UdpSocket) -> io::Result<Arc<dyn AsyncUdpSocket>> {
+        duplex_sync::wrap_udp_socket(socket)
+    }
+}
 
 /// A running headless sync replicant node for a single Duplex workspace.
 pub struct Replicant {
@@ -48,7 +92,7 @@ impl Replicant {
         let my_pin = identity.fingerprint();
 
         let (tx, rx) = async_channel::bounded(128);
-        let runtime: Arc<dyn Runtime> = Arc::new(SmolRuntime);
+        let runtime: Arc<dyn Runtime> = ReplicantRuntime::global();
         let node = Node::bind_with_options(
             config.bind,
             identity,

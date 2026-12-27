@@ -36,7 +36,7 @@ impl Contents {
             .ok()
             .flatten()
             .and_then(|s| s.parse::<i64>().ok());
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let _ = db.set_local_state("last_online_at", &now.to_string());
         Ok(Self {
             snapshot: project_sync::load_project_snapshot(db)?,

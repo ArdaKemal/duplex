@@ -73,7 +73,7 @@ impl Updater {
             executor.timer(INITIAL_CHECK_DELAY).await;
             loop {
                 let wait_secs = match weak.update(cx, |this, cx| {
-                    let now = chrono::Utc::now().timestamp();
+                    let now = jiff::Timestamp::now().as_second();
                     let elapsed = this
                         .last_checked
                         .map(|ts| now.saturating_sub(ts))
@@ -147,7 +147,7 @@ impl Updater {
             let result = executor
                 .spawn(async move { duplex_update::check(&config) })
                 .await;
-            let now = chrono::Utc::now().timestamp();
+            let now = jiff::Timestamp::now().as_second();
             if result.is_ok() {
                 let _ = std::fs::create_dir_all(&data_dir);
                 let _ = std::fs::write(data_dir.join(LAST_CHECK_FILE), now.to_string());

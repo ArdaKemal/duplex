@@ -69,6 +69,7 @@ just by looking at it.
 - Use lock-free structures where they provide measurable benefits.
 - Do not introduce unsafe code without a concrete justification.
 - Do not commit unless I say you to commit.
+- Do not run macOS or Linux cross-target builds/checks on Windows (only build and test for the host Windows target).
 
 ## Project Structure
 

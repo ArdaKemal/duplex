@@ -497,6 +497,64 @@ pub fn wrap_mux_socket(router: Arc<RelayRouter>) -> io::Result<Arc<dyn AsyncUdpS
     }))
 }
 
+#[derive(Debug)]
+struct AsyncIoUdpSocket {
+    socket: Arc<Async<UdpSocket>>,
+    state: UdpSocketState,
+}
+
+/// Wraps a standard `UdpSocket` as a Quinn `AsyncUdpSocket` using `async-io`.
+pub fn wrap_udp_socket(socket: UdpSocket) -> io::Result<Arc<dyn AsyncUdpSocket>> {
+    let state = UdpSocketState::new((&socket).into())?;
+    let socket = Arc::new(Async::new(socket)?);
+    Ok(Arc::new(AsyncIoUdpSocket { socket, state }))
+}
+
+impl AsyncUdpSocket for AsyncIoUdpSocket {
+    fn create_io_poller(self: Arc<Self>) -> StdPin<Box<dyn UdpPoller>> {
+        Box::pin(MuxWritable {
+            socket: self.socket.clone(),
+            wait: self.socket.clone().writable_owned(),
+        })
+    }
+
+    fn try_send(&self, packet: &Transmit) -> io::Result<()> {
+        self.state.send(self.socket.get_ref().into(), packet)
+    }
+
+    fn poll_recv(
+        &self,
+        cx: &mut Context<'_>,
+        bufs: &mut [IoSliceMut<'_>],
+        meta: &mut [RecvMeta],
+    ) -> Poll<io::Result<usize>> {
+        loop {
+            match self.state.recv(self.socket.get_ref().into(), bufs, meta) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    ready!(self.socket.poll_readable(cx))?;
+                }
+                res => return Poll::Ready(res),
+            }
+        }
+    }
+
+    fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.socket.get_ref().local_addr()
+    }
+
+    fn max_transmit_segments(&self) -> usize {
+        self.state.max_gso_segments()
+    }
+
+    fn max_receive_segments(&self) -> usize {
+        self.state.gro_segments()
+    }
+
+    fn may_fragment(&self) -> bool {
+        self.state.may_fragment()
+    }
+}
+
 struct MuxWritable {
     socket: Arc<Async<UdpSocket>>,
     wait: WritableOwned<UdpSocket>,

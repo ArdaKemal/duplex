@@ -103,15 +103,14 @@ type FrameSink = Arc<dyn Fn(IncomingVoiceFrame) + Send + Sync>;
 #[derive(Default)]
 pub(super) struct VoiceState {
     controls: Mutex<VecDeque<IncomingVoiceControl>>,
-    frames: Mutex<VecDeque<IncomingVoiceFrame>>,
     frame_sink: RwLock<Option<FrameSink>>,
 }
 
 pub(super) type SharedVoice = Arc<VoiceState>;
 
 impl Changes {
-    /// Registers or clears a direct callback for incoming audio frames.
-    /// When set, frames are dispatched without emitting `Update::Voice`.
+    /// Registers or clears the callback for incoming audio frames. Without one, they are
+    /// dropped.
     pub fn set_voice_frame_sink(
         &self,
         sink: Option<Arc<dyn Fn(IncomingVoiceFrame) + Send + Sync>>,
@@ -123,22 +122,14 @@ impl Changes {
             .unwrap_or_else(|e| e.into_inner()) = sink;
     }
 
-    /// Routes an incoming audio frame to the registered sink, or buffers it in
-    /// the fallback inbox if no sink is set. Returns `true` when buffered so
-    /// the caller only emits `Update::Voice` on the fallback path.
+    /// Hands an incoming audio frame to the registered sink, if there is one.
     pub(super) fn push_voice_frame(
         &self,
         peer: PeerId,
         call: [u8; 16],
         seq: u32,
         payload: Bytes,
-    ) -> bool {
-        let frame = IncomingVoiceFrame {
-            peer,
-            call,
-            seq,
-            payload,
-        };
+    ) {
         let sink = self
             .voice
             .frame_sink
@@ -146,15 +137,13 @@ impl Changes {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         if let Some(sink) = sink {
-            sink(frame);
-            return false;
+            sink(IncomingVoiceFrame {
+                peer,
+                call,
+                seq,
+                payload,
+            });
         }
-        let mut frames = self.voice.frames.lock().unwrap_or_else(|e| e.into_inner());
-        if frames.len() >= MAX_INBOX {
-            frames.pop_front();
-        }
-        frames.push_back(frame);
-        true
     }
 
     pub(super) fn push_voice_control(&self, peer: PeerId, control: VoiceControl) {
@@ -173,16 +162,6 @@ impl Changes {
     pub fn take_voice_controls(&self) -> Vec<IncomingVoiceControl> {
         self.voice
             .controls
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .drain(..)
-            .collect()
-    }
-
-    /// Drains fallback-buffered audio frames, oldest first.
-    pub fn take_voice_frames(&self) -> Vec<IncomingVoiceFrame> {
-        self.voice
-            .frames
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .drain(..)

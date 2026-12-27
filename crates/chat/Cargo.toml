@@ -6,13 +6,12 @@ license.workspace = true
 
 [dependencies]
 duplex-core.workspace = true
-rusqlite = { version = "0.37", features = ["bundled", "uuid"] }
-blake3 = "1"
+rusqlite.workspace = true
+blake3.workspace = true
 duplex-storage.workspace = true
 
 [dev-dependencies]
-anyhow = "1"
-serde_json = "1"
+anyhow.workspace = true
+serde_json.workspace = true
 duplex-files.workspace = true
-duplex-governance.workspace = true
-uuid = {version = "1", features = ["serde"]}
+uuid = { workspace = true, features = ["serde"] }

@@ -72,7 +72,6 @@ pub struct Mixer {
     /// How loud the listener hears each peer; anyone missing plays as sent.
     gains: HashMap<PeerId, Ears>,
     target_delay_frames: usize,
-    speaking_threshold: f32,
     idle_timeout: Duration,
     scratch: Vec<f32>,
     decoder_factory: DecoderFactory,
@@ -95,15 +94,10 @@ impl Mixer {
             muted_peers: HashSet::new(),
             gains: HashMap::new(),
             target_delay_frames,
-            speaking_threshold: DEFAULT_SPEAKING_THRESHOLD,
             idle_timeout: DEFAULT_IDLE_TIMEOUT,
             scratch: vec![0.0; FRAME_SAMPLES],
             decoder_factory,
         }
-    }
-
-    pub fn set_speaking_threshold(&mut self, threshold: f32) {
-        self.speaking_threshold = threshold.max(0.0);
     }
 
     pub fn set_idle_timeout(&mut self, timeout: Duration) {
@@ -225,7 +219,6 @@ impl Mixer {
             ear.fill(0.0);
         }
         let frames = FRAME_SAMPLES;
-        let threshold = self.speaking_threshold;
 
         for (&peer, stream) in &mut self.streams {
             let decoded_len = match stream.jitter.pop() {
@@ -256,7 +249,7 @@ impl Mixer {
             stream.level = level;
 
             let was_speaking = stream.speaking;
-            if level >= threshold {
+            if level >= DEFAULT_SPEAKING_THRESHOLD {
                 stream.speaking = true;
                 stream.hold_ticks = SPEAKING_HOLD_TICKS;
             } else if stream.hold_ticks > 0 {

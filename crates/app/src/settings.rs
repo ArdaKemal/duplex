@@ -1660,13 +1660,13 @@ impl View {
         );
 
         let last_checked_text = last_checked
-            .and_then(|ts| chrono::DateTime::from_timestamp(ts, 0))
+            .and_then(|ts| jiff::Timestamp::from_second(ts).ok())
             .map(|dt| {
-                let local: chrono::DateTime<chrono::Local> = dt.into();
+                let local = dt.to_zoned_datetime(jiff::tz::TimeZone::system());
                 format!(
                     "{} · Last checked {}",
                     duplex_update::current_target(),
-                    local.format("%b %d, %H:%M")
+                    local.strftime("%b %d, %H:%M")
                 )
             })
             .unwrap_or_else(|| duplex_update::current_target().to_owned());

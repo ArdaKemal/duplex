@@ -10,19 +10,19 @@ duplex-storage.workspace = true
 duplex-files.workspace = true
 duplex-governance.workspace = true
 duplex-relay.workspace = true
-quinn = { version = "0.11", default-features = false, features = ["rustls-aws-lc-rs", "async-io", "runtime-smol"] }
+quinn = { version = "0.11", default-features = false, features = ["rustls-aws-lc-rs", "async-io"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs"] }
-aws-lc-rs = "1"
-bytes = "1"
-anyhow = "1"
-async-channel = "2"
-async-net = "2"
-futures-lite = "2"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-blake3 = "1"
+aws-lc-rs.workspace = true
+bytes.workspace = true
+anyhow.workspace = true
+async-channel.workspace = true
+async-net.workspace = true
+futures-lite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+blake3.workspace = true
 event-listener = "5"
-async-io = "2"
+async-io.workspace = true
 ice = { package = "is", version = "0.12.1" }
 yrs = { version = "0.28", features = ["sync"] }
 postcard = { version = "1", default-features = false, features = ["alloc"] }

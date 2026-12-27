@@ -821,10 +821,11 @@ impl View {
                 let key = pk.peer_id().0.as_u128() as u64;
                 let group = SharedString::from(format!("device-row-{key}"));
                 let name = dev.name.clone();
-                let linked = chrono::DateTime::from_timestamp(dev.linked_at, 0)
+                let linked = jiff::Timestamp::from_second(dev.linked_at)
+                    .ok()
                     .map(|date| {
-                        date.with_timezone(&chrono::Local)
-                            .format("Linked %b %-d, %Y")
+                        date.to_zoned_datetime(jiff::tz::TimeZone::system())
+                            .strftime("Linked %b %-d, %Y")
                             .to_string()
                     })
                     .unwrap_or_else(|| pk.short_id());

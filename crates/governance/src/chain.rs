@@ -471,15 +471,6 @@ impl WorkspaceState {
             .is_some_and(MemberInfo::is_replicant)
     }
 
-    pub fn active_device_count(&self) -> usize {
-        self.members
-            .values()
-            .filter(|m| m.active)
-            .flat_map(|m| m.devices.values())
-            .filter(|d| d.active)
-            .count()
-    }
-
     /// All active device pins across all active workspace members.
     pub fn active_device_pins(&self) -> Vec<blake3::Hash> {
         self.members

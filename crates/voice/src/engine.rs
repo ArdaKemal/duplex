@@ -140,8 +140,6 @@ pub struct VoiceEngine {
     control_tx: Sender<Command>,
     inbound_tx: Sender<InboundPacket>,
     event_rx: Receiver<VoiceEvent>,
-    muted: Arc<AtomicBool>,
-    deafened: Arc<AtomicBool>,
     input_gain: Arc<AtomicU32>,
     noise_suppression: Arc<AtomicBool>,
     vad_threshold: Arc<AtomicU32>,
@@ -162,8 +160,6 @@ impl VoiceEngine {
         let (inbound_tx, inbound_rx) = bounded(INBOUND_CHANNEL_CAPACITY);
         let (event_tx, event_rx) = bounded(EVENT_CHANNEL_CAPACITY);
 
-        let muted = Arc::new(AtomicBool::new(config.muted));
-        let deafened = Arc::new(AtomicBool::new(config.deafened));
         let input_gain = Arc::new(AtomicU32::new(sanitize_gain(config.input_gain).to_bits()));
         let noise_suppression = Arc::new(AtomicBool::new(config.noise_suppression));
         let vad_threshold = Arc::new(AtomicU32::new(
@@ -199,8 +195,6 @@ impl VoiceEngine {
             control_tx,
             inbound_tx,
             event_rx,
-            muted,
-            deafened,
             input_gain,
             noise_suppression,
             vad_threshold,
@@ -223,21 +217,11 @@ impl VoiceEngine {
     }
 
     pub fn set_muted(&self, muted: bool) {
-        self.muted.store(muted, Ordering::Release);
         let _ = self.control_tx.try_send(Command::SetMuted(muted));
     }
 
-    pub fn is_muted(&self) -> bool {
-        self.muted.load(Ordering::Acquire)
-    }
-
     pub fn set_deafened(&self, deafened: bool) {
-        self.deafened.store(deafened, Ordering::Release);
         let _ = self.control_tx.try_send(Command::SetDeafened(deafened));
-    }
-
-    pub fn is_deafened(&self) -> bool {
-        self.deafened.load(Ordering::Acquire)
     }
 
     pub fn set_peer_muted(&self, peer: PeerId, muted: bool) {

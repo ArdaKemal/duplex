@@ -2,9 +2,9 @@ use anyhow::Result;
 use duplex_chat::{Attachment, Chat};
 use duplex_governance::Role;
 use duplex_relay::RelayServer;
-use duplex_replicant::{MirrorPolicy, Replicant, ReplicantConfig};
+use duplex_replicant::{MirrorPolicy, Replicant, ReplicantConfig, ReplicantRuntime};
 use duplex_storage::WorkspaceStore;
-use duplex_sync::{Identity, InviteCode, JoinStatus, Node, Runtime, SmolRuntime, Update};
+use duplex_sync::{Identity, InviteCode, JoinStatus, Node, Runtime, Update};
 use std::{
     fs,
     sync::Arc,
@@ -45,7 +45,7 @@ fn start_relay(rt: Arc<dyn Runtime>) -> Result<String> {
 fn offline_peer_receives_messages_and_blobs_via_replicant() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let dir = tmp.path();
-    let rt: Arc<dyn Runtime> = Arc::new(SmolRuntime);
+    let rt: Arc<dyn Runtime> = ReplicantRuntime::global();
     let relay_addr = start_relay(rt.clone())?;
 
     // 1. Start Owner Alice.
@@ -319,7 +319,7 @@ fn mirror_policy_respects_limits_and_prunes_unreferenced_blobs() -> Result<()> {
     chat.send(chan, "with attachment", None, std::slice::from_ref(&kept))?;
     assert!(store.files.contains(kept_hash, kept_size));
 
-    let rt: Arc<dyn Runtime> = Arc::new(SmolRuntime);
+    let rt: Arc<dyn Runtime> = ReplicantRuntime::global();
     let id = Identity::load(&tmp.path().join("id.key"))?;
     let node = Node::bind_with_options(
         "127.0.0.1:0".parse()?,

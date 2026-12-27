@@ -7,45 +7,6 @@ pub const FRAME_DURATION_MS: u32 = 20;
 /// Number of mono samples per 20 ms frame at 48 kHz.
 pub const FRAME_SAMPLES: usize = (INTERNAL_SAMPLE_RATE * FRAME_DURATION_MS / 1000) as usize;
 
-/// Downmixes interleaved multi-channel PCM into mono samples appended to `out`.
-pub fn downmix_to_mono(input: &[f32], channels: usize, out: &mut Vec<f32>) {
-    match channels {
-        0 => {}
-        1 => out.extend_from_slice(input),
-        _ => {
-            let inv = 1.0 / channels as f32;
-            let frames = input.len() / channels;
-            out.reserve(frames);
-            for frame in input.chunks_exact(channels) {
-                let mut sum = 0.0f32;
-                for &sample in frame {
-                    sum += sample;
-                }
-                out.push(sum * inv);
-            }
-        }
-    }
-}
-
-/// Upmixes mono PCM into interleaved multi-channel PCM written into `out`.
-///
-/// Writes `min(mono.len(), out.len() / channels)` frames and returns the
-/// number of mono frames consumed.
-pub fn upmix_from_mono(mono: &[f32], channels: usize, out: &mut [f32]) -> usize {
-    if channels == 0 {
-        return 0;
-    }
-    let frames = mono.len().min(out.len() / channels);
-    if channels == 1 {
-        out[..frames].copy_from_slice(&mono[..frames]);
-    } else {
-        for (src, dst) in mono[..frames].iter().zip(out.chunks_exact_mut(channels)) {
-            dst.fill(*src);
-        }
-    }
-    frames
-}
-
 /// Streaming mono linear resampler with continuity across chunk boundaries.
 #[derive(Debug, Clone)]
 pub struct Resampler {
@@ -75,10 +36,6 @@ impl Resampler {
 
     pub fn out_rate(&self) -> u32 {
         self.out_rate
-    }
-
-    pub fn is_passthrough(&self) -> bool {
-        self.in_rate == self.out_rate
     }
 
     pub fn reset(&mut self) {
@@ -232,21 +189,5 @@ mod tests {
         let mut out = Vec::new();
         r.process(&input, &mut out);
         assert_eq!(out, input);
-    }
-
-    #[test]
-    fn downmix_and_upmix() {
-        let stereo = vec![0.2, 0.6, -0.4, 0.0, 1.0, -1.0];
-        let mut mono = Vec::new();
-        downmix_to_mono(&stereo, 2, &mut mono);
-        assert_eq!(mono.len(), 3);
-        assert!((mono[0] - 0.4).abs() < 1e-6);
-        assert!((mono[1] - (-0.2)).abs() < 1e-6);
-        assert!((mono[2] - 0.0).abs() < 1e-6);
-
-        let mut back = vec![0.0; 6];
-        let consumed = upmix_from_mono(&mono, 2, &mut back);
-        assert_eq!(consumed, 3);
-        assert_eq!(back, vec![0.4, 0.4, -0.2, -0.2, 0.0, 0.0]);
     }
 }

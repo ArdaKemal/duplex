@@ -119,8 +119,7 @@ fn voice_control_and_frames_arrive_on_their_channels() -> Result<()> {
         bob_voice_updates.load(Ordering::SeqCst)
     );
 
-    // Direct frame sink path: frames bypass the fallback queue and must NOT
-    // trigger Update::Voice.
+    // Frames go straight to the sink and must NOT trigger Update::Voice.
     let sink_frames: Arc<Mutex<Vec<IncomingVoiceFrame>>> = Arc::new(Mutex::new(Vec::new()));
     let sink_frames_clone = sink_frames.clone();
     b.changes()
@@ -133,7 +132,7 @@ fn voice_control_and_frames_arrive_on_their_channels() -> Result<()> {
         wait_until(Duration::from_secs(8), || {
             !sink_frames.lock().unwrap().is_empty()
         }),
-        "voice frame never reached direct sink"
+        "voice frame never reached the sink"
     );
     let frames = sink_frames.lock().unwrap().clone();
     assert_eq!(frames.len(), 1);
@@ -144,35 +143,7 @@ fn voice_control_and_frames_arrive_on_their_channels() -> Result<()> {
     assert_eq!(
         bob_voice_updates.load(Ordering::SeqCst),
         updates_before_sink_frame,
-        "Update::Voice must not fire when a frame sink is registered"
-    );
-    assert!(b.changes().take_voice_frames().is_empty());
-
-    // Fallback inbox path: clearing the sink buffers frames and fires Update::Voice.
-    b.changes().set_voice_frame_sink(None);
-    let updates_before_fallback = bob_voice_updates.load(Ordering::SeqCst);
-    a.changes()
-        .send_voice_frame(bob_id, call, 42, b"opus fallback")?;
-    let mut fallback_frame = None;
-    assert!(
-        wait_until(Duration::from_secs(8), || {
-            for frame in b.changes().take_voice_frames() {
-                fallback_frame = Some(frame);
-            }
-            fallback_frame.is_some()
-        }),
-        "voice frame never reached fallback queue"
-    );
-    let frame = fallback_frame.unwrap();
-    assert_eq!(frame.peer, alice_id);
-    assert_eq!(frame.call, call);
-    assert_eq!(frame.seq, 42);
-    assert_eq!(frame.payload.as_ref(), b"opus fallback");
-    assert!(
-        wait_until(Duration::from_secs(2), || {
-            bob_voice_updates.load(Ordering::SeqCst) > updates_before_fallback
-        }),
-        "Update::Voice must fire on the fallback queue path"
+        "Update::Voice must not fire for audio frames"
     );
 
     // A frame larger than the negotiated datagram size must be refused

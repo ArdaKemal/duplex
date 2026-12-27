@@ -333,7 +333,7 @@ impl View {
         self.voice.update(cx, |voice, cx| voice.stop_watching(cx));
         // Whatever uses the database right now is not worth waiting for.
         if let Some(db) = self.db.try_lock() {
-            let now = chrono::Utc::now().timestamp();
+            let now = jiff::Timestamp::now().as_second();
             let _ = db.set_local_state("last_online_at", &now.to_string());
         }
         self.worker.update(cx, |worker, cx| worker.detach(cx));

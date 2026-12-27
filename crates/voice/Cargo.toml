@@ -6,11 +6,11 @@ license.workspace = true
 
 [dependencies]
 duplex-core.workspace = true
-anyhow = "1"
-bytes = "1"
+anyhow.workspace = true
+bytes.workspace = true
 # On Linux, PipeWire when it is running, else ALSA, which cpal always builds.
 cpal = { version = "0.18", features = ["pipewire"] }
-crossbeam-channel = "0.5"
+crossbeam-channel.workspace = true
 nnnoiseless = { version = "0.5.2", default-features = false }
 opus = "0.4"
 ringbuf = "0.5"

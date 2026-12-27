@@ -35,7 +35,7 @@ impl Runtime for GpuiRuntime {
         Box::pin(duplex_sync::Timer::at(t))
     }
     fn wrap_udp_socket(&self, socket: UdpSocket) -> io::Result<Arc<dyn AsyncUdpSocket>> {
-        duplex_sync::SmolRuntime.wrap_udp_socket(socket)
+        duplex_sync::wrap_udp_socket(socket)
     }
 }
 

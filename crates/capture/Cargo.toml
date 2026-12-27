@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-anyhow = "1"
+anyhow.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
@@ -27,12 +27,12 @@ windows = { version = "0.62", features = [
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 dispatch2 = "0.3"
-objc2 = "0.6"
+objc2.workspace = true
 objc2-core-foundation = "0.3"
 objc2-core-graphics = "0.3"
 objc2-core-media = "0.3"
 objc2-core-video = "0.3"
-objc2-foundation = "0.3"
+objc2-foundation.workspace = true
 objc2-screen-capture-kit = "0.3"
 
 [target.'cfg(target_os = "linux")'.dependencies]

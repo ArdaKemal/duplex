@@ -23,7 +23,7 @@ impl Runtime for ThreadRuntime {
     }
 
     fn wrap_udp_socket(&self, socket: UdpSocket) -> io::Result<Arc<dyn AsyncUdpSocket>> {
-        quinn::SmolRuntime.wrap_udp_socket(socket)
+        duplex_sync::wrap_udp_socket(socket)
     }
 }
 

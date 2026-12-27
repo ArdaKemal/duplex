@@ -1,3 +1,6 @@
+#[cfg(test)]
+extern crate self as duplex_sync;
+
 mod channel;
 mod document;
 mod governance;
@@ -28,7 +31,8 @@ pub use duplex_storage::PendingJoinRequest;
 pub use governance::{JoinStatus, PendingLinkRequest};
 pub use live::{IncomingEdit, LiveEdit, PeerActivity};
 pub use screen::{IncomingScreenFrame, ScreenOut, ScreenOutEvent};
-pub use quinn::{AsyncTimer, AsyncUdpSocket, Runtime, SmolRuntime};
+pub use quinn::{AsyncTimer, AsyncUdpSocket, Runtime};
+pub use relay_socket::wrap_udp_socket;
 pub use tls::{Identity, Pin};
 pub use transfer::Progress;
 pub use typing::typing_topic;

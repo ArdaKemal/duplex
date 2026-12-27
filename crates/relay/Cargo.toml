@@ -5,9 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-anyhow = "1"
-async-io = "2"
-async-net = "2"
-aws-lc-rs = "1"
-futures-lite = "2"
-stun-types = "2.0.5"
+anyhow.workspace = true
+async-io.workspace = true
+async-net.workspace = true
+aws-lc-rs.workspace = true
+futures-lite.workspace = true

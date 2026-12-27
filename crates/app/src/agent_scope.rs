@@ -7,15 +7,15 @@
 //! on demand via the optional `project` tool parameter.
 
 use crate::agent_tools::Scope;
-use chrono::{DateTime, Local, Utc};
+use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
 
 /// Maximum number of active-project file paths inlined directly into the prompt.
 const INLINE_FILE_LIMIT: usize = 20;
 
 /// Builds a concise system prompt for the snapshotted workspace.
 pub fn system_prompt(scope: &Scope) -> String {
-    let local = Local::now();
-    let unix = Utc::now().timestamp();
+    let local = ZonedDateTime::now();
+    let unix = local.timestamp().as_second();
     let online = scope.peers.iter().filter(|p| p.online).count();
 
     let mut prompt = format!(
@@ -25,15 +25,16 @@ pub fn system_prompt(scope: &Scope) -> String {
          Pass `project` to file tools to inspect another project. Never guess missing facts.\n\
          Now: {} ({}), unix={unix}\n\
          Workspace: {} | Peers: {online}/{} online | last_seen_seq: {}",
-        local.format("%Y-%m-%d %H:%M:%S %:z"),
-        local.format("%A"),
+        local.strftime("%Y-%m-%d %H:%M:%S %:z"),
+        local.strftime("%A"),
         scope.workspace_name,
         scope.peers.len(),
         scope.last_seen_seq,
     );
     if let Some(ts) = scope.last_online_at {
-        let formatted = DateTime::from_timestamp(ts, 0)
-            .map(|dt| dt.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string())
+        let formatted = Timestamp::from_second(ts)
+            .ok()
+            .map(|dt| dt.to_zoned_datetime(TimeZone::system()).strftime("%Y-%m-%d %H:%M").to_string())
             .unwrap_or_else(|| ts.to_string());
         prompt.push_str(&format!(" | last_online: {formatted} (unix={ts})"));
     }
