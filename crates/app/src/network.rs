@@ -51,6 +51,12 @@ impl Connection {
     pub async fn close(self) {
         self.node.clone().shutdown().await;
     }
+
+    /// Stops everything that goes on in the background, but keeps what is known.
+    #[cfg(test)]
+    pub fn stop(&self) {
+        self._lifetime.close();
+    }
 }
 
 pub fn start(

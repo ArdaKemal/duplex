@@ -5,6 +5,16 @@ use ::core::prelude::v1::test;
 use duplex_chat::PinItem;
 use std::{fs, path::Path};
 
+/// Loads a workspace that nobody can reach. The timers of its connection would outlive the
+/// test, and hold up the thread that all sockets share.
+pub(super) fn load(app: &TestAppContext, folder: &Path, id: Uuid) -> storage::Loaded {
+    let data = storage::load(folder, Some(id), app.background_executor.clone())
+        .unwrap()
+        .unwrap();
+    data.start.connection.as_ref().unwrap().stop();
+    data
+}
+
 /// A window with the workspace that `fill` leaves behind.
 pub(super) fn open<'a>(
     app: &'a mut TestAppContext,
@@ -19,9 +29,7 @@ pub(super) fn open<'a>(
     let mut db = Chat::open(folder.join(DATABASE)).unwrap();
     fill(&mut db);
     drop(db);
-    let data = storage::load(&folder, Some(id), app.background_executor.clone())
-        .unwrap()
-        .unwrap();
+    let data = load(app, &folder, id);
     let mut view = None;
     let (_, window) = app.add_window_view(|window, cx| {
         let host = cx.new(|cx| {

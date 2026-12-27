@@ -130,9 +130,7 @@ fn directory_and_sidebar_share_the_profile_without_overlapping_actions(app: &mut
         design::apply_theme(None, dir.path(), None, None, cx);
     });
     let (folder, id) = storage::create(dir.path(), "Atria Sense", "Kemal").unwrap();
-    let data = storage::load(&folder, Some(id), app.background_executor.clone())
-        .unwrap()
-        .unwrap();
+    let data = pin_tests::load(app, &folder, id);
     let mut view = None;
     let (_, window) = app.add_window_view(|window, cx| {
         let host = cx.new(|cx| {
@@ -276,9 +274,7 @@ fn wide_csv_table_scrolls_sideways_in_the_inspector(app: &mut TestAppContext) {
         design::apply_theme(None, dir.path(), None, None, cx);
     });
     let (folder, id) = storage::create(dir.path(), "Atria Sense", "Kemal").unwrap();
-    let data = storage::load(&folder, Some(id), app.background_executor.clone())
-        .unwrap()
-        .unwrap();
+    let data = pin_tests::load(app, &folder, id);
     let mut view = None;
     let (_, window) = app.add_window_view(|window, cx| {
         let host = cx.new(|cx| {
@@ -364,9 +360,7 @@ fn agent_reply_overflow(app: &mut TestAppContext, reply: &str) -> Pixels {
     let (folder, id) = storage::create(dir.path(), "Atria Sense", "Kemal").unwrap();
     let history = serde_json::json!({ "workspace": [{ "kind": "Agent", "body": reply }] });
     fs::write(dir.path().join(format!("agent-history-{id}.json")), history.to_string()).unwrap();
-    let data = storage::load(&folder, Some(id), app.background_executor.clone())
-        .unwrap()
-        .unwrap();
+    let data = pin_tests::load(app, &folder, id);
     let mut view = None;
     let (_, window) = app.add_window_view(|window, cx| {
         let host = cx.new(|cx| {
@@ -416,9 +410,7 @@ fn last_chat_message_clears_the_composer(app: &mut TestAppContext) {
         db.send(channel, "dağ", None, &[]).unwrap();
     }
     drop(db);
-    let data = storage::load(&folder, Some(id), app.background_executor.clone())
-        .unwrap()
-        .unwrap();
+    let data = pin_tests::load(app, &folder, id);
     let mut view = None;
     let (_, window) = app.add_window_view(|window, cx| {
         let host = cx.new(|cx| {
@@ -499,9 +491,7 @@ fn a_file_left_open_does_not_keep_you_in_its_project(app: &mut TestAppContext) {
     };
     let (alpha, beta) = (find(&db, "Alpha"), find(&db, "Beta"));
     drop(db);
-    let data = storage::load(&folder, Some(id), app.background_executor.clone())
-        .unwrap()
-        .unwrap();
+    let data = pin_tests::load(app, &folder, id);
     let mut view = None;
     let (_, window) = app.add_window_view(|window, cx| {
         let host = cx.new(|cx| {
@@ -567,9 +557,7 @@ fn renaming_a_file_moves_it_on_disk_and_in_the_editor(app: &mut TestAppContext) 
         db.record_local_file(project, path, hash, size, modified, false).unwrap();
     }
     drop(db);
-    let data = storage::load(&folder, Some(id), app.background_executor.clone())
-        .unwrap()
-        .unwrap();
+    let data = pin_tests::load(app, &folder, id);
     let mut view = None;
     let (_, window) = app.add_window_view(|window, cx| {
         let host = cx.new(|cx| {
