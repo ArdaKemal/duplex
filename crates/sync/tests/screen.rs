@@ -31,7 +31,7 @@ fn slow_link(to: SocketAddr, bits: usize) -> Result<SocketAddr> {
     let dialer: Arc<Mutex<Option<SocketAddr>>> = Arc::default();
     let from = dialer.clone();
     let queued = Arc::new(AtomicUsize::new(0));
-    let (send, packets) = mpsc::channel::<Vec<u8>>();
+    let (send, packets) = mpsc::channel::<(Instant, Vec<u8>)>();
     let waiting = queued.clone();
     std::thread::spawn(move || {
         let mut buf = [0; 2048];
@@ -43,7 +43,7 @@ fn slow_link(to: SocketAddr, bits: usize) -> Result<SocketAddr> {
             *from.lock().unwrap() = Some(addr);
             if waiting.load(Ordering::SeqCst) + n <= 64 * 1024 {
                 waiting.fetch_add(n, Ordering::SeqCst);
-                if send.send(buf[..n].to_vec()).is_err() {
+                if send.send((Instant::now(), buf[..n].to_vec())).is_err() {
                     return;
                 }
             }
@@ -51,8 +51,9 @@ fn slow_link(to: SocketAddr, bits: usize) -> Result<SocketAddr> {
     });
     std::thread::spawn(move || {
         let mut free = Instant::now();
-        for packet in packets {
-            free = free.max(Instant::now())
+        for (arrived, packet) in packets {
+            // Not from now on: sleeping too long, as busy machines do, must not slow the link.
+            free = free.max(arrived)
                 + Duration::from_secs_f64(packet.len() as f64 * 8. / bits as f64);
             std::thread::sleep(free.saturating_duration_since(Instant::now()));
             queued.fetch_sub(packet.len(), Ordering::SeqCst);
