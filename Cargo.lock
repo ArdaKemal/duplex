@@ -1635,7 +1635,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "duplex-agent"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "serde_json",
@@ -1644,7 +1644,7 @@ dependencies = [
 
 [[package]]
 name = "duplex-app"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -1678,7 +1678,7 @@ dependencies = [
 
 [[package]]
 name = "duplex-capture"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "ashpd 0.13.13",
@@ -1698,7 +1698,7 @@ dependencies = [
 
 [[package]]
 name = "duplex-chat"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1712,14 +1712,14 @@ dependencies = [
 
 [[package]]
 name = "duplex-core"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "uuid",
 ]
 
 [[package]]
 name = "duplex-creature"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "png",
@@ -1727,7 +1727,7 @@ dependencies = [
 
 [[package]]
 name = "duplex-files"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1744,7 +1744,7 @@ dependencies = [
 
 [[package]]
 name = "duplex-governance"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "aws-lc-rs",
  "base64",
@@ -1758,7 +1758,7 @@ dependencies = [
 
 [[package]]
 name = "duplex-relay"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-io",
@@ -1769,7 +1769,7 @@ dependencies = [
 
 [[package]]
 name = "duplex-replicant"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -1786,7 +1786,7 @@ dependencies = [
 
 [[package]]
 name = "duplex-rooms"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1799,7 +1799,7 @@ dependencies = [
 
 [[package]]
 name = "duplex-screen"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1811,7 +1811,7 @@ dependencies = [
 
 [[package]]
 name = "duplex-storage"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1827,7 +1827,7 @@ dependencies = [
 
 [[package]]
 name = "duplex-sync"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -1855,7 +1855,7 @@ dependencies = [
 
 [[package]]
 name = "duplex-update"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -1872,7 +1872,7 @@ dependencies = [
 
 [[package]]
 name = "duplex-voice"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "bytes",
