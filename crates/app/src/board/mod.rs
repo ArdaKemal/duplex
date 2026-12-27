@@ -36,6 +36,7 @@ pub struct BoardUi {
     pub creating_file: Option<(ProjectId, Entity<InputState>, Subscription)>,
     pub editing_file: Option<(ProjectId, String, Entity<InputState>, Subscription)>,
     pub active_category: Option<FileCategory>,
+    keys: Option<FocusHandle>,
     graph: GraphUi,
     rows: RowCache,
 }
@@ -434,6 +435,19 @@ impl View {
         cx.notify();
     }
 
+    /// Has the board hear the keys that no text field takes.
+    pub fn take_board_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let keys = self.board_ui.keys.get_or_insert_with(|| cx.focus_handle());
+        window.focus(keys, cx);
+    }
+
+    fn board_clicked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A text field that was clicked has the keys by now.
+        if !window.default_prevented() {
+            self.take_board_keys(window, cx);
+        }
+    }
+
     pub fn commit_edit_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((project, path, input, _)) = self.board_ui.editing_file.take() else {
             return;
@@ -442,6 +456,7 @@ impl View {
         if !name.is_empty() {
             self.rename_project_file(project, path, &name, window, cx);
         }
+        self.take_board_keys(window, cx);
         cx.notify();
     }
 
@@ -723,6 +738,12 @@ impl View {
                 .absolute()
                 .inset_0(),
             )
+            .children(
+                self.board_ui
+                    .keys
+                    .as_ref()
+                    .map(|keys| div().absolute().size_0().track_focus(keys)),
+            )
             .when_some(layout.l0, |d, w| {
                 let is_last = layout.l1.is_none() && layout.l2.is_none();
                 d.child(self.l0_pane(w, is_last, cx))
@@ -829,7 +850,8 @@ impl View {
             .map(|d| if fill { d.flex_1() } else { d.flex_none().w(px(width)) })
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|v, _, _, cx| {
+                cx.listener(|v, _, w, cx| {
+                    v.board_clicked(w, cx);
                     if v.panes.active != Pane::L0 {
                         v.panes.active = Pane::L0;
                         cx.notify();
@@ -866,7 +888,8 @@ impl View {
             })
             .bg(bg)
             .map(|d| if fill { d.flex_1() } else { d.flex_none().w(px(width)) })
-            .on_any_mouse_down(cx.listener(|v, _, _, cx| {
+            .on_any_mouse_down(cx.listener(|v, _, w, cx| {
+                v.board_clicked(w, cx);
                 if v.panes.active != Pane::L1 {
                     v.panes.active = Pane::L1;
                     cx.notify();

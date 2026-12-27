@@ -137,6 +137,9 @@ pub(crate) struct Heads {
     /// Changes that were turned down here. They stay known, because their authors have not
     /// agreed yet, but nobody is asked about them again.
     dismissed: Clock,
+    /// The part of `gone` that nobody is meant to keep a copy of.
+    #[serde(default)]
+    removed: Clock,
 }
 
 impl Heads {
@@ -210,6 +213,17 @@ impl Heads {
         self.open.retain_mut(|v| v.outlives(clock));
         self.gone.merge(clock);
         true
+    }
+
+    /// Notes that a deletion was meant for every disk.
+    pub fn remove(&mut self, clock: &Clock) {
+        self.removed.merge(clock);
+    }
+
+    /// Whether a copy of the version that `clock` belongs to has to go. A copy of an unknown
+    /// version never does.
+    pub fn removes(&self, clock: &Clock) -> bool {
+        self.open.is_empty() && self.removed.includes(clock)
     }
 
     /// Settles for the current version, until someone comes up with yet another one.

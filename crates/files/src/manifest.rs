@@ -1,4 +1,4 @@
-use crate::{IgnoreRules, Store, copy_hashed, temp_in};
+use crate::{IgnoreRules, Store, Trashed, copy_hashed, temp_in};
 use anyhow::{Context, Result, bail, ensure};
 use blake3::Hash;
 use std::{
@@ -182,6 +182,15 @@ pub(super) fn check_conflict(dest: &Path, incoming_hash: Option<Hash>, base_hash
     }
 }
 
+/// The folder that `dest` goes into, created as needed. A missing `root` is not: with only the
+/// new file in it, everything else in the project would look deleted.
+fn parent_in<'a>(root: &Path, dest: &'a Path) -> Result<&'a Path> {
+    ensure!(root.is_dir(), "Project folder is missing");
+    let parent = dest.parent().context("Missing parent directory")?;
+    fs::create_dir_all(parent)?;
+    Ok(parent)
+}
+
 /// Atomically writes `bytes` to `root/rel`, verifying BLAKE3 integrity and refusing
 /// silent overwrites when an existing file's hash differs from `base_hash`.
 /// Pass `force = true` only for an explicitly requested unconditional replacement.
@@ -203,8 +212,7 @@ pub fn apply_atomic_bytes(
     {
         return Ok(outcome);
     }
-    let parent = dest.parent().context("Missing parent directory")?;
-    fs::create_dir_all(parent)?;
+    let parent = parent_in(root, &dest)?;
     let mut tmp = temp_in(parent)?;
     tmp.as_file_mut().write_all(bytes)?;
     tmp.as_file().sync_all()?;
@@ -228,8 +236,7 @@ pub fn apply_atomic_from_store(
     {
         return Ok(outcome);
     }
-    let parent = dest.parent().context("Missing parent directory")?;
-    fs::create_dir_all(parent)?;
+    let parent = parent_in(root, &dest)?;
     let mut tmp = temp_in(parent)?;
     let source = store.open(expected_hash, expected_size)?;
     ensure!(
@@ -240,24 +247,65 @@ pub fn apply_atomic_from_store(
     crate::commit::install(tmp, &dest, expected_hash, base_hash, force)
 }
 
-/// Removes `root/rel` only if it still matches `base_hash` (unless `force` is true).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeleteOutcome {
+    /// It can be brought back, unless that was not wanted.
+    Deleted(Option<Trashed>),
+    /// There is no file to delete here.
+    Missing,
+    /// It does not match the base, so it was left alone.
+    Edited,
+    /// No recycle bin would take it, so it was left alone.
+    NoTrash,
+}
+
+/// Moves `root/rel` to the recycle bin if it still matches `base_hash`, and removes the folders
+/// that this leaves empty. Only if it is `permanent` does it go without a recycle bin.
 pub fn delete_atomic(
     root: &Path,
     rel: &str,
     base_hash: Option<Hash>,
-    force: bool,
-) -> Result<ApplyOutcome> {
+    permanent: bool,
+) -> Result<DeleteOutcome> {
     let dest = safe_join(root, rel)?;
-    if !dest.exists() {
-        return Ok(ApplyOutcome::AlreadyCurrent);
+    if !dest.try_exists()? {
+        return Ok(DeleteOutcome::Missing);
     }
-    if !force
-        && let Some(outcome) = check_conflict(&dest, None, base_hash)?
-    {
-        return Ok(outcome);
+    if check_conflict(&dest, None, base_hash)?.is_some() {
+        return Ok(DeleteOutcome::Edited);
     }
-    fs::remove_file(&dest)?;
-    Ok(ApplyOutcome::Applied)
+    let trashed = if permanent {
+        fs::remove_file(&dest)?;
+        None
+    } else {
+        let trashed = crate::trash::trash(&dest)?;
+        if trashed.is_none() {
+            return Ok(DeleteOutcome::NoTrash);
+        }
+        trashed
+    };
+    remove_empty_folders(root, &dest);
+    Ok(DeleteOutcome::Deleted(trashed))
+}
+
+/// Brings a deleted file back to `root/rel`, never replacing another file.
+pub fn restore_atomic(root: &Path, rel: &str, trashed: &Trashed) -> Result<()> {
+    let dest = safe_join(root, rel)?;
+    parent_in(root, &dest)?;
+    let restored = trashed.restore(&dest);
+    if restored.is_err() {
+        remove_empty_folders(root, &dest);
+    }
+    restored
+}
+
+/// Removes the folders in `root` that `path` was the last thing in.
+fn remove_empty_folders(root: &Path, path: &Path) {
+    let mut folder = path.parent();
+    // Stops at the first folder that still has something in it.
+    while let Some(dir) = folder.filter(|dir| *dir != root && fs::remove_dir(dir).is_ok()) {
+        folder = dir.parent();
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -295,11 +343,7 @@ pub fn rename_atomic(root: &Path, from: &str, to: &str) -> Result<RenameOutcome>
     }
     fs::create_dir_all(dest.parent().context("Missing parent directory")?)?;
     fs::rename(&source, &dest)?;
-    let mut folder = source.parent();
-    // Stops at the first folder that still has something in it.
-    while let Some(dir) = folder.filter(|dir| *dir != root && fs::remove_dir(dir).is_ok()) {
-        folder = dir.parent();
-    }
+    remove_empty_folders(root, &source);
     Ok(RenameOutcome::Renamed)
 }
 

@@ -1816,6 +1816,8 @@ dependencies = [
  "globset",
  "libc",
  "notify",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
  "rustix",
  "tempfile",
  "windows-sys 0.61.2",

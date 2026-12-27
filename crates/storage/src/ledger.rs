@@ -4,7 +4,9 @@
 use super::versions::{Clock, Heads, Version};
 use super::{Error, ProjectFileRecord, Result};
 use duplex_core::{PeerId, Uuid};
-use duplex_files::{Hash, RenameOutcome, normalize_rel_path, rename_atomic};
+use duplex_files::{
+    DeleteOutcome, Hash, RenameOutcome, delete_atomic, normalize_rel_path, rename_atomic,
+};
 use rusqlite::{OptionalExtension, Row, Transaction, params, types::Type};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::path::{Path, PathBuf};
@@ -28,6 +30,8 @@ pub(crate) struct Entry {
     number: u64,
     /// The announced version that this disk last held.
     pub base: Option<(Hash, Clock)>,
+    /// What `base` knew of, even if the copy got lost since.
+    seen: Clock,
     moved_to: Option<String>,
 }
 
@@ -39,10 +43,9 @@ impl Entry {
     /// What a change made on this disk knew of. An older copy here says nothing about the
     /// versions that were announced since.
     fn known(&self, me: PeerId) -> Clock {
-        let base = self.base.as_ref();
         match self.heads.current() {
             Some(current) if !current.is_from(me) && !self.holds(current.hash) => {
-                base.map(|(_, clock)| clock.clone()).unwrap_or_default()
+                self.seen.clone()
             }
             _ => self.heads.clock(),
         }
@@ -95,7 +98,7 @@ impl Ledger<'_> {
             )?
             .query_row(params![self.project, path], |r| {
                 let base: Option<[u8; 32]> = r.get(3)?;
-                let base_clock = parse(r, 4)?.unwrap_or_default();
+                let seen: Clock = parse(r, 4)?.unwrap_or_default();
                 Ok(Entry {
                     number: r.get(0)?,
                     heads: match parse(r, 1)? {
@@ -103,7 +106,8 @@ impl Ledger<'_> {
                         None => self.heads_before_clocks(r)?,
                     },
                     moved_to: r.get(2)?,
-                    base: base.map(|hash| (Hash::from_bytes(hash), base_clock)),
+                    base: base.map(|hash| (Hash::from_bytes(hash), seen.clone())),
+                    seen,
                 })
             })
             .optional()?)
@@ -224,6 +228,15 @@ impl Ledger<'_> {
         Ok(())
     }
 
+    /// Notes that the copy on this disk is gone, which is nobody else's business. Something
+    /// else written there later still counts as an edit of it.
+    pub fn lose(&self, path: &str) -> Result<()> {
+        self.tx
+            .prepare_cached("UPDATE local_file_state SET base_hash=NULL WHERE project=? AND path=?")?
+            .execute(params![self.project, path])?;
+        Ok(())
+    }
+
     /// What was known about the copy on this disk goes along to its new name.
     fn move_base(&self, from: &str, to: &str, base: Option<Hash>) -> Result<()> {
         match base {
@@ -321,16 +334,44 @@ impl Ledger<'_> {
         }
     }
 
-    /// Records that the copy on this disk is gone. Returns whether that is news to anyone. It
-    /// is not if the copy was outdated, or left over from a file that a peer deleted.
-    pub fn delete(&self, path: &str, entry: Entry) -> Result<bool> {
+    /// Takes the version on this disk off the list. Returns whether that is news to anyone. It
+    /// is not if the copy was outdated, or left over from a file that a peer deleted. Peers
+    /// also remove their copies if it was `removed`.
+    pub fn delete(&self, path: &str, entry: Entry, removed: bool) -> Result<bool> {
         let clock = entry.known(self.me);
         let news = entry.heads.concerned_by(&clock);
         if news {
-            self.publish_deletion(path, entry, clock)?;
+            self.publish_deletion(path, entry, clock, removed)?;
         }
         self.set_base(path, None)?;
         Ok(news)
+    }
+
+    /// Deletes the listed version for everyone, even if this disk never held it.
+    pub fn delete_listed(&self, path: &str, entry: Entry) -> Result<()> {
+        let clock = entry.heads.clock();
+        self.publish_deletion(path, entry, clock, true)?;
+        self.set_base(path, None)
+    }
+
+    /// Deletes the copy of a file that a peer deleted, unless it was edited since. Only whoever
+    /// deletes a file has it in the recycle bin. One that is in use stays until the next time
+    /// someone looks.
+    pub fn clear(&self, path: &str, entry: &Entry) -> Result<()> {
+        let Some((base, clock)) = &entry.base else {
+            return Ok(());
+        };
+        if !entry.heads.removes(clock) {
+            return Ok(());
+        }
+        // The copy may be in there once the folder is back.
+        let Some(root) = self.root()?.filter(|root| root.is_dir()) else {
+            return Ok(());
+        };
+        match delete_atomic(&root, path, Some(*base), true) {
+            Ok(DeleteOutcome::Deleted(_) | DeleteOutcome::Missing) => self.set_base(path, None),
+            Ok(DeleteOutcome::Edited | DeleteOutcome::NoTrash) | Err(_) => Ok(()),
+        }
     }
 
     /// Stores and announces a version that comes after everything in its clock.
@@ -369,6 +410,7 @@ impl Ledger<'_> {
             clock: Some(version.clock.clone()),
             source: Some(version.source()).filter(|source| *source != self.me.0),
             moved,
+            removed: false,
         };
         heads.write(version, self.me);
         if settle {
@@ -378,7 +420,13 @@ impl Ledger<'_> {
         self.announce(revision, &record)
     }
 
-    fn publish_deletion(&self, path: &str, mut entry: Entry, mut clock: Clock) -> Result<()> {
+    fn publish_deletion(
+        &self,
+        path: &str,
+        mut entry: Entry,
+        mut clock: Clock,
+        removed: bool,
+    ) -> Result<()> {
         let revision = self.next_revision()?;
         clock.advance(self.me, revision);
         let number = entry.number + 1;
@@ -396,6 +444,7 @@ impl Ledger<'_> {
                 clock: Some(clock),
                 source: None,
                 moved: None,
+                removed,
             },
         )
     }
@@ -427,7 +476,8 @@ impl Ledger<'_> {
         self.move_base(from, to, entry.base.map(|(hash, _)| hash))
     }
 
-    /// Applies a change that `peer` announced. The only thing it does to the disk is rename.
+    /// Applies a change that `peer` announced. On the disk, it only renames files and
+    /// removes unchanged copies of deleted ones.
     pub fn receive(&self, peer: PeerId, record: &ProjectFileRecord) -> Result<()> {
         let path = normalize(&record.path)?;
         let clock = record
@@ -459,7 +509,11 @@ impl Ledger<'_> {
             .map(|entry| (entry.heads, entry.moved_to))
             .unwrap_or_default();
         let news = if record.deleted {
-            heads.delete(peer, &clock)
+            let news = heads.delete(peer, &clock);
+            if news && record.removed {
+                heads.remove(&clock);
+            }
+            news
         } else {
             let hash = Hash::from_bytes(record.hash);
             let version = Version::new(hash, record.size, record.modified, peer, clock.clone())
@@ -469,6 +523,11 @@ impl Ledger<'_> {
         if news {
             let number = number.max(record.version);
             self.store(&path, &heads, number, peer, moved_to.as_deref())?;
+            if record.deleted
+                && let Some(entry) = self.entry(&path)?
+            {
+                self.clear(&path, &entry)?;
+            }
         }
 
         let follows = match &left {
@@ -561,7 +620,7 @@ impl Ledger<'_> {
             }
             None => {
                 clock.merge(entry.heads.gone());
-                self.publish_deletion(path, entry, clock)
+                self.publish_deletion(path, entry, clock, false)
             }
         }
     }

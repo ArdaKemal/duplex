@@ -920,7 +920,7 @@ pub(crate) fn project_menu(
             ICON_FOLDER,
             "Open folder",
             view,
-            move |v, _, cx| v.open_project_folder(project, cx),
+            move |v, w, cx| v.open_project_folder(project, w, cx),
         ))
         .item(menu_item(
             ICON_REFRESH,

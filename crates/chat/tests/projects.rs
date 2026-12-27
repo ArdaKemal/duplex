@@ -4,7 +4,7 @@ use duplex_chat::*;
 use duplex_core::*;
 use duplex_files::{
     ApplyOutcome, IgnoreRules, SuppressedWrites, WatchEvent, apply_atomic_from_store, hash_bytes,
-    observe, scan_directory,
+    observe, replace_trash, scan_directory,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -23,6 +23,7 @@ struct Computer {
 
 /// Opens `count` computers that already share an empty project.
 fn team(count: usize) -> Vec<Computer> {
+    replace_trash(|path| panic!("only the app uses the recycle bin: {}", path.display()));
     let dir = std::env::temp_dir().join(format!("duplex-{}", Uuid::new_v4()));
     let mut chats: Vec<(PeerId, Chat)> = (0..count)
         .map(|i| {
@@ -108,6 +109,13 @@ impl Computer {
         self.chat.sync_local_scan(self.project, &scan).unwrap()
     }
 
+    /// Ignores a file and looks through the project, which only takes it off the list.
+    fn unlist(&mut self, path: &str) {
+        let rules = IgnoreRules::new(&[path.to_owned()]).unwrap();
+        let scan = scan_directory(&self.root, &rules).unwrap();
+        assert_eq!(self.chat.sync_local_scan(self.project, &scan).unwrap(), 1);
+    }
+
     /// What the app does with watch events.
     fn notice(&mut self, events: impl IntoIterator<Item = WatchEvent>) -> Recorded {
         let observed = observe(
@@ -133,9 +141,20 @@ impl Computer {
         self.notice([changed(path)]);
     }
 
+    /// Deletes a file as the app does.
     fn remove(&mut self, path: &str) {
         fs::remove_file(self.root.join(path)).unwrap();
-        self.notice([changed(path)]);
+        let hash = self.entry(path).unwrap().hash;
+        self.chat
+            .delete_project_file(self.project, path, hash)
+            .unwrap();
+        assert_eq!(self.notice([changed(path)]).published, 0);
+    }
+
+    /// Something other than Duplex deletes a file.
+    fn lose(&mut self, path: &str) {
+        fs::remove_file(self.root.join(path)).unwrap();
+        assert_eq!(self.notice([changed(path)]).published, 0);
     }
 
     fn rename(&mut self, from: &str, to: &str) -> Recorded {
@@ -591,13 +610,262 @@ fn deleting_the_version_that_was_kept_leaves_the_other_one() {
 }
 
 #[test]
+fn a_deleted_file_is_removed_from_every_disk() {
+    let mut team = team(3);
+    team[0].write("docs/deep/a.txt", "a");
+    team[0].write("docs/b.txt", "b");
+    sync(&mut team);
+    for peer in &mut team[1..] {
+        peer.fetch("docs/deep/a.txt", "a");
+        peer.fetch("docs/b.txt", "b");
+    }
+    // Whoever deletes it need not be who wrote it.
+    team[1].remove("docs/deep/a.txt");
+    sync(&mut team);
+    assert_agreed(&team, &[("docs/b.txt", "b")]);
+    for computer in &mut team {
+        assert_eq!(computer.on_disk(), files(&[("docs/b.txt", "b")]));
+        assert_eq!(computer.notice([changed("docs/deep/a.txt")]).published, 0);
+        assert_eq!(computer.scan(), 0);
+    }
+    // Folders left empty go as well.
+    assert!(!team[2].root.join("docs/deep").exists());
+
+    // The same content can come back later.
+    team[0].write("docs/deep/a.txt", "a");
+    sync(&mut team);
+    assert_agreed(&team, &[("docs/b.txt", "b"), ("docs/deep/a.txt", "a")]);
+}
+
+#[test]
+fn a_file_that_got_lost_can_be_fetched_again() {
+    let both = [("docs/a.txt", "a"), ("docs/b.txt", "b")];
+    for scanned in [false, true] {
+        let mut team = team(2);
+        for (path, text) in both {
+            team[0].write(path, text);
+            sync(&mut team);
+            team[1].fetch(path, text);
+        }
+        // Whoever wrote it can lose it like anyone else, and so can a whole folder.
+        for who in [0, 1] {
+            if scanned {
+                fs::remove_dir_all(team[who].root.join("docs")).unwrap();
+                assert_eq!(team[who].scan(), 0);
+            } else {
+                team[who].lose("docs/a.txt");
+                team[who].lose("docs/b.txt");
+            }
+            sync(&mut team);
+            assert_agreed(&team, &both);
+            assert_eq!(team[1 - who].on_disk(), files(&both));
+            for (path, text) in both {
+                assert!(!team[who].entry(path).unwrap().cached);
+                assert!(team[who].fetch(path, text));
+                assert!(team[who].entry(path).unwrap().cached);
+            }
+            assert_eq!(team[who].scan(), 0);
+        }
+        // It can still be deleted by someone who lost it.
+        team[1].lose("docs/a.txt");
+        let (project, file) = (team[1].project, team[1].entry("docs/a.txt").unwrap());
+        assert!(team[1].chat.delete_project_file(project, "docs/a.txt", file.hash).unwrap());
+        sync(&mut team);
+        assert_agreed(&team, &both[1..]);
+        assert!(!team[0].root.join("docs/a.txt").exists());
+    }
+}
+
+#[test]
+fn a_rename_into_the_place_of_a_lost_file_can_be_settled() {
+    for (choice, kept) in [(Resolution::Local, "mine"), (Resolution::Remote, "theirs")] {
+        let mut team = team(2);
+        team[1].write("b.txt", "theirs");
+        sync(&mut team);
+        team[0].fetch("b.txt", "theirs");
+        team[0].write("a.txt", "mine");
+        team[0].lose("a.txt");
+        team[1].rename("b.txt", "a.txt");
+        sync(&mut team);
+        assert_eq!(team[0].text("a.txt"), "theirs");
+        assert_eq!(team[0].conflicts(), ["a.txt"]);
+        team[0].receive("theirs");
+        assert!(team[0].resolve("a.txt", choice));
+        sync(&mut team);
+        assert!(team[0].conflicts().is_empty());
+        assert_eq!(team[0].listed(), files(&[("a.txt", kept)]));
+        assert!(team[0].fetch("a.txt", kept));
+        assert_eq!(team[0].text("a.txt"), kept);
+    }
+}
+
+#[test]
+fn a_conflict_over_an_outdated_copy_can_be_settled() {
+    for (choice, kept) in [(Resolution::Local, "two"), (Resolution::Remote, "theirs")] {
+        let mut team = team(3);
+        team[0].write("b.txt", "one");
+        sync(&mut team);
+        team[1].fetch("b.txt", "one");
+        team[0].write("b.txt", "two");
+        send(&mut team, 0, 1, usize::MAX);
+        // Without having fetched the newer version.
+        team[1].rename("b.txt", "a.txt");
+        team[2].write("a.txt", "theirs");
+        sync(&mut team);
+        assert_eq!(team[1].conflicts(), ["a.txt"]);
+        assert_eq!(team[1].text("a.txt"), "one");
+        team[1].receive("theirs");
+        // Edits that Duplex has not seen yet are never replaced.
+        fs::write(team[1].root.join("a.txt"), "unseen").unwrap();
+        let project = team[1].project;
+        assert!(team[1].chat.resolve_conflict(project, "a.txt", choice).is_err());
+        fs::write(team[1].root.join("a.txt"), "one").unwrap();
+        assert!(team[1].resolve("a.txt", choice));
+        assert_eq!(team[1].listed()["a.txt"], hash(kept));
+    }
+}
+
+#[test]
+fn writing_a_lost_file_again_is_an_edit() {
+    let mut team = team(2);
+    team[0].write("a.txt", "one");
+    sync(&mut team);
+    team[1].fetch("a.txt", "one");
+    // Switching between branches looks like this.
+    team[1].lose("a.txt");
+    team[1].write("a.txt", "two");
+    sync(&mut team);
+    assert_agreed(&team, &[("a.txt", "two")]);
+    // But it does not replace what was written in the meantime.
+    team[0].fetch("a.txt", "two");
+    team[1].lose("a.txt");
+    team[0].write("a.txt", "three");
+    sync(&mut team);
+    team[1].write("a.txt", "four");
+    sync(&mut team);
+    assert!(team.iter().all(|computer| computer.conflicts() == ["a.txt"]));
+}
+
+#[test]
+fn a_conflict_can_be_settled_without_the_lost_version() {
+    let mut team = disagreement();
+    team[0].lose("a.txt");
+    sync(&mut team);
+    assert_eq!(team[1].text("a.txt"), "one");
+    team[0].receive("one");
+    assert!(team[0].resolve("a.txt", Resolution::Remote));
+    sync(&mut team);
+    assert_agreed(&team, &[("a.txt", "one")]);
+    assert_eq!(team[0].text("a.txt"), "one");
+}
+
+#[test]
+fn deleting_from_the_list_needs_no_copy_of_the_file() {
+    for outdated in [false, true] {
+        let mut team = team(3);
+        team[0].write("a.txt", "one");
+        sync(&mut team);
+        if outdated {
+            team[1].fetch("a.txt", "one");
+            team[0].write("a.txt", "two");
+            sync(&mut team);
+        }
+        let file = team[1].entry("a.txt").unwrap();
+        assert!(!file.cached);
+        if outdated {
+            fs::remove_file(team[1].root.join("a.txt")).unwrap();
+        }
+        let project = team[1].project;
+        let published = team[1]
+            .chat
+            .record_local_file(project, "a.txt", file.hash, file.size, file.modified, true)
+            .unwrap();
+        assert!(published);
+        sync(&mut team);
+        assert_agreed(&team, &[]);
+        assert!(team.iter().all(|computer| computer.on_disk().is_empty()));
+    }
+}
+
+#[test]
+fn a_deletion_spares_edits_it_had_not_seen() {
+    let mut team = team(2);
+    team[0].write("a.txt", "a");
+    sync(&mut team);
+    team[1].fetch("a.txt", "a");
+    // Not even noticed here yet.
+    fs::write(team[1].root.join("a.txt"), "edited").unwrap();
+    team[0].remove("a.txt");
+    sync(&mut team);
+    assert_eq!(team[1].text("a.txt"), "edited");
+    team[1].notice([changed("a.txt")]);
+    sync(&mut team);
+    assert_agreed(&team, &[("a.txt", "edited")]);
+}
+
+#[test]
+fn ignoring_a_file_removes_it_from_no_disk() {
+    let mut team = team(2);
+    team[0].write("a.txt", "a");
+    team[0].write("b.txt", "b");
+    sync(&mut team);
+    team[1].fetch("a.txt", "a");
+    team[0].unlist("a.txt");
+    sync(&mut team);
+    assert_agreed(&team, &[("b.txt", "b")]);
+    assert_eq!(team[0].text("a.txt"), "a");
+    assert_eq!(team[1].text("a.txt"), "a");
+    assert_eq!(team[1].scan(), 0);
+}
+
+#[test]
+fn an_emptied_project_folder_empties_no_other() {
+    let mut team = team(2);
+    team[0].write("a.txt", "a");
+    sync(&mut team);
+    team[1].fetch("a.txt", "a");
+    // Made again after it went missing, or a drive that is not mounted.
+    fs::remove_file(team[0].root.join("a.txt")).unwrap();
+    team[0].scan();
+    sync(&mut team);
+    assert_agreed(&team, &[("a.txt", "a")]);
+    assert_eq!(team[1].text("a.txt"), "a");
+}
+
+#[test]
+#[cfg(windows)]
+fn a_deletion_waits_until_the_file_is_no_longer_in_use() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    let mut team = team(2);
+    team[0].write("a.txt", "a");
+    team[0].write("b.txt", "b");
+    sync(&mut team);
+    team[1].fetch("a.txt", "a");
+    let path = team[1].root.join("a.txt");
+    let open = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&path)
+        .unwrap();
+    team[0].remove("a.txt");
+    sync(&mut team);
+    assert_eq!(team[1].text("a.txt"), "a");
+    drop(open);
+    assert_eq!(team[1].scan(), 0);
+    assert!(!path.exists());
+    sync(&mut team);
+    assert_agreed(&team, &[("b.txt", "b")]);
+}
+
+#[test]
 fn a_leftover_copy_does_not_count_for_a_later_file() {
     for scanned in [false, true] {
         let mut team = team(2);
         team[0].write("a.txt", "a");
         sync(&mut team);
         team[1].fetch("a.txt", "a");
-        team[0].remove("a.txt");
+        team[0].unlist("a.txt");
         sync(&mut team);
         // Still on this disk, though nobody lists it, until it gets another name.
         if scanned {
@@ -623,14 +891,15 @@ fn renaming_a_folder_does_not_bring_back_what_was_deleted_from_it() {
     sync(&mut team);
     team[1].fetch("docs/a.txt", "a");
     team[1].fetch("docs/b.txt", "b");
-    team[0].remove("docs/a.txt");
+    team[0].unlist("docs/a.txt");
+    fs::remove_file(team[0].root.join("docs/a.txt")).unwrap();
     sync(&mut team);
     team[1].rename("docs", "text");
     assert_eq!(team[1].scan(), 0);
     sync(&mut team);
     assert_agreed(&team, &[("text/b.txt", "b")]);
-    // The only file in there was deleted, and nothing else is known about the folder.
-    team[0].remove("text/b.txt");
+    // The only file in there was taken off the list, and nothing else is known about the folder.
+    team[0].unlist("text/b.txt");
     sync(&mut team);
     team[1].rename("text", "more");
     assert_eq!(team[1].scan(), 0);
@@ -642,14 +911,14 @@ fn renaming_a_folder_does_not_bring_back_what_was_deleted_from_it() {
 }
 
 #[test]
-fn deleting_an_outdated_copy_keeps_the_newer_version() {
+fn losing_an_outdated_copy_keeps_the_newer_version() {
     let mut team = team(2);
     team[0].write("a.txt", "one");
     sync(&mut team);
     team[1].fetch("a.txt", "one");
     team[0].write("a.txt", "two");
     sync(&mut team);
-    team[1].remove("a.txt");
+    team[1].lose("a.txt");
     sync(&mut team);
     assert_agreed(&team, &[("a.txt", "two")]);
     assert!(!team[1].entry("a.txt").unwrap().cached);
@@ -718,7 +987,9 @@ fn changes_made_while_closed_are_found_by_a_scan() {
         &[
             ("blank.txt", ""),
             ("created.txt", "created"),
+            ("deleted.txt", "gone"),
             ("edited.txt", "new"),
+            ("empty/__init__.py", ""),
             ("there/a.txt", "a"),
             ("there/b.txt", "b"),
         ],
@@ -753,7 +1024,7 @@ fn a_scan_does_not_undo_what_peers_did() {
     sync(&mut team);
     team[1].write("edited.txt", "mine");
     assert_eq!(team[1].conflicts(), ["edited.txt"]);
-    // Working on the copy of a deleted file does bring it back.
+    // Writing a deleted file again does bring it back.
     team[1].write("deleted.txt", "back");
     sync(&mut team);
     assert_eq!(team[0].listed()["deleted.txt"], hash("back"));
@@ -874,7 +1145,7 @@ fn everyone_ends_up_with_the_same_files() {
             let who = dice.roll(team.len());
             let name = NAMES[dice.roll(NAMES.len())];
             let root = team[who].root.clone();
-            match dice.roll(13) {
+            match dice.roll(14) {
                 0..=2 if !root.join(name).exists() || root.join(name).is_file() => {
                     let text = format!("{seed}-{step}");
                     let parent = root.join(name).parent().unwrap().to_path_buf();
@@ -885,9 +1156,15 @@ fn everyone_ends_up_with_the_same_files() {
                     log.push(format!("{who} writes {name}: {text}"));
                     team[who].write(name, &text);
                 }
-                3 if root.join(name).is_file() => {
+                3 if root.join(name).is_file()
+                    && team[who].listed().contains_key(name) =>
+                {
                     log.push(format!("{who} removes {name}"));
                     team[who].remove(name);
+                }
+                13 if root.join(name).is_file() => {
+                    log.push(format!("{who} loses {name}"));
+                    team[who].lose(name);
                 }
                 4 | 5 => {
                     let to = NAMES[dice.roll(NAMES.len())];

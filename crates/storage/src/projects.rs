@@ -63,6 +63,9 @@ pub struct ProjectFileRecord {
     /// Set when this is a rename, so peers can do the same instead of fetching the file again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved: Option<Moved>,
+    /// Set when a deleted file is to be removed from every disk, and not just from the list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub removed: bool,
 }
 
 impl ProjectFileRecord {
@@ -689,6 +692,36 @@ impl WorkspaceStore {
         Ok(rows)
     }
 
+    /// Deletes the version with this `hash` for everyone, whether or not it was on this disk.
+    /// Returns whether peers have to know.
+    pub fn delete_project_file(
+        &mut self,
+        project: ProjectId,
+        path: &str,
+        hash: Hash,
+    ) -> Result<bool> {
+        let path = normalize(path)?;
+        let tx = self.db.transaction_with_behavior(Immediate)?;
+        let ledger = Ledger {
+            tx: &tx,
+            project: project.0,
+            me: self.peer,
+        };
+        let entry = ledger.entry(&path)?;
+        let current = entry.as_ref().and_then(|entry| entry.heads.current());
+        let listed = current.map(|current| current.hash);
+        let changed = match entry {
+            Some(entry) if listed == Some(hash) => {
+                ledger.delete_listed(&path, entry)?;
+                true
+            }
+            Some(entry) if listed.is_some() => ledger.delete(&path, entry, true)?,
+            _ => false,
+        };
+        tx.commit()?;
+        Ok(changed)
+    }
+
     /// Records a write or deletion made on this disk. Returns whether peers have to know.
     pub fn record_local_file(
         &mut self,
@@ -699,6 +732,9 @@ impl WorkspaceStore {
         modified: i64,
         deleted: bool,
     ) -> Result<bool> {
+        if deleted {
+            return self.delete_project_file(project, path, hash);
+        }
         let path = normalize(path)?;
         let tx = self.db.transaction_with_behavior(Immediate)?;
         let ledger = Ledger {
@@ -711,10 +747,8 @@ impl WorkspaceStore {
             .as_ref()
             .and_then(|entry| entry.heads.current())
             .map(|current| current.hash);
-        let changed = match (entry, current) {
-            (Some(entry), Some(_)) if deleted => ledger.delete(&path, entry)?,
-            _ if deleted => false,
-            (_, Some(current)) if current == hash => {
+        let changed = match current {
+            Some(current) if current == hash => {
                 ledger.synced(&path, hash)?;
                 false
             }

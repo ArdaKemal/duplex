@@ -353,14 +353,14 @@ impl View {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let sources: Vec<_> = paths
-            .iter()
-            .filter(|path| path.is_file())
+        let sources: Vec<_> = self
+            .only_files(paths, cx)
+            .into_iter()
             .map(|path| {
-                let tracked = scope.and_then(|project| self.tracked_path(project, path));
+                let tracked = scope.and_then(|project| self.tracked_path(project, &path));
                 match tracked {
                     Some(path) => form::Source::Item(PinItem::ProjectFile(path)),
-                    None => form::Source::Draft(Draft::Path(path.clone())),
+                    None => form::Source::Draft(Draft::Path(path)),
                 }
             })
             .collect();

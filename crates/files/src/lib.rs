@@ -3,14 +3,18 @@ pub mod diff;
 mod ignore;
 mod manifest;
 mod observe;
+mod trash;
 mod watcher;
 pub use ignore::{DEFAULT_EXCLUSIONS, IgnoreRules};
 pub use manifest::{
-    ApplyOutcome, RenameOutcome, Scan, ScannedFile, apply_atomic_bytes, apply_atomic_from_store,
-    delete_atomic, hash_file, is_within, normalize_rel_path, rename_atomic, safe_join,
-    scan_directory, write_conflict_copy,
+    ApplyOutcome, DeleteOutcome, RenameOutcome, Scan, ScannedFile, apply_atomic_bytes,
+    apply_atomic_from_store, delete_atomic, hash_file, is_within, normalize_rel_path, rename_atomic,
+    restore_atomic, safe_join, scan_directory, write_conflict_copy,
 };
 pub use observe::{Observed, is_present, observe};
+#[doc(hidden)]
+pub use trash::replace_trash;
+pub use trash::{TRASH, Trashed};
 pub use watcher::{ProjectWatcher, SuppressedWrites, WatchEvent};
 
 use anyhow::{Result, ensure};

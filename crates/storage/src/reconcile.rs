@@ -38,6 +38,7 @@ impl WorkspaceStore {
             project,
             &observed.renamed,
             &observed.files,
+            |_| false,
             |ledger, root| {
                 let mut gone = Vec::new();
                 for path in &observed.gone {
@@ -52,8 +53,8 @@ impl WorkspaceStore {
         )
     }
 
-    /// Records a complete scan. Tracked files that it did not find count as deleted, unless
-    /// they could not be read. Returns how many changes peers have to hear about.
+    /// Records a complete scan. Ignored files are taken off the list, and others that it did
+    /// not find can be fetched again. Returns how many changes peers have to hear about.
     pub fn sync_local_scan(&mut self, project: ProjectId, scan: &Scan) -> Result<usize> {
         let found: HashSet<&str> = scan.files.iter().map(|f| f.path.as_str()).collect();
         let excluded: HashSet<&str> = scan.excluded.iter().map(String::as_str).collect();
@@ -63,7 +64,7 @@ impl WorkspaceStore {
                     .match_indices('/')
                     .any(|(end, _)| excluded.contains(&path[..end]))
         };
-        let recorded = self.reconcile(project, &[], &scan.files, |ledger, root| {
+        let recorded = self.reconcile(project, &[], &scan.files, is_excluded, |ledger, root| {
             let mut gone = ledger.held()?;
             gone.retain(|path| {
                 !found.contains(path.as_str())
@@ -76,11 +77,14 @@ impl WorkspaceStore {
         Ok(recorded.published)
     }
 
+    /// Files that are `gone` stay listed for everyone, unless they are `ignored`. Only deleting
+    /// them in Duplex deletes them for others.
     fn reconcile(
         &mut self,
         project: ProjectId,
         renamed: &[(String, String)],
         files: &[ScannedFile],
+        ignored: impl Fn(&str) -> bool,
         gone: impl FnOnce(&Ledger, &Path) -> Result<Vec<String>>,
     ) -> Result<Recorded> {
         let tx = self.db.transaction_with_behavior(Immediate)?;
@@ -106,7 +110,7 @@ impl WorkspaceStore {
                     known = true;
                 } else if path == *from {
                     // Someone still has a use for what is left of it. It will count as new.
-                    ledger.delete(&path, entry)?;
+                    ledger.delete(&path, entry, false)?;
                 } else {
                     ledger.move_leftover(&path, &moved, entry)?;
                 }
@@ -137,7 +141,7 @@ impl WorkspaceStore {
             };
             match entry.heads.current() {
                 // A peer deleted it, and the copy left here is no reason to bring it back.
-                None if entry.holds(file.hash) => {}
+                None if entry.holds(file.hash) => ledger.clear(&file.path, &entry)?,
                 None => new.push(file),
                 Some(current) if current.hash == file.hash => {
                     ledger.synced(&file.path, file.hash)?;
@@ -159,7 +163,7 @@ impl WorkspaceStore {
             if entry.heads.current().is_some() {
                 lost.push((path, entry));
             } else {
-                ledger.delete(&path, entry)?;
+                ledger.lose(&path)?;
             }
         }
         let origins = match_origins(&new, &lost);
@@ -172,7 +176,11 @@ impl WorkspaceStore {
             }
         }
         for (path, entry) in lost.into_iter().flatten() {
-            recorded.published += usize::from(ledger.delete(&path, entry)?);
+            if ignored(&path) {
+                recorded.published += usize::from(ledger.delete(&path, entry, false)?);
+            } else {
+                ledger.lose(&path)?;
+            }
         }
         tx.commit()?;
         Ok(recorded)
@@ -202,10 +210,16 @@ impl WorkspaceStore {
         let root = ledger.root()?.ok_or(Error::NoFolder)?;
         let full = safe_join(&root, &path)?;
         let (theirs, size) = (conflict.remote_hash, conflict.remote_size);
-        let mine = full.is_file().then(|| hash_file(&full)).transpose()?;
-        if mine.is_some_and(|(hash, _, _)| hash != file.hash) || (mine.is_none() && entry.base.is_some()) {
+        let found = full.is_file().then(|| hash_file(&full)).transpose()?;
+        // A lost or outdated copy leaves another known version here, which has no edits either.
+        let expected = match found {
+            Some((hash, _, _)) => hash == file.hash || entry.holds(hash),
+            None => entry.base.is_none(),
+        };
+        if !expected {
             return Err(Error::Changed);
         }
+        let mine = found.filter(|(hash, _, _)| *hash == file.hash);
         if choice == Resolution::Local {
             if let Some((hash, size, modified)) = mine {
                 ledger.record(&path, hash, size, modified, true)?;
@@ -229,7 +243,7 @@ impl WorkspaceStore {
                 }
             }
             let placed = apply_atomic_from_store(
-                &root, &path, &self.files, theirs, size, mine.map(|m| m.0), false,
+                &root, &path, &self.files, theirs, size, found.map(|f| f.0), false,
             )?;
             if matches!(placed, ApplyOutcome::Conflict { .. }) {
                 return Err(Error::Changed);

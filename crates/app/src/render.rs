@@ -40,6 +40,13 @@ impl View {
             && self.panes.active == panes::Pane::L0
         {
             self.pin_clipboard(None, window, cx);
+        } else if matches!(e.keystroke.key.as_str(), "z" | "y")
+            && modifiers.secondary(cx)
+            && self.screen == Screen::Board
+            && !window.has_focused_input(cx)
+        {
+            let redo = e.keystroke.key == "y" || modifiers.shift;
+            self.undo_file_action(redo, window, cx);
         } else if e.keystroke.key == "escape" {
             if self.screen == Screen::Settings {
                 self.run(Command::ShowBoard, window, cx);
@@ -68,6 +75,7 @@ impl View {
                 self.board_ui.editing_exclusions = None;
                 self.board_ui.creating_file = None;
                 self.board_ui.editing_file = None;
+                self.take_board_keys(window, cx);
                 cx.notify();
             } else if self.panes.detail.is_some() {
                 self.close_detail(cx);

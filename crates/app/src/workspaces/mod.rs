@@ -10,6 +10,10 @@ mod background_tests;
 #[cfg(test)]
 mod pin_tests;
 #[cfg(test)]
+mod drop_tests;
+#[cfg(test)]
+mod file_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod voice_tests;
@@ -33,6 +37,16 @@ impl EventEmitter<Request> for View {}
 /// A window's content for tests, in an app that keeps its files in `dir`.
 #[cfg(test)]
 fn test_host(dir: &std::path::Path, cx: &mut App) -> Workspaces {
+    // Takes everything but huge files.
+    duplex_files::replace_trash(|path| {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        if name == "huge.bin" {
+            return Ok(None);
+        }
+        let place = path.ancestors().nth(2).unwrap().join(format!("trashed-{name}"));
+        std::fs::rename(path, &place)?;
+        Ok(Some(duplex_files::Trashed(Some(place))))
+    });
     desktop::init(dir.to_owned(), Default::default(), None, cx);
     Workspaces::new(cx)
 }

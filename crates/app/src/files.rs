@@ -1,6 +1,6 @@
 use super::*;
 use crate::{board::categorize_file, design::*};
-use duplex_chat::{Attachment, ChatImage};
+use duplex_chat::{Attachment, ChatImage, MAX_ATTACHMENTS, MAX_IMAGES};
 use std::sync::Arc;
 #[derive(Clone)]
 pub enum Draft {
@@ -9,6 +9,13 @@ pub enum Draft {
 }
 
 impl Draft {
+    fn is_image(&self) -> bool {
+        match self {
+            Self::Path(path) => images::format(path).is_some(),
+            Self::Pasted(_) => true,
+        }
+    }
+
     pub fn label(&self) -> String {
         match self {
             Self::Path(path) => name(path),
@@ -24,9 +31,12 @@ use gpui_component::{
     progress::Progress as ProgressBar,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
+
+/// Three rows of pending files. More of them scroll, so the conversation stays in view.
+const PENDING_HEIGHT: f32 = 136.;
 
 pub struct Files {
     pub store: Store,
@@ -58,7 +68,7 @@ pub fn format_bytes(size: u64) -> String {
     }
 }
 
-fn name(path: &Path) -> String {
+pub fn name(path: &Path) -> String {
     path.file_name()
         .unwrap_or_default()
         .to_string_lossy()
@@ -107,20 +117,69 @@ pub fn prepare(
 
 impl View {
     /// Attaches what was dropped on the conversation.
-    pub fn drop_files(&mut self, paths: &ExternalPaths, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn drop_files(
+        &mut self,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !matches!(self.mode, Mode::Send | Mode::Reply(_)) {
             return;
         }
-        let mut added = false;
-        for path in paths.paths() {
-            if path.is_file() {
-                self.files.pending.push(Draft::Path(path.clone()));
-                added = true;
-            }
+        let paths = self.only_files(paths.paths(), cx);
+        if !paths.is_empty() {
+            self.add_drafts(paths.into_iter().map(Draft::Path), cx);
+            window.focus(&self.input.focus_handle(cx), cx);
         }
-        if added {
+    }
+
+    /// The files among what was dropped. Says so if there were folders.
+    pub fn only_files(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) -> Vec<PathBuf> {
+        let files: Vec<_> = paths.iter().filter(|path| path.is_file()).cloned().collect();
+        if files.len() < paths.len() {
+            self.error = Some("Only files can be dropped, not folders".into());
             cx.notify();
         }
+        files
+    }
+
+    /// Attaches what is not attached yet, as far as it fits in one message.
+    fn add_drafts(&mut self, drafts: impl IntoIterator<Item = Draft>, cx: &mut Context<Self>) {
+        let pending = &mut self.files.pending;
+        let mut paths: HashSet<PathBuf> = pending
+            .iter()
+            .filter_map(|draft| match draft {
+                Draft::Path(path) => Some(path.clone()),
+                Draft::Pasted(_) => None,
+            })
+            .collect();
+        let mut images = pending.iter().filter(|draft| draft.is_image()).count();
+        let mut files = pending.len() - images;
+        let mut left_out = 0;
+        for draft in drafts {
+            if let Draft::Path(path) = &draft
+                && !paths.insert(path.clone())
+            {
+                continue;
+            }
+            let (count, limit) = if draft.is_image() {
+                (&mut images, MAX_IMAGES)
+            } else {
+                (&mut files, MAX_ATTACHMENTS)
+            };
+            if *count < limit {
+                *count += 1;
+                pending.push(draft);
+            } else {
+                left_out += 1;
+            }
+        }
+        if left_out > 0 {
+            self.error = Some(format!(
+                "{left_out} left out: a message holds {MAX_IMAGES} images and {MAX_ATTACHMENTS} files"
+            ));
+        }
+        cx.notify();
     }
 
     pub fn paste_image(
@@ -136,9 +195,8 @@ impl View {
                 _ => None,
             })
         {
-            self.files.pending.push(Draft::Pasted(Arc::new(image)));
+            self.add_drafts([Draft::Pasted(Arc::new(image))], cx);
             cx.stop_propagation();
-            cx.notify();
         } else {
             cx.propagate();
         }
@@ -158,7 +216,7 @@ impl View {
                     return;
                 }
                 match result {
-                    Ok(Some(paths)) => v.files.pending.extend(paths.into_iter().map(Draft::Path)),
+                    Ok(Some(paths)) => v.add_drafts(paths.into_iter().map(Draft::Path), cx),
                     Err(e) => v.error = Some(e.to_string()),
                     _ => {}
                 }
@@ -170,7 +228,7 @@ impl View {
         .detach();
     }
 
-    pub fn pending_files(&self, cx: &Context<Self>) -> Div {
+    pub fn pending_files(&self, cx: &Context<Self>) -> Stateful<Div> {
         let chips = self.files.pending.iter().enumerate().map(|(i, draft)| {
             let label = draft.label();
             let preview = match draft {
@@ -217,6 +275,10 @@ impl View {
                 )
         });
         div()
+            .id("pending-files")
+            .debug_selector(|| "pending-files".into())
+            .max_h(px(PENDING_HEIGHT))
+            .overflow_y_scroll()
             .flex()
             .flex_wrap()
             .gap_2()

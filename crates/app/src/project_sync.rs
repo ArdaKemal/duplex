@@ -3,8 +3,8 @@ use super::*;
 use duplex_chat::{Chat, Pin, ProjectFile};
 use duplex_core::{PeerId, PinId, Project, ProjectId};
 use duplex_files::{
-    ApplyOutcome, Hash, IgnoreRules, Observed, RenameOutcome, SuppressedWrites,
-    apply_atomic_from_store, delete_atomic, hash_file, rename_atomic, safe_join,
+    ApplyOutcome, Hash, IgnoreRules, SuppressedWrites, apply_atomic_from_store, hash_file,
+    safe_join,
 };
 use duplex_sync::Progress;
 use std::{
@@ -230,9 +230,51 @@ pub fn load_project_snapshot(db: &Chat) -> anyhow::Result<Snapshot> {
     Ok((workspace_name, projects, files, contributors, pins))
 }
 
+/// Copies `source` to the top of the project folder, never over a different file.
+fn copy_in(
+    root: &Path,
+    source: &Path,
+    store: &duplex_files::Store,
+    suppressed: Option<&SuppressedWrites>,
+) -> anyhow::Result<(String, Hash, u64, i64)> {
+    let name = source.file_name().and_then(|name| name.to_str());
+    let name = name.ok_or_else(|| anyhow::anyhow!("its name cannot be shared"))?;
+    let (hash, size) = store.import(source)?;
+    if let Some(suppressed) = suppressed {
+        suppressed.suppress_write(name, hash);
+    }
+    let placed = apply_atomic_from_store(root, name, store, hash, size, None, false)?;
+    if let ApplyOutcome::Conflict { .. } = placed {
+        anyhow::bail!("a different file has that name");
+    }
+    let (hash, size, modified) = hash_file(&safe_join(root, name)?)?;
+    Ok((name.to_owned(), hash, size, modified))
+}
+
+/// Says which files were left out: why for a single one, and otherwise the first few names.
+fn not_added(failed: &[(String, String)]) -> Option<String> {
+    const NAMED: usize = 3;
+    match failed {
+        [] => None,
+        [(name, reason)] => Some(format!("Could not add {name}: {reason}")),
+        _ => {
+            let names: Vec<&str> = failed.iter().take(NAMED).map(|(n, _)| n.as_str()).collect();
+            let more = match failed.len().saturating_sub(NAMED) {
+                0 => String::new(),
+                more => format!(" and {more} more"),
+            };
+            Some(format!(
+                "Could not add {} files: {}{more}",
+                failed.len(),
+                names.join(", ")
+            ))
+        }
+    }
+}
+
 impl View {
     /// Has the file or folder looked at as if it had just changed.
-    fn look_again(&self, project: ProjectId, path: String, cx: &App) {
+    pub fn look_again(&self, project: ProjectId, path: String, cx: &App) {
         self.worker.read(cx).watching.look_again(project, path);
     }
 
@@ -246,20 +288,26 @@ impl View {
         self.worker.read(cx).watching.suppressed(project)
     }
 
-    pub fn open_project_folder(&mut self, project: ProjectId, cx: &mut Context<Self>) {
-        let Some(dir) = self.sync.project(project).and_then(|p| p.root_dir.clone()) else {
+    pub fn open_project_folder(
+        &mut self,
+        project: ProjectId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(name) = self.sync.project(project).map(|p| p.name.clone()) else {
             return;
         };
-        let path = PathBuf::from(&dir);
-        if let Err(e) = std::fs::create_dir_all(&path) {
-            self.error = Some(format!("Could not open folder: {e}"));
-            cx.notify();
-            return;
-        }
-        if let Err(e) = crate::settings::open_path(&path) {
-            self.error = Some(format!("Could not open folder: {e}"));
-            cx.notify();
-        }
+        self.with_db(
+            window,
+            cx,
+            move |db| -> anyhow::Result<PathBuf> { Ok(db.provision_project_folder(project, &name)?) },
+            |this, folder, _, cx| {
+                if let Err(e) = folder.and_then(|path| Ok(crate::settings::open_path(&path)?)) {
+                    this.error = Some(format!("Could not open folder: {e}"));
+                    cx.notify();
+                }
+            },
+        );
     }
 
     pub fn create_project_file(
@@ -283,7 +331,7 @@ impl View {
             self.open_file_in_editor(project, rel, window, cx);
             return;
         }
-        let Some(root_dir) = self.sync.project(project).and_then(|p| p.root_dir.clone()) else {
+        let Some(name) = self.sync.project(project).map(|p| p.name.clone()) else {
             return;
         };
         let suppressed = self.suppressed(project, cx);
@@ -293,8 +341,7 @@ impl View {
             window,
             cx,
             move |db| -> anyhow::Result<()> {
-                let root = Path::new(&root_dir);
-                std::fs::create_dir_all(root)?;
+                let root = &db.provision_project_folder(project, &name)?;
                 let dest = safe_join(root, &rel)?;
                 if !dest.exists() {
                     let empty: &[u8] = b"";
@@ -321,187 +368,8 @@ impl View {
         );
     }
 
-    /// Renames a file within its folder, on this disk and for everyone.
-    pub fn rename_project_file(
-        &mut self,
-        project: ProjectId,
-        from: String,
-        name: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // It may have changed while the name was being typed.
-        let settling = self.sync.settling.contains(&(project, from.clone()));
-        let renamable = self
-            .sync
-            .file(project, &from)
-            .is_some_and(|f| !f.deleted && f.cached && f.conflict.is_none());
-        let folder = self.sync.project(project).and_then(watching::folder);
-        let Some((root, rules)) = folder.filter(|_| renamable && !settling) else {
-            return;
-        };
-        let raw = match from.rsplit_once('/') {
-            Some((folder, _)) => format!("{folder}/{name}"),
-            None => name.to_owned(),
-        };
-        let Ok(to) = duplex_files::normalize_rel_path(Path::new(&raw)) else {
-            self.error = Some("Enter a valid file name".into());
-            return;
-        };
-        if to == from {
-            return;
-        }
-        // An ignored name would delete the file for everyone else.
-        if rules.is_excluded(&to, false) {
-            self.error = Some(format!("{to} is ignored in this project"));
-            return;
-        }
-        // It can be taken by a file that was not downloaded yet.
-        if self.sync.file(project, &to).is_some_and(|f| !f.deleted) {
-            self.error = Some(format!("{to} already exists"));
-            return;
-        }
-        let changes = self.changes.clone();
-        let (old, new) = (from.clone(), to.clone());
-        self.with_db(
-            window,
-            cx,
-            move |db| -> anyhow::Result<()> {
-                match rename_atomic(&root, &old, &new)? {
-                    RenameOutcome::Renamed => {}
-                    RenameOutcome::Missing => anyhow::bail!("it is no longer on disk"),
-                    RenameOutcome::Occupied => anyhow::bail!("{new} already exists"),
-                }
-                let observed = Observed {
-                    renamed: vec![(old, new)],
-                    ..Observed::default()
-                };
-                if db.record_observed(project, &observed)?.published > 0 {
-                    changes.wake();
-                }
-                Ok(())
-            },
-            move |this, renamed, window, cx| {
-                if let Err(e) = renamed {
-                    this.error = Some(format!("Could not rename {from}: {e}"));
-                    this.look_again(project, from, cx);
-                }
-                // Edits that were not recorded yet moved along.
-                this.look_again(project, to, cx);
-                this.run(Command::Refresh, window, cx);
-            },
-        );
-    }
-
-    /// Asks before deleting a file for everyone, then removes the local copy
-    /// and publishes the deletion. A copy that changed on disk since it was
-    /// last synced is left alone so its edits can sync first.
-    pub fn delete_project_file(
-        &mut self,
-        project: ProjectId,
-        file: ProjectFile,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let dirty = self
-            .editor
-            .as_ref()
-            .is_some_and(|ed| ed.project_id == project && ed.path == file.path && ed.dirty);
-        let message = if dirty {
-            format!(
-                "Discard unsaved changes and delete {} for everyone?",
-                file.path
-            )
-        } else {
-            format!("Delete {} for everyone?", file.path)
-        };
-        confirm_alert(
-            window,
-            cx,
-            message,
-            None,
-            "Delete",
-            true,
-            move |v, w, cx| v.delete_project_file_now(project, file.clone(), w, cx),
-        );
-    }
-
-    fn delete_project_file_now(
-        &mut self,
-        project: ProjectId,
-        file: ProjectFile,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self
-            .sync
-            .file(project, &file.path)
-            .filter(|f| !f.deleted)
-            .is_none()
-        {
-            return;
-        }
-        if self
-            .editor
-            .as_ref()
-            .is_some_and(|ed| ed.project_id == project && ed.path == file.path)
-        {
-            self.editor = None;
-            if self.panes.detail == Some(panes::Detail::File) {
-                self.close_detail(cx);
-            }
-        }
-        if self
-            .opening_file
-            .as_ref()
-            .is_some_and(|(id, path)| *id == project && *path == file.path)
-        {
-            self.opening_file = None;
-        }
-        self.sync.transfers.remove(&(project, file.path.clone()));
-
-        let root_dir = self.sync.project(project).and_then(|p| p.root_dir.clone());
-        let suppressed = self.suppressed(project, cx);
-        let changes = self.changes.clone();
-        let rel = file.path.clone();
-        let report = rel.clone();
-        let (hash, size, modified, base_hash) =
-            (file.hash, file.size, file.modified, file.base_hash);
-        self.with_db(
-            window,
-            cx,
-            move |db| -> anyhow::Result<()> {
-                if let Some(root) = root_dir {
-                    if let Some(sup) = &suppressed {
-                        sup.suppress_delete(&rel);
-                    }
-                    match delete_atomic(Path::new(&root), &rel, base_hash, false)? {
-                        ApplyOutcome::Conflict { .. } => {
-                            anyhow::bail!("{rel} changed on disk; let it sync, then delete again");
-                        }
-                        _ => {}
-                    }
-                }
-                if db.record_local_file(project, &rel, hash, size, modified, true)? {
-                    changes.wake();
-                }
-                Ok(())
-            },
-            move |this, deleted, window, cx| {
-                match deleted {
-                    Ok(()) => {}
-                    Err(e) => {
-                        this.look_again(project, report.clone(), cx);
-                        this.error = Some(format!("Could not delete {report}: {e}"));
-                    }
-                }
-                this.run(Command::Refresh, window, cx);
-            },
-        );
-    }
-
     /// Asks before deleting a project for everyone. The folder itself stays
-    /// on disk; peers keep their copies too, as with file deletions.
+    /// on disk; peers keep their copies too, unlike with file deletions.
     pub fn delete_project(
         &mut self,
         project: ProjectId,
@@ -619,55 +487,62 @@ impl View {
         );
     }
 
+    /// Copies files into the project folder. Those that cannot be added do not hold up the rest.
     pub fn import_dropped_project_files(
         &mut self,
         project: ProjectId,
+        paths: &[PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let paths = self.only_files(paths, cx);
+        let Some(name) = self.sync.project(project).map(|p| p.name.clone()) else {
+            return;
+        };
+        if paths.is_empty() {
+            return;
+        }
+        self.with_db(
+            window,
+            cx,
+            move |db| db.provision_project_folder(project, &name),
+            move |this, root, window, cx| match root {
+                Ok(root) => this.copy_into_project(project, root, paths, window, cx),
+                Err(e) => this.error = Some(format!("Could not add files: {e}")),
+            },
+        );
+    }
+
+    fn copy_into_project(
+        &mut self,
+        project: ProjectId,
+        root: PathBuf,
         paths: Vec<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(root_dir) = self.sync.project(project).and_then(|p| p.root_dir.clone()) else {
-            return;
-        };
         let suppressed = self.suppressed(project, cx);
         let store = self.files.store.clone();
         // The copying can take a while, and needs no database.
         let copy = cx.background_executor().spawn(async move {
             let mut copied = Vec::new();
-            let result = (|| -> anyhow::Result<()> {
-                let root = Path::new(&root_dir);
-                std::fs::create_dir_all(root)?;
-                for src in paths {
-                    if !src.is_file() {
-                        continue;
-                    }
-                    let Some(fname) = src.file_name().and_then(|s| s.to_str()) else {
-                        continue;
-                    };
-                    let (hash, size) = store.import(&src)?;
-                    if let Some(sup) = &suppressed {
-                        sup.suppress_write(fname, hash);
-                    }
-                    if let ApplyOutcome::Conflict { .. } =
-                        apply_atomic_from_store(root, fname, &store, hash, size, None, false)?
-                    {
-                        anyhow::bail!("{fname} already exists with different contents");
-                    }
-                    let (hash, size, modified) = hash_file(&safe_join(root, fname)?)?;
-                    copied.push((fname.to_owned(), hash, size, modified));
+            let mut failed = Vec::new();
+            for source in paths {
+                match copy_in(&root, &source, &store, suppressed.as_ref()) {
+                    Ok(file) => copied.push(file),
+                    Err(e) => failed.push((files::name(&source), e.to_string())),
                 }
-                Ok(())
-            })();
-            (copied, result)
+            }
+            (copied, failed)
         });
         let changes = self.changes.clone();
         cx.spawn_in(window, async move |weak, cx| {
-            let (copied, result) = copy.await;
+            let (copied, failed) = copy.await;
             weak.update_in(cx, |this, window, cx| {
                 this.with_db(
                     window,
                     cx,
-                    move |db| {
+                    move |db| -> duplex_chat::Result<()> {
                         let mut published = false;
                         for (path, hash, size, modified) in copied {
                             published |=
@@ -676,11 +551,13 @@ impl View {
                         if published {
                             changes.wake();
                         }
-                        result
+                        Ok(())
                     },
-                    |this, result, window, cx| {
-                        if let Err(e) = result {
-                            this.error = Some(format!("Import failed: {e}"));
+                    move |this, recorded, window, cx| {
+                        if let Err(e) = recorded {
+                            this.error = Some(format!("Could not add files: {e}"));
+                        } else if let Some(message) = not_added(&failed) {
+                            this.error = Some(message);
                         }
                         this.run(Command::Refresh, window, cx);
                     },
@@ -726,7 +603,7 @@ impl View {
         file.stored || self.changes.available(file.author, file.hash)
     }
 
-    /// Asks online peers who has the not-yet-stored project files, so a file
+    /// Asks online peers who has the project files that are missing here, so a file
     /// whose last author is offline can still be fetched from a teammate.
     pub fn check_project_sources(&mut self, cx: &mut Context<Self>) {
         let peers: HashSet<PeerId> = self.changes.online_peers().into_iter().collect();
@@ -743,7 +620,7 @@ impl View {
             .files
             .values()
             .flatten()
-            .filter(|f| !f.stored && !f.deleted)
+            .filter(|f| !f.cached && !f.stored && !f.deleted)
             .map(|f| f.hash)
             .chain(
                 self.sync

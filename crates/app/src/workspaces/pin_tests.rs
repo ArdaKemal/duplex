@@ -62,7 +62,15 @@ fn titles(view: &Entity<View>, window: &mut VisualTestContext, project: bool) ->
 }
 
 fn drop_file(window: &mut VisualTestContext, path: &Path, position: Point<Pixels>) {
-    let paths = ExternalPaths([path.to_owned()].into_iter().collect());
+    drop_files(window, &[path.to_owned()], position);
+}
+
+pub(super) fn drop_files(
+    window: &mut VisualTestContext,
+    paths: &[std::path::PathBuf],
+    position: Point<Pixels>,
+) {
+    let paths = ExternalPaths(paths.iter().cloned().collect());
     window.simulate_event(FileDropEvent::Entered { position, paths });
     window.simulate_event(FileDropEvent::Pending { position });
     window.simulate_event(FileDropEvent::Submit { position });

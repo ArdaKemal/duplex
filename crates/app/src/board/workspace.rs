@@ -104,13 +104,10 @@ impl View {
                 let view = cx.weak_entity();
                 div()
                     .id("project-body")
+                    .debug_selector(|| "project-body".into())
                     .group("project-drop")
                     .on_drop(cx.listener(move |v, dropped: &ExternalPaths, w, cx| {
-                        let files = dropped.paths().iter().filter(|p| p.is_file());
-                        let files: Vec<_> = files.cloned().collect();
-                        if !files.is_empty() {
-                            v.import_dropped_project_files(id, files, w, cx);
-                        }
+                        v.import_dropped_project_files(id, dropped.paths(), w, cx);
                     }))
                     .relative()
                     .flex_1()
@@ -237,7 +234,7 @@ impl View {
                     .gap(px(2.))
                     .child(
                         icon_button_small("open-folder", ICON_FOLDER, "Open folder", Paint::quiet())
-                            .on_click(cx.listener(move |v, _, _, cx| v.open_project_folder(id, cx))),
+                            .on_click(cx.listener(move |v, _, w, cx| v.open_project_folder(id, w, cx))),
                     )
                     .child(
                         icon_button_small("rescan-folder", ICON_REFRESH, "Rescan files", Paint::quiet())
@@ -333,7 +330,8 @@ impl View {
                     cx.notify();
                 },
             )),
-        ))
+        )
+        .debug_selector(|| "create-file".into()))
     }
 
     fn exclusions_bar(&self, project: ProjectId, cx: &Context<Self>) -> Option<Div> {
@@ -474,8 +472,8 @@ impl View {
                     })
                     .child(
                         button("empty-open-folder", Paint::secondary())
-                            .on_click(cx.listener(move |v, _, _, cx| {
-                                v.open_project_folder(project, cx);
+                            .on_click(cx.listener(move |v, _, w, cx| {
+                                v.open_project_folder(project, w, cx);
                             }))
                             .child(icon(ICON_FOLDER).small())
                             .child("Open folder"),
@@ -805,7 +803,7 @@ fn project_area_menu(menu: PopupMenu, project: ProjectId, view: &WeakEntity<View
             ICON_FOLDER,
             "Open folder",
             view,
-            move |v, _, cx| v.open_project_folder(project, cx),
+            move |v, w, cx| v.open_project_folder(project, w, cx),
         ))
         .item(menu_item(
             ICON_REFRESH,

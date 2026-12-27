@@ -186,7 +186,7 @@ Build hierarchy with weight and color before size.
 - Pinned project files and messages are live, so they follow edits and renames. Pictures and files from outside are copies from when they were pinned, fetched like attachments.
 - Order is shared and changed by dragging within a scope. There is no free placement.
 - Unpinning applies to everyone and does not ask, except for notes, whose text would be lost.
-- Dropped files go where they are dropped: the canvas pins them to the workspace, a project node pins them to that project, the file list adds them to the project, and a chat attaches them.
+- Dropped files go where they are dropped: the canvas pins them to the workspace, a project node pins them to that project, the file list adds them to the project, and a chat attaches them. Any number can be dropped at once; one that cannot be added is named and does not hold up the rest. Folders are not taken.
 
 ## Files
 
@@ -195,6 +195,8 @@ Build hierarchy with weight and color before size.
 - Size, hash and state sit in fixed columns. A conflict replaces them with its choices.
 - Narrow project panes move actions below the title. Narrow detail panes use icon tabs with tooltips.
 - When L1 narrows below 480 px, the list drops size and hash columns to keep names and states readable.
+- Deleting a file in Duplex deletes it for everyone. It goes to the recycle bin of whoever deletes it, who is asked again where there is none, and everyone else’s copy is deleted for good. A file that disappears in any other way stays listed for everyone, and can be fetched again where it is missing.
+- Ctrl+Z on the board takes back renames and deletions made in this session, and Ctrl+Shift+Z or Ctrl+Y repeats them. While something is being written, they apply to the text.
 - CSV and JSON files open as their preview. Markdown opens as code, with Preview in its menu and toolbar. Previews never load images, and only web and mail links open.
 - Every created or synced project gets a watched local folder automatically. Avoid manual folder linking.
 

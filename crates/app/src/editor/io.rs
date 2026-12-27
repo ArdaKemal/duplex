@@ -294,6 +294,7 @@ impl View {
         let rope = ed.state.read(cx).text().clone();
         ed.saving = true;
         let root = self.sync.project(project).and_then(|p| p.root_dir.clone());
+        let deleted = self.sync.file(project, &path).is_some_and(|f| f.deleted);
         let suppressed = self.suppressed(project, cx);
         let changes = self.changes.clone();
         self.with_db(window, cx, move |db| -> Result<Hash> {
@@ -303,7 +304,10 @@ impl View {
             if let Some(root) = root {
                 let root = Path::new(&root);
                 if let Some(sup) = suppressed { sup.suppress_write(&path, hash); }
-                let outcome = apply_atomic_bytes(root, &path, text.as_bytes(), hash, Some(base), false)?;
+                // Saving a file that someone deleted meanwhile brings it back.
+                let removed = deleted && !safe_join(root, &path)?.try_exists()?;
+                let base = (!removed).then_some(base);
+                let outcome = apply_atomic_bytes(root, &path, text.as_bytes(), hash, base, false)?;
                 ensure!(!matches!(outcome, ApplyOutcome::Conflict { .. }), "File changed on disk. Your edits are still open.");
                 let (found, _, time) = duplex_files::hash_file(&safe_join(root, &path)?)?;
                 ensure!(found == hash, "File changed during save");

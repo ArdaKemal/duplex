@@ -22,6 +22,7 @@ use creation::{Creation, Kind};
 use gpui_component::WindowExt;
 mod design;
 mod files;
+mod history;
 mod network;
 mod notifications;
 const DATABASE: &str = "workspace.sqlite3";
@@ -78,6 +79,7 @@ struct View {
     files: files::Files,
     sync: project_sync::ProjectSync,
     board_ui: board::BoardUi,
+    history: history::History,
     users_ui: users::UsersUi,
     settings: Option<settings::SettingsUi>,
     app_settings: settings::AppSettings,
@@ -244,6 +246,7 @@ impl View {
             files: files::Files::new(store),
             sync,
             board_ui,
+            history: Default::default(),
             users_ui: users::UsersUi::new(cx),
             settings: None,
             app_settings,

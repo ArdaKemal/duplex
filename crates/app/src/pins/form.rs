@@ -285,12 +285,16 @@ impl View {
                         db.create_pin(scope, PinItem::Note(note.unwrap_or_default()), "")?;
                     }
                     Subject::New(scope, sources) => {
+                        // Nothing is pinned unless all of it can be, so trying again repeats none.
+                        let items = sources
+                            .into_iter()
+                            .map(|source| match source {
+                                Source::Draft(draft) => import(db, &draft),
+                                Source::Item(item) => Ok(item),
+                            })
+                            .collect::<anyhow::Result<Vec<_>>>()?;
                         // Each goes in front, so the first one ends up first.
-                        for source in sources.into_iter().rev() {
-                            let item = match source {
-                                Source::Draft(draft) => import(db, &draft)?,
-                                Source::Item(item) => item,
-                            };
+                        for item in items.into_iter().rev() {
                             db.create_pin(scope, item, &why)?;
                         }
                     }
