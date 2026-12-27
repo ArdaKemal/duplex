@@ -85,6 +85,7 @@ pub struct Palette {
     pub accent_action_hover: Rgba,
     pub accent_action_pressed: Rgba,
     pub accent_action_foreground: Rgba,
+    pub accent_switch: Rgba,
 
     // Semantic.
     pub success: Rgba,
@@ -170,6 +171,7 @@ pub struct AccentColors {
     pub action_hover: Option<String>,
     pub action_pressed: Option<String>,
     pub action_foreground: Option<String>,
+    pub switch: Option<String>,
 }
 
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -263,6 +265,7 @@ impl ThemeFile {
             set(&mut palette.accent_action_hover, accent.action_hover.as_ref());
             set(&mut palette.accent_action_pressed, accent.action_pressed.as_ref());
             set(&mut palette.accent_action_foreground, accent.action_foreground.as_ref());
+            set(&mut palette.accent_switch, accent.switch.as_ref());
         }
         if let Some(semantic) = &self.semantic {
             set(&mut palette.success, semantic.success.as_ref());
@@ -386,6 +389,7 @@ fn builtin_palette(raw: &str) -> Palette {
             accent.action_foreground.as_ref(),
             "accent.action_foreground",
         ),
+        accent_switch: required(accent.switch.as_ref(), "accent.switch"),
         success: required(semantic.success.as_ref(), "semantic.success"),
         warning: required(semantic.warning.as_ref(), "semantic.warning"),
         error: required(semantic.error.as_ref(), "semantic.error"),

@@ -379,6 +379,24 @@ fn focus_ring() -> Vec<BoxShadow> {
     }]
 }
 
+/// A titled part of a page, over a hairline, with something to do at the other end of the title.
+pub fn section(title: impl Into<SharedString>, action: impl IntoElement) -> Div {
+    div().flex().flex_col().flex_none().w_full().child(
+        line()
+            .justify_between()
+            .pb_2()
+            .border_b_1()
+            .border_color(border::default())
+            .child(
+                div()
+                    .type_style(Type::Section)
+                    .text_color(text::primary())
+                    .child(title.into()),
+            )
+            .child(action),
+    )
+}
+
 /// A compact button. Add an icon with `.child(icon(..).small())` before the label.
 pub fn button(id: impl Into<ElementId>, paint: Paint) -> Control {
     control(id, paint)

@@ -194,11 +194,6 @@ impl NotificationSettings {
         !self.in_app && !self.system
     }
 
-    pub fn turn_off(&mut self) {
-        self.in_app = false;
-        self.system = false;
-    }
-
     pub fn is_enabled(&self, kind: NotificationKind) -> bool {
         match kind {
             NotificationKind::Chat => self.chat,
@@ -957,7 +952,7 @@ impl View {
                 if self
                     .settings
                     .as_ref()
-                    .is_some_and(|s| s.category == settings::SettingsCategory::Updates) =>
+                    .is_some_and(|s| s.category == settings::SettingsCategory::General) =>
             {
                 seen.push(Target::Updates);
             }
@@ -999,7 +994,7 @@ impl View {
                 self.panes.active = panes::Pane::L2;
             }
             Target::Updates => {
-                self.open_settings_category(settings::SettingsCategory::Updates, window, cx);
+                self.open_settings_category(settings::SettingsCategory::General, window, cx);
             }
         }
         cx.notify();
@@ -1160,7 +1155,7 @@ mod tests {
         );
 
         // Off mode suppresses everything.
-        s.turn_off();
+        s.in_app = false;
         assert!(s.is_off());
         assert_eq!(
             s.resolve_delivery(NotificationKind::Replies, false, false),

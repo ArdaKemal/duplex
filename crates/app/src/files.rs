@@ -466,7 +466,7 @@ impl View {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let home = crate::settings::home_dir();
+        let home = crate::paths::home_dir();
         let safe = if filename.is_empty()
             || filename.contains(['/', '\\', ':'])
             || matches!(filename, "." | "..")

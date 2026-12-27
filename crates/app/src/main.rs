@@ -15,6 +15,7 @@ mod inspector;
 mod instance;
 mod jobs;
 mod panes;
+mod paths;
 mod pins;
 mod project_sync;
 use commands::{Command, Mode};
@@ -430,7 +431,7 @@ impl View {
 }
 
 fn main() {
-    let dir = settings::data_dir();
+    let dir = paths::data_dir();
     duplex_core::log::init(dir.join("duplex.log"));
     duplex_core::log::install_panic_hook();
     duplex_core::log_info!("app", "Duplex starting (data_dir={})", dir.display());

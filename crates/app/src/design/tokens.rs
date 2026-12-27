@@ -227,6 +227,10 @@ pub mod accent {
     pub fn action_foreground() -> Rgba {
         active_palette().accent_action_foreground
     }
+    /// A switch that is on. It stands apart from one that is off without using a color.
+    pub fn switch() -> Rgba {
+        active_palette().accent_switch
+    }
     pub fn subtle() -> Rgba {
         fade(base(), 0.055)
     }
@@ -470,6 +474,20 @@ mod tests {
                     contrast(accent::action_foreground(), s)
                 );
             }
+        }
+    }
+
+    #[test]
+    fn switches_show_whether_they_are_on() {
+        for theme in BuiltInTheme::ALL {
+            set_active_palette(theme.palette());
+            let (on, off) = (accent::switch(), border::strong());
+            let thumb = contrast(accent::action_foreground(), on);
+            assert!(thumb >= 3., "{}: thumb {thumb}", theme.id());
+            let page = contrast(on, surface::workspace());
+            assert!(page >= 3., "{}: on the page {page}", theme.id());
+            let states = contrast(on, off);
+            assert!(states >= 2.5, "{}: on and off {states}", theme.id());
         }
     }
 

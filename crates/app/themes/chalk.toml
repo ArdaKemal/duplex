@@ -49,6 +49,7 @@ action = "#101723"
 action_hover = "#1e293b"
 action_pressed = "#080d16"
 action_foreground = "#fafafa"
+switch = "#545c69"
 
 [semantic]
 success = "#187052"

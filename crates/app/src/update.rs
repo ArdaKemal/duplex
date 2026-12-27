@@ -268,5 +268,5 @@ pub fn open_url(url: &str) {
     if !url.starts_with("https://") || url.bytes().any(|b| b.is_ascii_control() || b == b' ') {
         return;
     }
-    let _ = crate::settings::open_path(Path::new(url));
+    let _ = crate::paths::open_path(Path::new(url));
 }

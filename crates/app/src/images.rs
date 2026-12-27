@@ -397,7 +397,7 @@ impl View {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let downloads = crate::settings::downloads_dir();
+        let downloads = crate::paths::downloads_dir();
         let filename = lightbox_filename(&path);
         let picker = cx.prompt_for_new_path(&downloads, Some(filename.as_str()));
         let executor = cx.background_executor().clone();
@@ -591,8 +591,8 @@ mod tests {
             Some("svg")
         );
         assert_eq!(
-            crate::settings::downloads_dir(),
-            crate::settings::home_dir().join("Downloads")
+            crate::paths::downloads_dir(),
+            crate::paths::home_dir().join("Downloads")
         );
         let _ = std::fs::remove_dir_all(dir);
         Ok(())

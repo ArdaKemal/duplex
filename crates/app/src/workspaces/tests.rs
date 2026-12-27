@@ -682,3 +682,28 @@ fn a_toast_opens_what_it_is_about_but_its_dismiss_button_does_not(app: &mut Test
         assert!(window.debug_bounds("toasts").is_none());
     }
 }
+
+#[gpui::test]
+fn every_settings_tab_can_be_shown(app: &mut TestAppContext) {
+    use crate::settings::SettingsCategory::*;
+    let dir = tempfile::tempdir().unwrap();
+    let (view, window) = super::pin_tests::open(app, dir.path(), |_| {});
+    click(window, "open-settings");
+    // Set directly: a click on Voice would open the microphone.
+    for (category, card) in [
+        (Appearance, "settings Appearance"),
+        (Notifications, "settings Notifications"),
+        (Voice, "settings Voice"),
+        (Connections, "settings Connections"),
+        (General, "settings General"),
+    ] {
+        window.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.settings.as_mut().unwrap().category = category;
+                cx.notify();
+            })
+        });
+        window.run_until_parked();
+        assert!(window.debug_bounds(card).is_some(), "no {card}");
+    }
+}

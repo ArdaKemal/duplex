@@ -302,7 +302,7 @@ impl View {
             cx,
             move |db| -> anyhow::Result<PathBuf> { Ok(db.provision_project_folder(project, &name)?) },
             |this, folder, _, cx| {
-                if let Err(e) = folder.and_then(|path| Ok(crate::settings::open_path(&path)?)) {
+                if let Err(e) = folder.and_then(|path| Ok(crate::paths::open_path(&path)?)) {
                     this.error = Some(format!("Could not open folder: {e}"));
                     cx.notify();
                 }

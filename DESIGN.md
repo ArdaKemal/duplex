@@ -63,6 +63,7 @@ Use translucent `wash` tokens for controls that sit on multiple surfaces.
 ### Accent and status
 
 - Primary action `#2C2C2C`, hover `#363636`, pressed `#232323` and foreground `#E8E8E8` in Duplex; ink/slate fills with paper foreground in Zen Inspired and Chalk.
+- A switch that is on is a neutral `accent::switch()`, `#808080` in Duplex and deeper on paper. The thumb and the page keep 3:1 with it, and it differs from one that is off by 2.5:1.
 - Selection uses a 7.5% wash without a border. Selected nodes have a muted `#525252` rim in Duplex.
 - Success `#6BBD9D`, warning `#DBB679`, error `#E68E8E`, info `#87B5DC`, collaboration `#80BDC4` (dark) with matching deeper paper-safe values in Zen Inspired and Chalk.
 
@@ -136,6 +137,16 @@ Build hierarchy with weight and color before size.
 - Hover a member avatar or device icon to see its short ID.
 - Show the current route beside online peers. Use Direct, Relayed, or Direct + relay for a member with both kinds of connections.
 
+## Settings
+
+- Center the page in a 640 px column on the same surface as Users, and scroll it. No card around it, and no title that repeats the selected tab.
+- Group settings in the titled sections Users has, with what applies to a whole section, such as its state or a refresh button, at the end of the title. Hairlines go between rows.
+- A setting has its name in a 176 px column and its control beside it. A switch goes to the end of a 44 px row.
+- Switches are neutral. Color is for a state, such as the relay's, or the microphone being heard.
+- A tab holds more than a setting or two; what is smaller is a section of another one.
+- A theme card is the board in miniature, drawn only from that theme's palette, so custom themes have one too.
+- The voice activation threshold is a handle on the live level. The level turns green once it passes the handle, when others would hear you.
+
 ## Voice
 
 - Voice lives in workspace voice rooms, apart from chat channels and projects. The sidebar's Voice section lists them, the Lounge first, and adds new ones. Every room can be renamed and deleted from its context menu, the Lounge too. Deleting a room takes everyone out of it.
@@ -202,7 +213,7 @@ Build hierarchy with weight and color before size.
 
 ## Background
 
-- Closing the window leaves Duplex running in the tray (the menu bar on macOS): sync, watched folders, notifications and the call you are in go on. Settings › Window has one switch that makes closing quit instead.
+- Closing the window leaves Duplex running in the tray (the menu bar on macOS): sync, watched folders, notifications and the call you are in go on. Settings › General has one switch that makes closing quit instead.
 - The icon is there only while the window is not. A click opens the window where it was, and its menu has Open and Quit.
 - Notifications without a window always come from the system. A click opens the window at what they are about.
 - Starting Duplex again shows the one that already runs.

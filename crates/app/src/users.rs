@@ -524,7 +524,7 @@ impl View {
         is_owner: bool,
         cx: &Context<Self>,
     ) -> Div {
-        directory_section("Members", div()).children(
+        section("Members", div()).children(
             members
                 .iter()
                 .enumerate()
@@ -813,7 +813,7 @@ impl View {
             .child(icon(ICON_QR).small())
             .child("Link device");
 
-        directory_section("Your devices", link).children(devices.iter().enumerate().map(
+        section("Your devices", link).children(devices.iter().enumerate().map(
             |(i, dev)| {
                 let pk = dev.public_key;
                 let is_this = local_pk == Some(pk);
@@ -1240,23 +1240,6 @@ impl View {
                 )
         });
     }
-}
-
-fn directory_section(title: &'static str, action: impl IntoElement) -> Div {
-    div().flex().flex_col().flex_none().w_full().child(
-        line()
-            .justify_between()
-            .pb_2()
-            .border_b_1()
-            .border_color(border::default())
-            .child(
-                div()
-                    .type_style(Type::Section)
-                    .text_color(text::primary())
-                    .child(title),
-            )
-            .child(action),
-    )
 }
 
 fn directory_row(index: usize) -> Div {
